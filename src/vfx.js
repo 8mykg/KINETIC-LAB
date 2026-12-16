@@ -1,0 +1,405 @@
+// Visual Effects system: particles, shockwaves, scorch flashes, camera shake & hitstop
+
+export class VFXSystem {
+  constructor() {
+    this.particles = [];
+    this.shockwaves = [];
+    this.scorches = [];
+    this.shake = 0;
+    this.shakeAngle = 0;
+    this.flashAlpha = 0;
+    this.flashColor = '#fff6dc';
+    this.hitstopTimer = 0;
+    this.maxParticles = 900;
+  }
+
+  clear() {
+    this.particles.length = 0;
+    this.shockwaves.length = 0;
+    this.scorches.length = 0;
+    this.shake = 0;
+    this.shakeAngle = 0;
+    this.flashAlpha = 0;
+    this.hitstopTimer = 0;
+  }
+
+  addShake(amount) {
+    this.shake = Math.min(40, this.shake + amount);
+  }
+
+  addFlash(alpha = 0.25, color = '#fff4d6') {
+    this.flashAlpha = Math.min(0.45, Math.max(this.flashAlpha, alpha));
+    this.flashColor = color;
+  }
+
+  addHitstop(seconds = 0.028) {
+    this.hitstopTimer = Math.max(this.hitstopTimer, seconds);
+  }
+
+  spawnExplosion(x, y, radius = 180, power = 1.0) {
+    this.addShake(13 * power);
+    this.addFlash(0.24 * power, '#ffdf9e');
+    if (power >= 0.95) {
+      this.addHitstop(0.025);
+    }
+
+    // Dual shockwave rings
+    this.shockwaves.push({
+      x,
+      y,
+      radius: 10,
+      maxRadius: radius * 1.15,
+      color: '#ffae42',
+      lineWidth: 7 * power,
+      alpha: 0.95,
+      speed: radius * 5.2,
+    });
+    this.shockwaves.push({
+      x,
+      y,
+      radius: 4,
+      maxRadius: radius * 0.72,
+      color: '#fff6d6',
+      lineWidth: 4 * power,
+      alpha: 0.9,
+      speed: radius * 6.5,
+    });
+
+    // Subtle ground/backdrop scorch mark
+    this.scorches.push({
+      x,
+      y,
+      radius: radius * 0.38,
+      alpha: 0.28,
+    });
+    if (this.scorches.length > 35) this.scorches.shift();
+
+    // Fireball particles
+    const fireCount = Math.round(28 * power);
+    const firePalette = ['#fff5cc', '#ffd166', '#ff8c32', '#ff4d2e'];
+    for (let i = 0; i < fireCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (60 + Math.random() * 280) * power;
+      this._pushParticle({
+        x: x + (Math.random() - 0.5) * 14,
+        y: y + (Math.random() - 0.5) * 14,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 30,
+        size: (8 + Math.random() * 18) * power,
+        color: firePalette[Math.floor(Math.random() * firePalette.length)],
+        life: 0.28 + Math.random() * 0.34,
+        maxLife: 0.62,
+        gravity: -120,
+        drag: 0.92,
+        shape: 'circle',
+        glow: true,
+      });
+    }
+
+    // Smoke plumes
+    const smokeCount = Math.round(16 * power);
+    for (let i = 0; i < smokeCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (30 + Math.random() * 140) * power;
+      this._pushParticle({
+        x: x + (Math.random() - 0.5) * 18,
+        y: y + (Math.random() - 0.5) * 18,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 50,
+        size: (14 + Math.random() * 24) * power,
+        color: '#2b303d',
+        life: 0.65 + Math.random() * 0.65,
+        maxLife: 1.3,
+        gravity: -70,
+        drag: 0.94,
+        shape: 'smoke',
+        glow: false,
+      });
+    }
+
+    // Fast hot sparks
+    const sparkCount = Math.round(32 * power);
+    for (let i = 0; i < sparkCount; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (180 + Math.random() * 480) * power;
+      this._pushParticle({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        size: 2.2 + Math.random() * 2.4,
+        color: Math.random() > 0.35 ? '#ffe082' : '#ff6b35',
+        life: 0.25 + Math.random() * 0.45,
+        maxLife: 0.7,
+        gravity: 420,
+        drag: 0.97,
+        shape: 'spark',
+        glow: true,
+      });
+    }
+  }
+
+  spawnImpactSparks(x, y, intensity = 0.5, color = '#ffd97d', count = 6) {
+    const n = Math.min(18, Math.max(2, Math.round(count * intensity)));
+    for (let i = 0; i < n; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (60 + Math.random() * 220) * (0.5 + intensity);
+      this._pushParticle({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        size: 1.8 + Math.random() * 2.2,
+        color,
+        life: 0.16 + Math.random() * 0.22,
+        maxLife: 0.38,
+        gravity: 360,
+        drag: 0.96,
+        shape: 'spark',
+        glow: true,
+      });
+    }
+  }
+
+  spawnShatter(x, y, width, height, material = 'glass', baseColor = '#93e5ff') {
+    const count = material === 'glass' ? 22 : 16;
+    for (let i = 0; i < count; i++) {
+      const px = x + (Math.random() - 0.5) * width * 0.85;
+      const py = y + (Math.random() - 0.5) * height * 0.85;
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 70 + Math.random() * 240;
+      this._pushParticle({
+        x: px,
+        y: py,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 60,
+        size: material === 'glass' ? 4 + Math.random() * 7 : 5 + Math.random() * 8,
+        color: baseColor,
+        life: 0.55 + Math.random() * 0.55,
+        maxLife: 1.1,
+        gravity: 560,
+        drag: 0.985,
+        shape: 'shard',
+        angle: Math.random() * Math.PI * 2,
+        vAngle: (Math.random() - 0.5) * 18,
+        glow: material === 'glass',
+      });
+    }
+  }
+
+  spawnRing(x, y, color = '#38bdf8', maxRadius = 48) {
+    this.shockwaves.push({
+      x,
+      y,
+      radius: 4,
+      maxRadius,
+      color,
+      lineWidth: 3,
+      alpha: 0.85,
+      speed: maxRadius * 5,
+    });
+  }
+
+  spawnLaserSparks(x, y) {
+    for (let i = 0; i < 3; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 70 + Math.random() * 190;
+      this._pushParticle({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        size: 1.8 + Math.random() * 2,
+        color: Math.random() > 0.4 ? '#ff3b6b' : '#fff0b3',
+        life: 0.14 + Math.random() * 0.18,
+        maxLife: 0.32,
+        gravity: 260,
+        drag: 0.95,
+        shape: 'spark',
+        glow: true,
+      });
+    }
+  }
+
+  spawnVortexParticle(cx, cy, radius) {
+    const ang = Math.random() * Math.PI * 2;
+    const dist = radius * (0.45 + Math.random() * 0.55);
+    const x = cx + Math.cos(ang) * dist;
+    const y = cy + Math.sin(ang) * dist;
+    // Tangential + inward velocity
+    const inward = 180;
+    const tang = 120;
+    this._pushParticle({
+      x,
+      y,
+      vx: -Math.cos(ang) * inward - Math.sin(ang) * tang,
+      vy: -Math.sin(ang) * inward + Math.cos(ang) * tang,
+      size: 2 + Math.random() * 2.5,
+      color: Math.random() > 0.5 ? '#c084fc' : '#60a5fa',
+      life: 0.35 + Math.random() * 0.25,
+      maxLife: 0.6,
+      gravity: 0,
+      drag: 0.98,
+      shape: 'circle',
+      glow: true,
+    });
+  }
+
+  _pushParticle(p) {
+    if (this.particles.length >= this.maxParticles) {
+      this.particles.shift();
+    }
+    p.maxLife = p.life;
+    this.particles.push(p);
+  }
+
+  update(dt) {
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+    }
+
+    // Decay shake & flash
+    this.shake *= Math.pow(0.0015, dt);
+    if (this.shake < 0.15) this.shake = 0;
+    this.shakeAngle = this.shake > 0 ? (Math.random() - 0.5) * this.shake * 0.0014 : 0;
+
+    if (this.flashAlpha > 0) {
+      this.flashAlpha = Math.max(0, this.flashAlpha - dt * 1.4);
+    }
+
+    // Update shockwaves
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const s = this.shockwaves[i];
+      s.radius += s.speed * dt;
+      const progress = s.radius / s.maxRadius;
+      s.alpha = Math.max(0, 1 - progress);
+      if (progress >= 1) {
+        this.shockwaves.splice(i, 1);
+      }
+    }
+
+    // Slowly fade old scorches
+    for (let i = this.scorches.length - 1; i >= 0; i--) {
+      this.scorches[i].alpha -= dt * 0.004;
+      if (this.scorches[i].alpha <= 0.01) {
+        this.scorches.splice(i, 1);
+      }
+    }
+
+    // Update particles
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      const dragFactor = Math.pow(p.drag, dt * 60);
+      p.vx *= dragFactor;
+      p.vy *= dragFactor;
+      p.vy += p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.angle !== undefined) {
+        p.angle += p.vAngle * dt;
+      }
+      if (p.shape === 'smoke') {
+        p.size += dt * 16;
+      }
+    }
+  }
+
+  getShakeOffset() {
+    if (this.shake <= 0) return { x: 0, y: 0, angle: 0 };
+    return {
+      x: (Math.random() - 0.5) * 2 * this.shake,
+      y: (Math.random() - 0.5) * 2 * this.shake,
+      angle: this.shakeAngle,
+    };
+  }
+
+  drawBackdrop(ctx) {
+    for (const sc of this.scorches) {
+      const grad = ctx.createRadialGradient(sc.x, sc.y, 2, sc.x, sc.y, sc.radius);
+      grad.addColorStop(0, `rgba(10, 10, 14, ${sc.alpha})`);
+      grad.addColorStop(0.6, `rgba(18, 16, 22, ${sc.alpha * 0.45})`);
+      grad.addColorStop(1, 'rgba(10, 10, 14, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(sc.x, sc.y, sc.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  drawForeground(ctx) {
+    // Shockwaves
+    for (const s of this.shockwaves) {
+      ctx.save();
+      ctx.globalAlpha = s.alpha;
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = Math.max(1, s.lineWidth * s.alpha);
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Particles
+    for (const p of this.particles) {
+      const ratio = Math.max(0, p.life / p.maxLife);
+      ctx.save();
+
+      if (p.shape === 'smoke') {
+        ctx.globalAlpha = ratio * 0.45;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.shape === 'spark') {
+        ctx.globalAlpha = Math.min(1, ratio * 1.4);
+        if (p.glow) {
+          ctx.shadowColor = p.color;
+          ctx.shadowBlur = 8;
+        }
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = p.size;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - p.vx * 0.025, p.y - p.vy * 0.025);
+        ctx.stroke();
+      } else if (p.shape === 'shard') {
+        ctx.globalAlpha = Math.min(1, ratio * 1.3);
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.angle || 0);
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(-p.size, -p.size * 0.45);
+        ctx.lineTo(p.size, -p.size * 0.15);
+        ctx.lineTo(p.size * 0.25, p.size * 0.75);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.globalAlpha = ratio;
+        if (p.glow) {
+          ctx.shadowColor = p.color;
+          ctx.shadowBlur = 12;
+        }
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * (0.4 + ratio * 0.6), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  drawScreenFlash(ctx, width, height) {
+    if (this.flashAlpha <= 0.005) return;
+    ctx.save();
+    ctx.fillStyle = this.flashColor;
+    ctx.globalAlpha = this.flashAlpha;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
+}

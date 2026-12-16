@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>KINETIC LAB 2D — 物理演算サンドボックス</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <canvas id="sandbox-canvas"></canvas>
+
+  <!-- Top Control Bar -->
+  <header class="top-bar glass-panel">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-title">KINETIC LAB 2D</span>
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="sim-controls">
+      <button id="btn-play-pause" class="ctrl-btn primary" title="再生 / 一時停止 (Space)">
+        <span id="play-icon">⏸</span>
+        <span id="play-label">実行中</span>
+      </button>
+
+      <div class="segmented" title="シミュレーション速度">
+        <button class="seg-btn" data-speed="0.25">0.25x</button>
+        <button class="seg-btn" data-speed="0.5">0.5x</button>
+        <button class="seg-btn active" data-speed="1">1x</button>
+      </div>
+
+      <button id="btn-gravity" class="ctrl-btn" title="重力を切り替え">
+        🌍 <span id="gravity-label">地球</span>
+      </button>
+
+      <button id="btn-mute" class="ctrl-btn" title="効果音 ON/OFF">
+        🔊
+      </button>
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="preset-controls">
+      <select id="preset-select" class="preset-select" title="実験場プリセット"></select>
+      <button id="btn-reload" class="ctrl-btn" title="現在のステージをやり直す (R)">↻ リセット</button>
+      <button id="btn-clear" class="ctrl-btn danger" title="すべて消去">🗑 全消去</button>
+      <button id="btn-cam-reset" class="ctrl-btn" title="カメラ視点を中央に戻す">⌖</button>
+    </div>
+  </header>
+
+  <!-- Live Telemetry HUD (Top Right) -->
+  <aside class="hud-panel glass-panel">
+    <div class="hud-item">
+      <span class="hud-label">FPS</span>
+      <span id="hud-fps" class="hud-val">60</span>
+    </div>
+    <div class="hud-item">
+      <span class="hud-label">物体</span>
+      <span id="hud-bodies" class="hud-val">0</span>
+    </div>
+    <div class="hud-item">
+      <span class="hud-label">爆発</span>
+      <span id="hud-explosions" class="hud-val accent-orange">0</span>
+    </div>
+    <div class="hud-item">
+      <span class="hud-label">粉砕</span>
+      <span id="hud-shattered" class="hud-val accent-cyan">0</span>
+    </div>
+  </aside>
+
+  <!-- Context Tool Hint & Sub-options -->
+  <div id="sub-options" class="sub-options glass-panel hidden"></div>
+
+  <!-- Bottom Tool Palette -->
+  <nav class="tool-dock glass-panel">
+    <div class="tool-tabs">
+      <button class="tab-btn active" data-cat="interact">🖐 操作・接続</button>
+      <button class="tab-btn" data-cat="materials">🧱 素材</button>
+      <button class="tab-btn" data-cat="explosives">💥 破壊・爆発</button>
+      <button class="tab-btn" data-cat="gizmos">⚙️ ギミック</button>
+    </div>
+    <div id="tool-list" class="tool-list"></div>
+  </nav>
+
+  <!-- Subtle Controls Help Pill (Bottom Right) -->
+  <div class="help-pill glass-panel">
+    <span><kbd>Space</kbd> 停止</span>
+    <span><kbd>R</kbd> やり直し</span>
+    <span><kbd>右クリック</kbd> 削除</span>
+    <span><kbd>ホイール</kbd> ズーム</span>
+    <span><kbd>Shift+ドラッグ</kbd> 視点移動</span>
+  </div>
+
+  <!-- Toast feedback -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./vendor/matter.min.js"></script>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
