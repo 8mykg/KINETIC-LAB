@@ -88,6 +88,11 @@ export class SandboxRenderer {
       this._drawBody(ctx, body, uiState);
     }
 
+    // 2D Water fluid layer (translucent overlay so submerged wood/metal stays visible!)
+    if (this.sim.water) {
+      this.sim.water.draw(ctx);
+    }
+
     // Constraints (springs, ropes, pins, axles)
     const constraints = Composite.allConstraints(this.engine.world);
     for (const c of constraints) {
@@ -752,6 +757,7 @@ export class SandboxRenderer {
       glass: 'GLS',
       metalBall: 'MTL',
       ragdoll: 'RAG',
+      water: 'H2O',
     };
     ctx.fillText(tagMap[sb.spawnType] || 'OBJ', -6, 1);
   }
@@ -1156,6 +1162,21 @@ export class SandboxRenderer {
         const deg = Math.round((angle * 180) / Math.PI);
         this._drawDimensionTag(ctx, start.x, start.y - 12, `${deg}°`);
       }
+      ctx.restore();
+    }
+
+    // Water pouring brush reticle
+    if (uiState.tool === 'water' && uiState.mouseWorld) {
+      const m = uiState.mouseWorld;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, uiState.waterSpread || 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
       ctx.restore();
     }
 

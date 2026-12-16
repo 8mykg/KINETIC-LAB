@@ -21,11 +21,12 @@ const MAX_DYNAMIC_BODIES = 220;
 const VEL_TO_60HZ = FIXED_HZ / 60; // 2.0 at 120Hz
 
 export class SandboxSimulation {
-  constructor(engine, vfx, sound) {
+  constructor(engine, vfx, sound, water = null) {
     this.engine = engine;
     this.world = engine.world;
     this.vfx = vfx;
     this.sound = sound;
+    this.water = water;
     this.laserBeams = [];
     this.boundaries = [];
     this.stats = {
@@ -200,6 +201,7 @@ export class SandboxSimulation {
     if (prox > 0.04) {
       this.sound.playExplosion(power, prox);
     }
+    this.water?.applyExplosion(x, y, radius, impulseMag);
 
     const bodies = Composite.allBodies(this.world);
     for (const body of bodies) {
@@ -241,12 +243,32 @@ export class SandboxSimulation {
     }
   }
 
+  hasActiveAxleConstraint(body) {
+    if (!body) return false;
+    for (const c of Composite.allConstraints(this.world)) {
+      const k = c.sb?.kind;
+      if (
+        (k === 'pin' || k === 'motorPin' || k === 'suspension') &&
+        (c.bodyA === body || c.bodyB === body)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   removeConstraintSafely(c) {
     if (!c) return;
     const { bodyA, bodyB, sb } = c;
     Composite.remove(this.world, c);
     if (sb?.kind === 'pin' && bodyA && bodyB) {
       restoreCollisionPairIfUnpinned(this.world, bodyA, bodyB);
+    }
+    // Clear motor drive on any body that no longer has an axle/pin attached!
+    for (const b of [bodyA, bodyB]) {
+      if (b?.sb && b.sb.motorRadPerSec && !this.hasActiveAxleConstraint(b)) {
+        b.sb.motorRadPerSec = 0;
+      }
     }
   }
 
@@ -294,11 +316,15 @@ export class SandboxSimulation {
         sb.beltOffset = (sb.beltOffset + sb.conveyorSpeed * dt * 26) % 28;
       }
 
-      // Motorized axles (gears, car wheels, or any pin-mounted body with motorRadPerSec)
+      // Motorized axles: drive rotation ONLY while an axle/pin/suspension is actively mounted
       if (sb.motorRadPerSec && !body.isStatic) {
-        const targetOmega = sb.motorRadPerSec * dt;
-        const diff = targetOmega - body.angularVelocity;
-        Body.setAngularVelocity(body, body.angularVelocity + diff * 0.22);
+        if (this.hasActiveAxleConstraint(body)) {
+          const targetOmega = sb.motorRadPerSec * dt;
+          const diff = targetOmega - body.angularVelocity;
+          Body.setAngularVelocity(body, body.angularVelocity + diff * 0.22);
+        } else {
+          sb.motorRadPerSec = 0;
+        }
       }
 
       // Explosive fuses
@@ -328,8 +354,8 @@ export class SandboxSimulation {
         sb.timer -= dt;
         sb.pulse = Math.max(0, sb.pulse - dt * 3);
         if (sb.timer <= 0) {
-          sb.timer = sb.interval;
-          if (this.getDynamicBodyCount() < MAX_DYNAMIC_BODIES) {
+          sb.timer = sb.spawnType === 'water' ? Math.min(sb.interval, 0.14) : sb.interval;
+          if (sb.spawnType === 'water' || this.getDynamicBodyCount() < MAX_DYNAMIC_BODIES) {
             this._spawnFromEmitter(body);
           }
         }
@@ -348,6 +374,12 @@ export class SandboxSimulation {
       if (!body.isStatic && (body.position.y > 4000 || Math.abs(body.position.x) > 98000)) {
         this.removeBodySafely(body);
       }
+    }
+
+    // Update 2D SPH water particles in lockstep with 120Hz physics
+    if (this.water && this.water.count > 0) {
+      const floorY = this.boundaries?.[0]?.sb?.floorY ?? 792;
+      this.water.update(dt, floorY);
     }
   }
 
@@ -369,6 +401,12 @@ export class SandboxSimulation {
     const dirY = Math.sin(spawner.angle);
     const sx = spawner.position.x + dirX * 36;
     const sy = spawner.position.y + dirY * 36;
+
+    if (sb.spawnType === 'water' && this.water) {
+      this.water.spawnStream(sx, sy, 3, 6, dirX * 290, dirY * 290, 7);
+      sb.pulse = 0.65;
+      return;
+    }
 
     let spawned = null;
     if (sb.spawnType === 'ball') {

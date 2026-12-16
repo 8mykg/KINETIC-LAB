@@ -485,29 +485,74 @@ html, body {
   font-weight: 600;
 }
 
-/* Sub-options Bar */
-.sub-options {
+/* Bottom Floating Stack (never overlaps regardless of row wrapping!) */
+.bottom-stack {
   position: fixed;
-  bottom: 112px;
+  bottom: 12px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 10px;
+  gap: 8px;
   z-index: 20;
+  max-width: calc(100vw - 24px);
+  pointer-events: none;
+}
+
+.bottom-stack > * {
+  pointer-events: auto;
+}
+
+/* Sub-options Bar (Pre-spawn Properties) */
+.sub-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 11px;
   font-size: 11px;
+  max-width: 100%;
 }
 
 .sub-options.hidden {
   display: none;
 }
 
+.sub-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sub-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border-glass);
+}
+
 .sub-label {
   color: var(--text-muted);
   font-weight: 600;
-  margin-right: 4px;
+  white-space: nowrap;
+}
+
+.sub-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #e2e8f0;
+  min-width: 34px;
+  text-align: right;
+}
+
+.sub-range {
+  width: 82px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
 }
 
 .sub-chip {
@@ -517,9 +562,14 @@ html, body {
   color: var(--text-main);
   font-size: 11px;
   font-weight: 600;
-  padding: 4px 9px;
+  padding: 3px 8px;
   border-radius: 7px;
   cursor: pointer;
+  white-space: nowrap;
+}
+
+.sub-chip:hover {
+  background: rgba(51, 65, 85, 0.9);
 }
 
 .sub-chip.active {
@@ -530,17 +580,12 @@ html, body {
 
 /* Bottom Tool Dock */
 .tool-dock {
-  position: fixed;
-  bottom: 12px;
-  left: 50%;
-  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   gap: 7px;
   padding: 7px 10px 9px;
   border-radius: 15px;
-  z-index: 20;
-  max-width: calc(100vw - 24px);
+  max-width: 100%;
 }
 
 .tool-tabs {
@@ -586,14 +631,14 @@ html, body {
   border: 1px solid rgba(148, 163, 184, 0.16);
   background: rgba(30, 41, 59, 0.62);
   color: #cbd5e1;
-  padding: 6px 10px;
+  padding: 6px 8px;
   border-radius: 9px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  min-width: 66px;
+  min-width: 60px;
   transition: transform 0.09s ease, background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 

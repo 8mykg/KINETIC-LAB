@@ -4,6 +4,7 @@
 import { ICONS } from './icons.js';
 import { SoundEngine } from './audio.js';
 import { VFXSystem } from './vfx.js';
+import { WaterSystem } from './water.js';
 import { SandboxSimulation } from './simulation.js';
 import { SandboxRenderer } from './renderer.js';
 import { PRESETS, loadPreset } from './presets.js';
@@ -47,29 +48,30 @@ const TOOLS = [
   { id: 'rope', cat: 'interact', name: 'ロープ', hint: '2点間をドラッグしてロープで接続' },
   { id: 'erase', cat: 'interact', name: '消しゴム', hint: 'クリックまたはドラッグで物体・制約を削除（右クリックでも削除可）' },
 
-  // Materials (drag-to-size supported on boxes/glass/balls/walls)
-  { id: 'wood', cat: 'materials', name: '木ブロック', hint: 'ドラッグで自由サイズ作図 / クリックで標準配置（衝撃で破壊）' },
-  { id: 'metal', cat: 'materials', name: '鉄ブロック', hint: 'ドラッグで自由サイズ作図 / 重くて頑丈な金属ブロック' },
+  // Materials (drag-to-size supported on boxes/glass/balls/walls; water pours on drag)
+  { id: 'wood', cat: 'materials', name: '木ブロック', hint: 'ドラッグで自由サイズ作図 / クリックで標準配置（水に浮く・衝撃で破壊）' },
+  { id: 'metal', cat: 'materials', name: '鉄ブロック', hint: 'ドラッグで自由サイズ作図 / 重くて頑丈な金属ブロック（水に沈む）' },
   { id: 'glass', cat: 'materials', name: 'ガラス板', hint: 'ドラッグで自由サイズ作図 / 衝撃やレーザーで粉砕' },
-  { id: 'domino', cat: 'materials', name: 'ドミノ', hint: '並べて連鎖倒しができるドミノ牌' },
+  { id: 'domino', cat: 'materials', name: 'ドミノ', hint: 'クリックで配置・ドラッグで視点移動 / 連鎖倒し用ドミノ牌' },
   { id: 'ball', cat: 'materials', name: '弾性ボール', hint: 'ドラッグで半径指定 / 高反発の弾性球' },
-  { id: 'metalBall', cat: 'materials', name: '鉄球', hint: 'ドラッグで半径指定 / 破壊力の高い重量球' },
-  { id: 'wall', cat: 'materials', name: '固定壁', hint: 'ドラッグで任意の長さ・角度の固定スロープや壁を作図' },
+  { id: 'metalBall', cat: 'materials', name: '鉄球', hint: 'ドラッグで半径指定 / 破壊力の高い重量球（水に沈む）' },
+  { id: 'wall', cat: 'materials', name: '固定壁', hint: 'ドラッグで任意の長さ・角度の固定スロープや水槽壁を作図' },
+  { id: 'water', cat: 'materials', name: '水', hint: 'ドラッグで水を注ぐ（容器に溜まり、木箱は浮き、歯車を水車のように回す）' },
 
   // Explosives & Destruction
-  { id: 'tnt', cat: 'explosives', name: 'TNT', hint: '衝撃・爆風・レーザーで遅延連鎖起爆する爆薬ブロック' },
-  { id: 'bomb', cat: 'explosives', name: '時限爆弾', hint: 'カウントダウン後に高威力で炸裂' },
-  { id: 'mine', cat: 'explosives', name: '感圧地雷', hint: '設置後、接触を検知して即起爆' },
+  { id: 'tnt', cat: 'explosives', name: 'TNT', hint: 'クリックで配置・ドラッグで視点移動 / 衝撃・爆風・レーザーで連鎖起爆' },
+  { id: 'bomb', cat: 'explosives', name: '時限爆弾', hint: 'クリックで配置・ドラッグで視点移動 / 事前バーでタイマー＆威力設定可' },
+  { id: 'mine', cat: 'explosives', name: '感圧地雷', hint: 'クリックで配置・ドラッグで視点移動 / 接触を検知して即起爆' },
   { id: 'laser', cat: 'explosives', name: 'レーザー砲', hint: 'ドラッグで照射角度を指定（木・ガラス焼灼＆TNT起爆）' },
-  { id: 'blackhole', cat: 'explosives', name: '重力特異点', hint: '周囲の動的物体を渦巻き状に引き寄せる重力場' },
+  { id: 'blackhole', cat: 'explosives', name: '重力特異点', hint: 'クリックで配置・ドラッグで視点移動 / 吸引または反発する重力場' },
 
   // Gizmos
-  { id: 'gear', cat: 'gizmos', name: 'モーター歯車', hint: 'ドラッグで半径指定 / 噛み合わせ回転ギアを配置' },
+  { id: 'gear', cat: 'gizmos', name: 'モーター歯車', hint: 'ドラッグで半径指定 / 回転ギア（フリー軸なら水車になる）' },
   { id: 'conveyor', cat: 'gizmos', name: 'コンベア', hint: 'ドラッグで長さ・角度を指定して搬送ベルトを設置' },
   { id: 'bouncer', cat: 'gizmos', name: 'バウンサー', hint: 'ドラッグで幅・角度を指定して高反発ジャンプ台を設置' },
-  { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定してアイテムを自動生成' },
-  { id: 'ragdoll', cat: 'gizmos', name: 'ラグドール', hint: '複数関節で連結された物理人形' },
-  { id: 'car', cat: 'gizmos', name: '駆動車両', hint: '前後輪モーターとサスペンション付き車両' },
+  { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（水を選べば蛇口になる）' },
+  { id: 'ragdoll', cat: 'gizmos', name: 'ラグドール', hint: 'クリックで配置・ドラッグで視点移動 / 複数関節の物理人形' },
+  { id: 'car', cat: 'gizmos', name: '駆動車両', hint: 'クリックで配置・ドラッグで視点移動 / 前後輪モーター＆サス付き車両' },
 ];
 
 const GRAVITY_PRESETS = [
@@ -97,6 +99,19 @@ const DRAG_TOOLS = new Set([
   'spawner',
 ]);
 
+// Single-click tools where dragging seamlessly pans the camera instead of mis-spawning
+const PAN_ON_DRAG_TOOLS = new Set([
+  'boom',
+  'pin',
+  'domino',
+  'tnt',
+  'bomb',
+  'mine',
+  'blackhole',
+  'ragdoll',
+  'car',
+]);
+
 const ARENA_W = 1400;
 const ARENA_H = 820;
 const GRID_STEP = 25;
@@ -112,7 +127,8 @@ class KineticLabApp {
       positionIterations: 10,
       velocityIterations: 8,
     });
-    this.sim = new SandboxSimulation(this.engine, this.vfx, this.sound);
+    this.water = new WaterSystem(this.engine, this.vfx);
+    this.sim = new SandboxSimulation(this.engine, this.vfx, this.sound, this.water);
     this.renderer = new SandboxRenderer(this.canvas, this.engine, this.sim, this.vfx);
     this.vfx.setViewportProvider(() => ({
       camX: this.renderer.camera.x,
@@ -131,12 +147,35 @@ class KineticLabApp {
     this.activeCategory = 'interact';
     this.activeTool = 'grab';
 
+    // Pre-spawn configurable properties for each tool
     this.toolOpts = {
-      gearMode: 'cw', // 'cw' | 'ccw' | 'free'
-      conveyorSpeed: 5.0,
-      spawnerType: 'ball',
+      // Explosives
+      bombTimer: 2.5,
+      bombPower: 1.35,
+      tntPower: 1.05,
+      tntSize: 48,
+      boomPower: 1.2,
+      mineArmDelay: 0.45,
+      minePower: 1.0,
+      blackholeAccel: 850,
+      // Materials
+      materialStatic: false,
+      materialRestitution: 0.15,
+      ballRestitution: 0.94,
+      metalBallRestitution: 0.22,
       glassOrient: 'vertical',
+      // Water
+      waterRate: 4, // drops per tick
+      waterRadius: 7,
+      // Constraints & Gizmos
+      springStiffness: 0.045,
+      gearSpeed: 3.2,
+      conveyorSpeed: 5.0,
+      bouncerStrength: 18,
+      spawnerType: 'ball',
+      spawnerInterval: 1.45,
       carDir: 1,
+      carSpeed: 14,
     };
 
     // Pointer & interaction state
@@ -144,9 +183,12 @@ class KineticLabApp {
     this.isPointerDown = false;
     this.isPanning = false;
     this.panStartedFromBlank = false;
+    this.panClickTool = null;
+    this.panClickWorld = null;
     this.panMoved = false;
     this.panStartScreen = null;
     this.panStartCam = null;
+    this.waterPourAccum = 0;
     this.dragStartWorld = null;
     this.dragStartBody = null;
     this.grabConstraint = null;
@@ -392,14 +434,28 @@ class KineticLabApp {
   _renderSubOptions() {
     const box = document.getElementById('sub-options');
     box.innerHTML = '';
+    let hasControls = false;
 
-    const makeChips = (label, options, current, onSelect) => {
-      const lbl = document.createElement('span');
-      lbl.className = 'sub-label';
-      lbl.textContent = label;
-      box.appendChild(lbl);
+    const addSep = () => {
+      if (!hasControls) return;
+      const s = document.createElement('div');
+      s.className = 'sub-sep';
+      box.appendChild(s);
+    };
+
+    const addChips = (label, options, current, onSelect) => {
+      addSep();
+      const grp = document.createElement('div');
+      grp.className = 'sub-group';
+      if (label) {
+        const lbl = document.createElement('span');
+        lbl.className = 'sub-label';
+        lbl.textContent = label;
+        grp.appendChild(lbl);
+      }
       for (const opt of options) {
         const b = document.createElement('button');
+        b.type = 'button';
         b.className = `sub-chip${opt.val === current ? ' active' : ''}`;
         b.textContent = opt.label;
         b.addEventListener('click', () => {
@@ -408,72 +464,221 @@ class KineticLabApp {
           onSelect(opt.val);
           this._renderSubOptions();
         });
-        box.appendChild(b);
+        grp.appendChild(b);
       }
-      box.classList.remove('hidden');
+      box.appendChild(grp);
+      hasControls = true;
     };
 
-    if (this.activeTool === 'gear') {
-      makeChips(
-        '回転モード:',
-        [
-          { val: 'cw', label: '正転 (CW)' },
-          { val: 'ccw', label: '逆転 (CCW)' },
-          { val: 'free', label: 'フリー軸' },
-        ],
-        this.toolOpts.gearMode,
-        (v) => (this.toolOpts.gearMode = v)
-      );
-      return;
-    }
+    const addRange = (label, min, max, step, value, fmt, onChange) => {
+      addSep();
+      const grp = document.createElement('div');
+      grp.className = 'sub-group';
+      const lbl = document.createElement('span');
+      lbl.className = 'sub-label';
+      lbl.textContent = label;
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.className = 'sub-range';
+      input.min = min;
+      input.max = max;
+      input.step = step;
+      input.value = value;
+      const valEl = document.createElement('span');
+      valEl.className = 'sub-val';
+      valEl.textContent = fmt(value);
+      input.addEventListener('input', () => {
+        const v = parseFloat(input.value);
+        valEl.textContent = fmt(v);
+        onChange(v);
+      });
+      grp.appendChild(lbl);
+      grp.appendChild(input);
+      grp.appendChild(valEl);
+      box.appendChild(grp);
+      hasControls = true;
+    };
 
-    if (this.activeTool === 'conveyor') {
-      makeChips(
-        '搬送速度:',
+    const addToggle = (label, value, onToggle) => {
+      addSep();
+      const grp = document.createElement('div');
+      grp.className = 'sub-group';
+      const lbl = document.createElement('span');
+      lbl.className = 'sub-label';
+      lbl.textContent = label;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `sub-chip${value ? ' active' : ''}`;
+      b.textContent = value ? 'ON' : 'OFF';
+      b.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        onToggle(!value);
+        this._renderSubOptions();
+      });
+      grp.appendChild(lbl);
+      grp.appendChild(b);
+      box.appendChild(grp);
+      hasControls = true;
+    };
+
+    const t = this.activeTool;
+
+    if (t === 'bomb') {
+      addRange('タイマー', 0.5, 10.0, 0.5, this.toolOpts.bombTimer, (v) => `${v.toFixed(1)}s`, (v) => {
+        this.toolOpts.bombTimer = v;
+      });
+      addChips(
+        '',
         [
-          { val: 5.0, label: '標準 (+5)' },
-          { val: 9.0, label: '高速 (+9)' },
-          { val: -5.0, label: '逆送 (-5)' },
+          { val: 1.0, label: '1s' },
+          { val: 3.0, label: '3s' },
+          { val: 5.0, label: '5s' },
+        ],
+        this.toolOpts.bombTimer,
+        (v) => (this.toolOpts.bombTimer = v)
+      );
+      addRange('威力', 0.6, 2.2, 0.1, this.toolOpts.bombPower, (v) => `${v.toFixed(1)}x`, (v) => {
+        this.toolOpts.bombPower = v;
+      });
+    } else if (t === 'tnt') {
+      addRange('爆発威力', 0.6, 2.2, 0.1, this.toolOpts.tntPower, (v) => `${v.toFixed(1)}x`, (v) => {
+        this.toolOpts.tntPower = v;
+      });
+      addChips(
+        'サイズ',
+        [
+          { val: 36, label: '小' },
+          { val: 48, label: '標準' },
+          { val: 64, label: '大' },
+        ],
+        this.toolOpts.tntSize,
+        (v) => (this.toolOpts.tntSize = v)
+      );
+    } else if (t === 'boom') {
+      addRange('爆風威力', 0.6, 2.4, 0.1, this.toolOpts.boomPower, (v) => `${v.toFixed(1)}x`, (v) => {
+        this.toolOpts.boomPower = v;
+      });
+    } else if (t === 'mine') {
+      addRange('起動遅延', 0.2, 2.0, 0.1, this.toolOpts.mineArmDelay, (v) => `${v.toFixed(1)}s`, (v) => {
+        this.toolOpts.mineArmDelay = v;
+      });
+      addRange('威力', 0.6, 2.0, 0.1, this.toolOpts.minePower, (v) => `${v.toFixed(1)}x`, (v) => {
+        this.toolOpts.minePower = v;
+      });
+    } else if (t === 'water') {
+      addChips(
+        '放出量',
+        [
+          { val: 2, label: '細流' },
+          { val: 4, label: '標準' },
+          { val: 7, label: '大流量' },
+        ],
+        this.toolOpts.waterRate,
+        (v) => (this.toolOpts.waterRate = v)
+      );
+      addChips(
+        '粒子サイズ',
+        [
+          { val: 6, label: '6px' },
+          { val: 7, label: '7px' },
+          { val: 9, label: '9px' },
+        ],
+        this.toolOpts.waterRadius,
+        (v) => (this.toolOpts.waterRadius = v)
+      );
+    } else if (t === 'wood' || t === 'metal' || t === 'glass') {
+      addToggle('固定 (Static)', this.toolOpts.materialStatic, (v) => {
+        this.toolOpts.materialStatic = v;
+      });
+      addRange('反発係数', 0, 1, 0.05, this.toolOpts.materialRestitution, (v) => v.toFixed(2), (v) => {
+        this.toolOpts.materialRestitution = v;
+      });
+      if (t === 'glass') {
+        addChips(
+          'クリック向き',
+          [
+            { val: 'vertical', label: '縦板' },
+            { val: 'horizontal', label: '横板' },
+          ],
+          this.toolOpts.glassOrient,
+          (v) => (this.toolOpts.glassOrient = v)
+        );
+      }
+    } else if (t === 'ball') {
+      addRange('反発係数', 0.1, 1.0, 0.02, this.toolOpts.ballRestitution, (v) => v.toFixed(2), (v) => {
+        this.toolOpts.ballRestitution = v;
+      });
+    } else if (t === 'metalBall') {
+      addRange('反発係数', 0, 1.0, 0.05, this.toolOpts.metalBallRestitution, (v) => v.toFixed(2), (v) => {
+        this.toolOpts.metalBallRestitution = v;
+      });
+    } else if (t === 'spring') {
+      addChips(
+        'バネ硬さ',
+        [
+          { val: 0.018, label: '柔らか' },
+          { val: 0.045, label: '標準' },
+          { val: 0.12, label: '硬め' },
+        ],
+        this.toolOpts.springStiffness,
+        (v) => (this.toolOpts.springStiffness = v)
+      );
+    } else if (t === 'gear') {
+      addRange('回転速度', -12, 12, 0.5, this.toolOpts.gearSpeed, (v) => `${v.toFixed(1)}`, (v) => {
+        this.toolOpts.gearSpeed = v;
+      });
+      addChips(
+        '',
+        [
+          { val: -3.2, label: '逆転' },
+          { val: 0, label: 'フリー軸' },
+          { val: 3.2, label: '正転' },
+        ],
+        this.toolOpts.gearSpeed,
+        (v) => (this.toolOpts.gearSpeed = v)
+      );
+    } else if (t === 'conveyor') {
+      addRange('搬送速度', -12, 12, 0.5, this.toolOpts.conveyorSpeed, (v) => `${v.toFixed(1)}`, (v) => {
+        this.toolOpts.conveyorSpeed = v;
+      });
+      addChips(
+        '',
+        [
+          { val: -5.0, label: '逆送' },
+          { val: 5.0, label: '標準' },
+          { val: 9.0, label: '高速' },
         ],
         this.toolOpts.conveyorSpeed,
         (v) => (this.toolOpts.conveyorSpeed = v)
       );
-      return;
-    }
-
-    if (this.activeTool === 'spawner') {
-      makeChips(
-        '射出対象:',
+    } else if (t === 'bouncer') {
+      addRange('反発パワー', 8, 32, 1, this.toolOpts.bouncerStrength, (v) => `${v}`, (v) => {
+        this.toolOpts.bouncerStrength = v;
+      });
+    } else if (t === 'spawner') {
+      addChips(
+        '射出対象',
         [
-          { val: 'ball', label: '弾性ボール' },
-          { val: 'wood', label: '木ブロック' },
+          { val: 'water', label: '水 (H2O)' },
+          { val: 'ball', label: 'ボール' },
+          { val: 'wood', label: '木箱' },
           { val: 'tnt', label: 'TNT' },
-          { val: 'glass', label: 'ガラス板' },
+          { val: 'glass', label: 'ガラス' },
           { val: 'metalBall', label: '鉄球' },
-          { val: 'ragdoll', label: 'ラグドール' },
+          { val: 'ragdoll', label: '人形' },
         ],
         this.toolOpts.spawnerType,
         (v) => (this.toolOpts.spawnerType = v)
       );
-      return;
-    }
-
-    if (this.activeTool === 'glass') {
-      makeChips(
-        'クリック配置向き:',
-        [
-          { val: 'vertical', label: '縦板' },
-          { val: 'horizontal', label: '横板' },
-        ],
-        this.toolOpts.glassOrient,
-        (v) => (this.toolOpts.glassOrient = v)
-      );
-      return;
-    }
-
-    if (this.activeTool === 'car') {
-      makeChips(
-        '進行方向:',
+      if (this.toolOpts.spawnerType !== 'water') {
+        addRange('間隔', 0.3, 4.0, 0.1, this.toolOpts.spawnerInterval, (v) => `${v.toFixed(1)}s`, (v) => {
+          this.toolOpts.spawnerInterval = v;
+        });
+      }
+    } else if (t === 'car') {
+      addChips(
+        '向き',
         [
           { val: 1, label: '右へ走行' },
           { val: -1, label: '左へ走行' },
@@ -481,10 +686,25 @@ class KineticLabApp {
         this.toolOpts.carDir,
         (v) => (this.toolOpts.carDir = v)
       );
-      return;
+      addRange('速度', 4, 24, 1, this.toolOpts.carSpeed, (v) => `${v}`, (v) => {
+        this.toolOpts.carSpeed = v;
+      });
+    } else if (t === 'blackhole') {
+      addRange('強度', -1200, 1500, 50, this.toolOpts.blackholeAccel, (v) => `${v}`, (v) => {
+        this.toolOpts.blackholeAccel = v;
+      });
+      addChips(
+        '',
+        [
+          { val: 850, label: '吸引' },
+          { val: -850, label: '反発' },
+        ],
+        this.toolOpts.blackholeAccel,
+        (v) => (this.toolOpts.blackholeAccel = v)
+      );
     }
 
-    box.classList.add('hidden');
+    box.classList.toggle('hidden', !hasControls);
   }
 
   selectBody(body) {
@@ -651,6 +871,22 @@ class KineticLabApp {
       });
     }
 
+    if (sb.kind === 'bomb') {
+      addRangeRow(
+        '残りタイマー',
+        0.5,
+        10.0,
+        0.5,
+        Math.max(0.5, sb.fuseTimer),
+        (v) => `${v.toFixed(1)}s`,
+        (v) => {
+          sb.fuseTimer = v;
+          sb.maxFuse = Math.max(sb.maxFuse || v, v);
+          sb.lastBeepSecond = Math.ceil(v);
+        }
+      );
+    }
+
     if (sb.kind === 'spawner') {
       addRangeRow(
         '射出間隔',
@@ -669,6 +905,7 @@ class KineticLabApp {
       const sel = document.createElement('select');
       sel.className = 'insp-select';
       for (const [k, label] of [
+        ['water', '水 (H2O)'],
         ['ball', '弾性ボール'],
         ['wood', '木ブロック'],
         ['tnt', 'TNT'],
@@ -841,11 +1078,12 @@ class KineticLabApp {
     this.selectBody(null);
     this.accumulator = 0;
     Composite.clear(this.engine.world, false);
+    this.water.clear();
     this.vfx.clear();
     this.sim.resetStats();
 
     this.sim.boundaries = createArenaBoundaries(this.engine.world, ARENA_W, ARENA_H);
-    loadPreset(this.engine.world, presetId, ARENA_W, ARENA_H);
+    loadPreset(this.engine.world, presetId, ARENA_W, ARENA_H, this.water);
     this._updateHUD();
 
     if (notify) {
@@ -977,6 +1215,13 @@ class KineticLabApp {
         }
       }
 
+      // Single-click tools (TNT, bomb, mine, boom, pin, domino, car, ragdoll, blackhole):
+      // drag pans camera smoothly; click without dragging triggers the tool at click point!
+      if (PAN_ON_DRAG_TOOLS.has(this.activeTool)) {
+        this._startPan(sx, sy, false, this.activeTool, worldPt);
+        return;
+      }
+
       this.isPointerDown = true;
       this._onPrimaryDown(worldPt);
     });
@@ -991,14 +1236,17 @@ class KineticLabApp {
       if (this.isPanning) {
         const rawDx = sx - this.panStartScreen.x;
         const rawDy = sy - this.panStartScreen.y;
-        if (Math.hypot(rawDx, rawDy) > 4) {
+        const threshold = this.panClickTool ? 6 : 4;
+        if (Math.hypot(rawDx, rawDy) > threshold) {
           this.panMoved = true;
           this.canvas.style.cursor = 'grabbing';
         }
-        const dx = rawDx / this.renderer.camera.zoom;
-        const dy = rawDy / this.renderer.camera.zoom;
-        this.renderer.camera.x = this.panStartCam.x - dx;
-        this.renderer.camera.y = this.panStartCam.y - dy;
+        if (this.panMoved || !this.panClickTool) {
+          const dx = rawDx / this.renderer.camera.zoom;
+          const dy = rawDy / this.renderer.camera.zoom;
+          this.renderer.camera.x = this.panStartCam.x - dx;
+          this.renderer.camera.y = this.panStartCam.y - dy;
+        }
         return;
       }
 
@@ -1043,13 +1291,23 @@ class KineticLabApp {
 
     const endPointer = () => {
       if (this.isPanning) {
-        if (this.panStartedFromBlank && !this.panMoved) {
-          this.selectBody(null);
-        }
+        const clickTool = this.panClickTool;
+        const clickWorld = this.panClickWorld;
+        const wasMoved = this.panMoved;
+        const fromBlank = this.panStartedFromBlank;
+
         this.isPanning = false;
         this.panStartedFromBlank = false;
+        this.panClickTool = null;
+        this.panClickWorld = null;
         this.panMoved = false;
         this.canvas.style.cursor = this.activeTool === 'grab' ? 'default' : 'crosshair';
+
+        if (fromBlank && !wasMoved) {
+          this.selectBody(null);
+        } else if (clickTool && !wasMoved && clickWorld) {
+          this._executeClickTool(clickTool, clickWorld);
+        }
       }
       if (this.isPointerDown) {
         this._onPrimaryUp(this.mouseWorld);
@@ -1064,18 +1322,23 @@ class KineticLabApp {
     this.canvas.addEventListener('pointercancel', endPointer);
   }
 
-  _startPan(sx, sy, fromBlank) {
+  _startPan(sx, sy, fromBlank, clickTool = null, clickWorld = null) {
     this.isPanning = true;
     this.panStartedFromBlank = fromBlank;
+    this.panClickTool = clickTool;
+    this.panClickWorld = clickWorld ? { x: clickWorld.x, y: clickWorld.y } : null;
     this.panMoved = false;
     this.panStartScreen = { x: sx, y: sy };
     this.panStartCam = { x: this.renderer.camera.x, y: this.renderer.camera.y };
-    if (!fromBlank) {
+    if (!fromBlank && !clickTool) {
       this.canvas.style.cursor = 'grabbing';
     }
   }
 
   _eraseAt(worldPt) {
+    // Also erase water particles inside eraser radius
+    const erasedDrops = this.water.eraseAt(worldPt.x, worldPt.y, 40);
+
     const target = this._queryBodyAt(worldPt, true);
     if (target && !target.sb?.isBoundary) {
       if (this.selectedBody === target) this.selectBody(null);
@@ -1104,44 +1367,16 @@ class KineticLabApp {
         return;
       }
     }
+
+    if (erasedDrops > 0) {
+      this.vfx.spawnRing(worldPt.x, worldPt.y, '#38bdf8', 24);
+    }
   }
 
-  _onPrimaryDown(pt) {
-    const tool = this.activeTool;
-
-    if (tool === 'grab') {
-      const target = this._queryBodyAt(pt, true);
-      this.selectBody(target);
-      if (!target) return;
-
-      if (this.paused || target.isStatic) {
-        this.pausedGrabBody = target;
-        this.pausedGrabOffset = {
-          x: pt.x - target.position.x,
-          y: pt.y - target.position.y,
-        };
-      } else {
-        // Exact Matter.js world-axis offset from body.position -> zero drift!
-        this.grabConstraint = Constraint.create({
-          pointA: { x: pt.x, y: pt.y },
-          bodyB: target,
-          pointB: toBodyWorldOffset(target, pt),
-          stiffness: 0.14,
-          damping: 0.12,
-          length: 0,
-        });
-        Composite.add(this.engine.world, this.grabConstraint);
-      }
-      return;
-    }
-
+  _executeClickTool(tool, pt) {
     if (tool === 'boom') {
-      this.sim.detonate(pt.x, pt.y, 240, 22, 1.2);
-      return;
-    }
-
-    if (tool === 'erase') {
-      this._eraseAt(pt);
+      const pwr = this.toolOpts.boomPower;
+      this.sim.detonate(pt.x, pt.y, Math.round(210 * Math.pow(pwr, 0.7)), 19 * pwr, pwr);
       return;
     }
 
@@ -1151,8 +1386,10 @@ class KineticLabApp {
       const hits = Query.point(all, p).map((h) => h.sbParent || h.parent || h);
       const unique = [...new Set(hits)];
 
-      // Auto-center axle pins onto circular bodies (wheels/balls/gears) when clicked near center!
-      const circleHit = unique.find((b) => b.sb?.radius && Math.hypot(p.x - b.position.x, p.y - b.position.y) < b.sb.radius * 0.45);
+      // Auto-center axle pins onto circular bodies (wheels/balls/gears) when clicked near center
+      const circleHit = unique.find(
+        (b) => b.sb?.radius && Math.hypot(p.x - b.position.x, p.y - b.position.y) < b.sb.radius * 0.45
+      );
       if (circleHit) {
         p = { x: circleHit.position.x, y: circleHit.position.y };
       }
@@ -1171,8 +1408,50 @@ class KineticLabApp {
       return;
     }
 
+    this._spawnDirect(tool, this._snapPt(pt));
+  }
+
+  _onPrimaryDown(pt) {
+    const tool = this.activeTool;
+
+    if (tool === 'grab') {
+      const target = this._queryBodyAt(pt, true);
+      this.selectBody(target);
+      if (!target) return;
+
+      if (this.paused || target.isStatic) {
+        this.pausedGrabBody = target;
+        this.pausedGrabOffset = {
+          x: pt.x - target.position.x,
+          y: pt.y - target.position.y,
+        };
+      } else {
+        this.grabConstraint = Constraint.create({
+          pointA: { x: pt.x, y: pt.y },
+          bodyB: target,
+          pointB: toBodyWorldOffset(target, pt),
+          stiffness: 0.14,
+          damping: 0.12,
+          length: 0,
+        });
+        Composite.add(this.engine.world, this.grabConstraint);
+      }
+      return;
+    }
+
+    if (tool === 'erase') {
+      this._eraseAt(pt);
+      return;
+    }
+
+    if (tool === 'water') {
+      const spread = 12 + this.toolOpts.waterRate * 2;
+      this.water.spawnStream(pt.x, pt.y, this.toolOpts.waterRate, spread, 0, 50, this.toolOpts.waterRadius);
+      this.waterPourAccum = 0;
+      return;
+    }
+
     if (DRAG_TOOLS.has(tool)) {
-      // For spring/rope attached to a body, keep exact click point on the body unless snapping empty air
       const bodyUnder = tool === 'spring' || tool === 'rope' ? this._queryBodyAt(pt, false) : null;
       const startPt = bodyUnder ? { x: pt.x, y: pt.y } : this._snapPt(pt);
       this.dragStartWorld = startPt;
@@ -1197,7 +1476,14 @@ class KineticLabApp {
       if (this.dragStartBody && this.dragStartBody === endBody) return;
 
       if (tool === 'spring') {
-        createSpringConstraint(this.engine.world, this.dragStartBody, start, endBody, endPt, 0.045);
+        createSpringConstraint(
+          this.engine.world,
+          this.dragStartBody,
+          start,
+          endBody,
+          endPt,
+          this.toolOpts.springStiffness
+        );
       } else {
         createRopeConstraint(this.engine.world, this.dragStartBody, start, endBody, endPt);
       }
@@ -1212,20 +1498,23 @@ class KineticLabApp {
     const dist = Math.hypot(dx, dy);
     const angle = dist > 10 ? Math.atan2(dy, dx) : 0;
 
-    // Algodoo-style drag-to-draw boxes (click = standard size, drag = custom W x H)
     if (tool === 'wood' || tool === 'metal' || tool === 'glass') {
       const isDrag = Math.abs(dx) > 14 || Math.abs(dy) > 14;
       const cx = isDrag ? (start.x + pt.x) / 2 : start.x;
       const cy = isDrag ? (start.y + pt.y) / 2 : start.y;
+      const matOpts = {
+        isStatic: this.toolOpts.materialStatic,
+        restitution: this.toolOpts.materialRestitution,
+      };
       let created;
       if (tool === 'wood') {
-        created = createWoodBox(cx, cy, isDrag ? Math.abs(dx) : 52, isDrag ? Math.abs(dy) : 52);
+        created = createWoodBox(cx, cy, isDrag ? Math.abs(dx) : 52, isDrag ? Math.abs(dy) : 52, matOpts);
       } else if (tool === 'metal') {
-        created = createMetalBlock(cx, cy, isDrag ? Math.abs(dx) : 64, isDrag ? Math.abs(dy) : 44);
+        created = createMetalBlock(cx, cy, isDrag ? Math.abs(dx) : 64, isDrag ? Math.abs(dy) : 44, matOpts);
       } else {
         const defW = this.toolOpts.glassOrient === 'horizontal' ? 110 : 20;
         const defH = this.toolOpts.glassOrient === 'horizontal' ? 20 : 100;
-        created = createGlassPane(cx, cy, isDrag ? Math.abs(dx) : defW, isDrag ? Math.abs(dy) : defH);
+        created = createGlassPane(cx, cy, isDrag ? Math.abs(dx) : defW, isDrag ? Math.abs(dy) : defH, matOpts);
       }
       Composite.add(this.engine.world, created);
       this.sound.playSpawn();
@@ -1233,20 +1522,23 @@ class KineticLabApp {
       return;
     }
 
-    // Algodoo-style drag-to-size circles & gears (center -> edge)
     if (tool === 'ball' || tool === 'metalBall' || tool === 'gear') {
       const isDrag = dist > 12;
       if (tool === 'ball') {
         const r = isDrag ? Math.max(10, Math.min(130, dist)) : 22;
-        Composite.add(this.engine.world, createSuperBall(start.x, start.y, r));
+        Composite.add(
+          this.engine.world,
+          createSuperBall(start.x, start.y, r, { restitution: this.toolOpts.ballRestitution })
+        );
       } else if (tool === 'metalBall') {
         const r = isDrag ? Math.max(10, Math.min(130, dist)) : 26;
-        Composite.add(this.engine.world, createHeavyBall(start.x, start.y, r));
+        Composite.add(
+          this.engine.world,
+          createHeavyBall(start.x, start.y, r, { restitution: this.toolOpts.metalBallRestitution })
+        );
       } else {
         const r = isDrag ? Math.max(24, Math.min(130, dist)) : 50;
-        const radPerSec =
-          this.toolOpts.gearMode === 'cw' ? 3.2 : this.toolOpts.gearMode === 'ccw' ? -3.2 : 0;
-        createGear(this.engine.world, start.x, start.y, r, null, radPerSec);
+        createGear(this.engine.world, start.x, start.y, r, null, this.toolOpts.gearSpeed);
       }
       this.sound.playSpawn();
       this.vfx.spawnRing(start.x, start.y, '#38bdf8', 28);
@@ -1278,7 +1570,10 @@ class KineticLabApp {
       const len = dist > 24 ? dist : 120;
       const cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
       const cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
-      Composite.add(this.engine.world, createBouncer(cx, cy, len, 22, angle));
+      Composite.add(
+        this.engine.world,
+        createBouncer(cx, cy, len, 22, angle, this.toolOpts.bouncerStrength)
+      );
       this.sound.playSpawn();
       this.vfx.spawnRing(cx, cy, '#34d399', 36);
       return;
@@ -1295,7 +1590,7 @@ class KineticLabApp {
       const dir = dist > 10 ? angle : Math.PI / 2;
       Composite.add(
         this.engine.world,
-        createSpawner(start.x, start.y, this.toolOpts.spawnerType, 1.45, dir)
+        createSpawner(start.x, start.y, this.toolOpts.spawnerType, this.toolOpts.spawnerInterval, dir)
       );
       this.sound.playSpawn();
       this.vfx.spawnRing(start.x, start.y, '#818cf8', 34);
@@ -1309,22 +1604,28 @@ class KineticLabApp {
         Composite.add(world, createDomino(pt.x, pt.y));
         break;
       case 'tnt':
-        Composite.add(world, createTNT(pt.x, pt.y, 48));
+        Composite.add(world, createTNT(pt.x, pt.y, this.toolOpts.tntSize, { power: this.toolOpts.tntPower }));
         break;
       case 'bomb':
-        Composite.add(world, createTimedBomb(pt.x, pt.y, 22, 2.5));
+        Composite.add(
+          world,
+          createTimedBomb(pt.x, pt.y, 22, this.toolOpts.bombTimer, { power: this.toolOpts.bombPower })
+        );
         break;
       case 'mine':
-        Composite.add(world, createMine(pt.x, pt.y));
+        Composite.add(
+          world,
+          createMine(pt.x, pt.y, { armDelay: this.toolOpts.mineArmDelay, power: this.toolOpts.minePower })
+        );
         break;
       case 'blackhole':
-        Composite.add(world, createBlackHole(pt.x, pt.y, 26));
+        Composite.add(world, createBlackHole(pt.x, pt.y, 26, this.toolOpts.blackholeAccel));
         break;
       case 'ragdoll':
         createRagdoll(world, pt.x, pt.y, 0.95);
         break;
       case 'car':
-        createCar(world, pt.x, pt.y, this.toolOpts.carDir);
+        createCar(world, pt.x, pt.y, this.toolOpts.carDir, this.toolOpts.carSpeed);
         break;
       default:
         return;
@@ -1346,6 +1647,24 @@ class KineticLabApp {
       this._updateHUD();
       if (this.selectedBody && this.selectedBody.sb?._removed) {
         this.selectBody(null);
+      }
+    }
+
+    // Continuous water pouring while holding pointer with Water tool
+    if (this.isPointerDown && this.activeTool === 'water' && !this.isPanning) {
+      this.waterPourAccum += rawDt;
+      if (this.waterPourAccum >= 0.032) {
+        this.waterPourAccum = 0;
+        const spread = 12 + this.toolOpts.waterRate * 2;
+        this.water.spawnStream(
+          this.mouseWorld.x,
+          this.mouseWorld.y,
+          this.toolOpts.waterRate,
+          spread,
+          0,
+          60,
+          this.toolOpts.waterRadius
+        );
       }
     }
 
@@ -1380,6 +1699,7 @@ class KineticLabApp {
       mouseWorld: this.mouseWorld,
       snappedWorld: this._snapPt(this.mouseWorld),
       snapEnabled: this.snapEnabled,
+      waterSpread: 12 + this.toolOpts.waterRate * 2,
       grabConstraint: this.grabConstraint,
       hoveredBody: this.hoveredBody,
       selectedBody: this.selectedBody,

@@ -219,6 +219,7 @@ export function createHeavyBall(x, y, radius = 26, opts = {}) {
 
 export function createTNT(x, y, size = 46, opts = {}) {
   const s = Math.max(24, size);
+  const power = opts.power ?? 1.05;
   const body = Bodies.rectangle(x, y, s, s, {
     density: 0.0015,
     friction: 0.5,
@@ -235,9 +236,9 @@ export function createTNT(x, y, size = 46, opts = {}) {
     destructible: true,
     maxHp: 22,
     explosive: true,
-    blastRadius: 215,
-    blastImpulse: 18,
-    blastPower: 1.05,
+    blastRadius: Math.round(205 * Math.pow(power, 0.7)),
+    blastImpulse: 17 * power,
+    blastPower: power,
     armed: false,
     fuseTimer: -1,
     color: '#ef4444',
@@ -245,7 +246,9 @@ export function createTNT(x, y, size = 46, opts = {}) {
   });
 }
 
-export function createTimedBomb(x, y, radius = 22, delay = 2.6) {
+export function createTimedBomb(x, y, radius = 22, delay = 2.6, opts = {}) {
+  const power = opts.power ?? 1.35;
+  const d = Math.max(0.3, delay);
   const body = Bodies.circle(x, y, radius, {
     density: 0.0032,
     friction: 0.35,
@@ -259,20 +262,22 @@ export function createTimedBomb(x, y, radius = 22, delay = 2.6) {
     destructible: true,
     maxHp: 30,
     explosive: true,
-    blastRadius: 270,
-    blastImpulse: 24,
-    blastPower: 1.35,
-    fuseTimer: delay,
-    maxFuse: delay,
-    lastBeepSecond: Math.ceil(delay),
+    blastRadius: Math.round(215 * Math.pow(power, 0.65)),
+    blastImpulse: 18 * power,
+    blastPower: power,
+    fuseTimer: d,
+    maxFuse: d,
+    lastBeepSecond: Math.ceil(d),
     color: '#1e293b',
     accent: '#f97316',
   });
 }
 
-export function createMine(x, y) {
+export function createMine(x, y, opts = {}) {
   const w = 44;
   const h = 18;
+  const power = opts.power ?? 1.0;
+  const armDelay = opts.armDelay ?? 0.45;
   const body = Bodies.rectangle(x, y, w, h, {
     density: 0.004,
     friction: 0.85,
@@ -288,17 +293,17 @@ export function createMine(x, y) {
     maxHp: 15,
     explosive: true,
     isMine: true,
-    armDelay: 0.45,
-    blastRadius: 200,
-    blastImpulse: 19,
-    blastPower: 1.0,
+    armDelay,
+    blastRadius: Math.round(200 * Math.pow(power, 0.7)),
+    blastImpulse: 19 * power,
+    blastPower: power,
     fuseTimer: -1,
     color: '#334155',
     accent: '#ef4444',
   });
 }
 
-export function createBouncer(x, y, w = 110, h = 22, angle = 0) {
+export function createBouncer(x, y, w = 110, h = 22, angle = 0, bounceStrength = 18) {
   const body = Bodies.rectangle(x, y, Math.max(36, w), h, {
     isStatic: true,
     angle,
@@ -311,7 +316,7 @@ export function createBouncer(x, y, w = 110, h = 22, angle = 0) {
     material: 'rubber',
     w: Math.max(36, w),
     h,
-    bounceStrength: 18,
+    bounceStrength,
     pulse: 0,
     color: '#10b981',
     accent: '#6ee7b7',
@@ -435,21 +440,21 @@ export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = 
   });
 }
 
-export function createBlackHole(x, y, radius = 26) {
+export function createBlackHole(x, y, radius = 26, pullAccel = 850) {
   const body = Bodies.circle(x, y, radius, {
     isStatic: true,
     isSensor: true,
   }, 24);
   return tagBody(body, {
     kind: 'blackhole',
-    label: '重力特異点',
+    label: pullAccel < 0 ? '反発特異点' : '重力特異点',
     material: 'metal',
     radius,
     pullRadius: 340,
-    pullAccel: 850,
+    pullAccel,
     spinPhase: 0,
     color: '#09090b',
-    accent: '#a855f7',
+    accent: pullAccel < 0 ? '#38bdf8' : '#a855f7',
   });
 }
 
@@ -547,7 +552,7 @@ export function createRagdoll(world, x, y, scale = 1.0) {
   return { bodies, constraints };
 }
 
-export function createCar(world, x, y, direction = 1) {
+export function createCar(world, x, y, direction = 1, motorSpeed = 14) {
   const group = Body.nextGroup(true);
   const chassis = tagBody(Bodies.rectangle(x, y - 10, 96, 26, {
     collisionFilter: { group },
@@ -576,7 +581,7 @@ export function createCar(world, x, y, direction = 1) {
     label: '駆動輪',
     material: 'rubber',
     radius: 18,
-    motorRadPerSec: 14 * direction,
+    motorRadPerSec: motorSpeed * direction,
     color: '#1e293b',
     accent: '#94a3b8',
   });
@@ -585,7 +590,7 @@ export function createCar(world, x, y, direction = 1) {
     label: '駆動輪',
     material: 'rubber',
     radius: 18,
-    motorRadPerSec: 14 * direction,
+    motorRadPerSec: motorSpeed * direction,
     color: '#1e293b',
     accent: '#94a3b8',
   });

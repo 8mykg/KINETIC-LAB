@@ -27,17 +27,51 @@ const { Composite, Body } = window.Matter;
 
 export const PRESETS = [
   { id: 'empty', name: '新規キャンバス（まっさら）', desc: 'ゼロから自由に設計・実験する' },
+  { id: 'water_wheel', name: 'サンプル: 水槽＆水車テスト', desc: '水で回る水車、浮く木箱、沈む鉄球の実験場' },
   { id: 'domino_tnt', name: 'サンプル: ドミノ＆TNT連鎖', desc: '鉄球がドミノを倒して地雷・TNTタワーを連鎖爆破' },
   { id: 'gear_factory', name: 'サンプル: 歯車＆コンベア工場', desc: 'モーター歯車とベルトの無限カラクリ' },
   { id: 'laser_fortress', name: 'サンプル: レーザー要塞 vs ガラス城', desc: 'レーザー焼灼＆爆破テスト' },
   { id: 'ragdoll_park', name: 'サンプル: スタント＆バネ実験場', desc: '車両・バウンサー・バネ吊り台・爆弾' },
 ];
 
-export function loadPreset(world, presetId, arenaW, arenaH) {
+export function loadPreset(world, presetId, arenaW, arenaH, water = null) {
   const floorY = arenaH - 28;
   const cx = arenaW / 2;
 
   if (presetId === 'empty') {
+    return;
+  }
+
+  if (presetId === 'water_wheel') {
+    // Wide open-top water tank with angled walls
+    Composite.add(world, [
+      createWall(cx - 260, floorY - 120, 22, 240, 0),
+      createWall(cx + 260, floorY - 120, 22, 240, 0),
+      // Upper guide chute feeding into the free-spinning waterwheel
+      createWall(cx - 220, floorY - 375, 190, 18, 0.34),
+      createSpawner(cx - 295, floorY - 455, 'water', 0.14, 0.4),
+    ]);
+
+    // Free-spinning waterwheel driven purely by falling water!
+    createGear(world, cx - 70, floorY - 260, 68, 10, 0);
+
+    // Buoyant wood crates + heavy steel ball inside the tank
+    Composite.add(world, [
+      createWoodBox(cx + 75, floorY - 170, 56, 44),
+      createWoodBox(cx + 165, floorY - 190, 44, 44),
+      createHeavyBall(cx + 120, floorY - 280, 22),
+    ]);
+
+    // Pre-fill tank with a nice layer of water
+    if (water) {
+      for (let row = 0; row < 6; row++) {
+        for (let col = 0; col < 24; col++) {
+          const px = cx - 225 + col * 19 + (row % 2) * 8;
+          const py = floorY - 20 - row * 16;
+          water.spawnDrop(px, py, 0, 0, 7);
+        }
+      }
+    }
     return;
   }
 

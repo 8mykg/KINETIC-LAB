@@ -115,19 +115,19 @@
     <div id="insp-body" class="inspector-body"></div>
   </aside>
 
-  <!-- Context Sub-options Bar -->
-  <div id="sub-options" class="sub-options glass-panel hidden"></div>
-
-  <!-- Bottom Tool Palette -->
-  <nav class="tool-dock glass-panel">
-    <div class="tool-tabs">
-      <button class="tab-btn active" data-cat="interact">操作・接続</button>
-      <button class="tab-btn" data-cat="materials">素材</button>
-      <button class="tab-btn" data-cat="explosives">破壊・爆発</button>
-      <button class="tab-btn" data-cat="gizmos">ギミック</button>
-    </div>
-    <div id="tool-list" class="tool-list"></div>
-  </nav>
+  <!-- Bottom Floating Stack (Pre-spawn Options + Tool Palette) -->
+  <div class="bottom-stack">
+    <div id="sub-options" class="sub-options glass-panel hidden"></div>
+    <nav class="tool-dock glass-panel">
+      <div class="tool-tabs">
+        <button class="tab-btn active" data-cat="interact">操作・接続</button>
+        <button class="tab-btn" data-cat="materials">素材</button>
+        <button class="tab-btn" data-cat="explosives">破壊・爆発</button>
+        <button class="tab-btn" data-cat="gizmos">ギミック</button>
+      </div>
+      <div id="tool-list" class="tool-list"></div>
+    </nav>
+  </div>
 
   <!-- Controls Help Pill (Bottom Right) -->
   <div class="help-pill glass-panel">

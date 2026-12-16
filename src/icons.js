@@ -37,6 +37,7 @@ export const ICONS = {
   ball: svg('<circle cx="12" cy="12" r="9"/><path d="M8.5 7.5a5 5 0 0 1 6 0"/><line x1="12" y1="12" x2="19" y2="12"/>'),
   metalBall: svg('<circle cx="12" cy="12" r="9" fill="currentColor" fill-opacity="0.18"/><circle cx="12" cy="12" r="9"/><path d="M8.5 8.5a4.5 4.5 0 0 1 5-1"/>'),
   wall: svg('<line x1="3" y1="18" x2="21" y2="6" stroke-width="4"/><line x1="3" y1="18" x2="21" y2="6" stroke="#0f172a" stroke-width="1"/>'),
+  water: svg('<path d="M12 3.2C12 3.2 5.5 10.2 5.5 14.5a6.5 6.5 0 0 0 13 0C18.5 10.2 12 3.2 12 3.2z"/><path d="M9 14.8a3.2 3.2 0 0 0 2.5 2.6"/>'),
 
   // Tools - Explosives
   tnt: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="15" y1="4" x2="15" y2="20"/>'),
