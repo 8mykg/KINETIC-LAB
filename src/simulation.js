@@ -354,7 +354,7 @@ export class SandboxSimulation {
         sb.timer -= dt;
         sb.pulse = Math.max(0, sb.pulse - dt * 3);
         if (sb.timer <= 0) {
-          sb.timer = sb.spawnType === 'water' ? Math.min(sb.interval, 0.14) : sb.interval;
+          sb.timer = Math.max(0.03, sb.interval);
           if (sb.spawnType === 'water' || this.getDynamicBodyCount() < MAX_DYNAMIC_BODIES) {
             this._spawnFromEmitter(body);
           }
@@ -376,10 +376,10 @@ export class SandboxSimulation {
       }
     }
 
-    // Update 2D SPH water particles in lockstep with 120Hz physics
+    // Update 2D SPH water particles deterministically at fixed 60Hz (every 2x 120Hz steps)
     if (this.water && this.water.count > 0) {
       const floorY = this.boundaries?.[0]?.sb?.floorY ?? 792;
-      this.water.update(dt, floorY);
+      this.water.stepFrom120Hz(floorY);
     }
   }
 
@@ -403,7 +403,18 @@ export class SandboxSimulation {
     const sy = spawner.position.y + dirY * 36;
 
     if (sb.spawnType === 'water' && this.water) {
-      this.water.spawnStream(sx, sy, 3, 6, dirX * 290, dirY * 290, 7);
+      const speed = sb.waterSpeed ?? 300;
+      const amount = Math.max(1, Math.round(sb.waterAmount ?? 3));
+      const spread = 4 + amount * 1.4;
+      this.water.spawnStream(
+        sx,
+        sy,
+        amount,
+        spread,
+        dirX * speed,
+        dirY * speed,
+        sb.waterRadius ?? 7
+      );
       sb.pulse = 0.65;
       return;
     }

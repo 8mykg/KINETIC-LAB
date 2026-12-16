@@ -52,8 +52,8 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null) {
       createSpawner(cx - 295, floorY - 455, 'water', 0.14, 0.4),
     ]);
 
-    // Free-spinning waterwheel driven purely by falling water!
-    createGear(world, cx - 70, floorY - 260, 68, 10, 0);
+    // Free-spinning 14-tooth constant-module waterwheel driven purely by falling water!
+    createGear(world, cx - 70, floorY - 260, 62, 14, 0);
 
     // Buoyant wood crates + heavy steel ball inside the tank
     Composite.add(world, [
@@ -117,9 +117,11 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null) {
     Composite.add(world, createConveyor(cx - 260, floorY - 310, 260, 24, 0.14, 5.2));
     Composite.add(world, createConveyor(cx + 250, floorY - 310, 240, 24, -0.14, -5.0));
 
-    createGear(world, cx - 86, floorY - 210, 56, 10, 3.2);
-    createGear(world, cx + 18, floorY - 210, 56, 10, -3.2);
-    createGear(world, cx + 122, floorY - 210, 56, 10, 3.2);
+    // Three interlocking constant-module gears (10t -> 14t -> 10t, pitch radii: 44.6, 62.4, 44.6)
+    // Exact center-to-center spacing = 44.6 + 62.4 + 2 = 109px -> seamless gear ratio meshing!
+    createGear(world, cx - 91, floorY - 210, 45, 10, 3.5);
+    createGear(world, cx + 18, floorY - 210, 62, 14, 0); // Free driven middle gear!
+    createGear(world, cx + 127, floorY - 210, 45, 10, 3.5);
 
     Composite.add(world, createConveyor(cx - 40, floorY - 62, 420, 24, 0, -5.8));
     Composite.add(world, createBouncer(cx - 340, floorY - 50, 120, 24, 0.22));

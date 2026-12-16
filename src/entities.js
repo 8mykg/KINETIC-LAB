@@ -343,42 +343,68 @@ export function createConveyor(x, y, w = 220, h = 24, angle = 0, speed = 5.0) {
   });
 }
 
-// Compound gear body + center axle constraint (motorSpeed is in rad/sec for clarity!)
-export function createGear(world, x, y, radius = 50, teeth = null, motorRadPerSec = 3.2) {
-  const r = Math.max(24, Math.min(130, radius));
-  const toothCount = teeth || Math.max(6, Math.min(20, Math.round(r / 5)));
+// Constant-module gear geometry: tooth pitch, depth, and thickness stay identical
+// regardless of gear radius/tooth count, so ANY two gears mesh cleanly!
+export const GEAR_TOOTH_PITCH = 28;
+export const GEAR_TOOTH_DEPTH = 13;
+export const GEAR_TOOTH_WIDTH = 11.2;
+
+export function computeGearGeometry(targetRadius = 48, explicitTeeth = null) {
+  const rawTeeth =
+    explicitTeeth != null
+      ? Math.round(explicitTeeth)
+      : Math.round((2 * Math.PI * Math.max(24, targetRadius)) / GEAR_TOOTH_PITCH);
+  const teeth = Math.max(6, Math.min(48, rawTeeth));
+  const pitchRadius = (teeth * GEAR_TOOTH_PITCH) / (2 * Math.PI);
+  const coreRadius = Math.max(14, pitchRadius - GEAR_TOOTH_DEPTH * 0.48);
+  const outerRadius = pitchRadius + GEAR_TOOTH_DEPTH * 0.52;
+  return {
+    teeth,
+    pitchRadius,
+    coreRadius,
+    outerRadius,
+    toothDepth: GEAR_TOOTH_DEPTH,
+    toothWidth: GEAR_TOOTH_WIDTH,
+  };
+}
+
+// Compound gear body + center axle constraint (motorSpeed is in rad/sec)
+export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSec = 3.2) {
+  const geom = computeGearGeometry(radius, teeth);
   const parts = [];
-  const coreRadius = r * 0.78;
-  const core = Bodies.circle(x, y, coreRadius, {}, 24);
+  const coreSegments = Math.max(20, Math.min(44, geom.teeth * 2));
+  const core = Bodies.circle(x, y, geom.coreRadius, {}, coreSegments);
   parts.push(core);
 
-  const toothWidth = (2 * Math.PI * coreRadius) / (toothCount * 2.15);
-  const toothHeight = r * 0.44;
-  for (let i = 0; i < toothCount; i++) {
-    const a = (i / toothCount) * Math.PI * 2;
-    const tx = x + Math.cos(a) * (coreRadius + toothHeight * 0.25);
-    const ty = y + Math.sin(a) * (coreRadius + toothHeight * 0.25);
-    const tooth = Bodies.rectangle(tx, ty, toothHeight, toothWidth, { angle: a });
+  // Constant-size teeth anchored cleanly into the core circle
+  const toothRadialLen = geom.toothDepth + 4;
+  const toothCenterDist = geom.pitchRadius - 1.5;
+  for (let i = 0; i < geom.teeth; i++) {
+    const a = (i / geom.teeth) * Math.PI * 2;
+    const tx = x + Math.cos(a) * toothCenterDist;
+    const ty = y + Math.sin(a) * toothCenterDist;
+    const tooth = Bodies.rectangle(tx, ty, toothRadialLen, geom.toothWidth, { angle: a });
     parts.push(tooth);
   }
 
   const gear = Body.create({
     parts,
     density: 0.0038,
-    friction: 0.45,
+    friction: 0.38,
     frictionAir: 0.004,
-    restitution: 0.12,
+    restitution: 0.1,
   });
 
   Body.setPosition(gear, { x, y });
 
   tagBody(gear, {
     kind: 'gear',
-    label: '歯車',
+    label: `歯車 (${geom.teeth}枚)`,
     material: 'gear',
-    radius: r,
-    coreRadius,
-    teeth: toothCount,
+    radius: geom.outerRadius,
+    pitchRadius: geom.pitchRadius,
+    coreRadius: geom.coreRadius,
+    teeth: geom.teeth,
     motorRadPerSec,
     color: motorRadPerSec === 0 ? '#64748b' : motorRadPerSec > 0 ? '#f59e0b' : '#06b6d4',
     accent: '#f8fafc',
@@ -417,7 +443,7 @@ export function createLaserEmitter(x, y, angle = 0) {
   });
 }
 
-export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = Math.PI / 2) {
+export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = Math.PI / 2, opts = {}) {
   const w = 44;
   const h = 44;
   const body = Bodies.rectangle(x, y, w, h, {
@@ -433,7 +459,10 @@ export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = 
     h,
     spawnType,
     interval,
-    timer: 0.4,
+    waterSpeed: opts.waterSpeed ?? 300,
+    waterAmount: opts.waterAmount ?? 3,
+    waterRadius: opts.waterRadius ?? 7,
+    timer: Math.min(0.25, interval),
     pulse: 0,
     color: '#6366f1',
     accent: '#c7d2fe',
@@ -788,7 +817,11 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
       created = createLaserEmitter(x, y, body.angle);
       break;
     case 'spawner':
-      created = createSpawner(x, y, sb.spawnType, sb.interval, body.angle);
+      created = createSpawner(x, y, sb.spawnType, sb.interval, body.angle, {
+        waterSpeed: sb.waterSpeed,
+        waterAmount: sb.waterAmount,
+        waterRadius: sb.waterRadius,
+      });
       break;
     case 'blackhole':
       created = createBlackHole(x, y, sb.radius);

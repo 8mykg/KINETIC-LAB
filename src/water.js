@@ -1,11 +1,9 @@
-// 2D Particle Fluid (Water) System using Clavet et al. Double Density Relaxation (DDR)
-// Runs cleanly inside the 120Hz fixed physics step with full two-way Matter.js rigid-body coupling:
-// - Collects in containers/walls/ground with flat rippling surfaces
-// - Buoyancy & drag (wood floats, iron/steel sinks)
-// - Transfers momentum & torque to dynamic bodies (waterwheels spin!)
-// - Responds to gravity X/Y, explosions, bouncers, conveyors, and black holes
+// High-performance 2D Particle Fluid (Water) System
+// - Clavet et al. Double Density Relaxation (DDR) running at deterministic fixed 60Hz (every 2x 120Hz steps)
+// - Zero-allocation Int32Array spatial hash + typed neighbor buffers -> stays fast with thousands of drops
+// - Existing water drops NEVER vanish or recycle when pouring more water!
 
-import { FIXED_DT, FIXED_HZ, STEP_SCALE } from './entities.js';
+import { FIXED_HZ, STEP_SCALE } from './entities.js';
 
 const { Body, Composite } = window.Matter;
 
@@ -13,26 +11,42 @@ const H = 26; // Interaction smoothing radius (px)
 const INV_H = 1 / H;
 const H_SQ = H * H;
 const REST_DENSITY = 2.0;
-const STIFFNESS = 140;
-const STIFFNESS_NEAR = 240;
-const VISCOSITY_SIGMA = 0.16;
-const VISCOSITY_BETA = 0.08;
-const GRAV_SCALE_PX = 1000; // Matches Matter.js 1.0G acceleration in px/s^2
-const WATER_REF_DENSITY = 0.0024; // Wood (0.0014) floats, glass (0.0016) hovers/floats, metal (0.0045+) sinks
-const MAX_SPEED = 1400; // px/s safety clamp
+const STIFFNESS = 95;
+const STIFFNESS_NEAR = 165;
+const VISCOSITY_SIGMA = 0.14;
+const VISCOSITY_BETA = 0.06;
+const GRAV_SCALE_PX = 1000; // Matches Matter.js 1.0G in px/s^2
+const WATER_REF_DENSITY = 0.0024;
+const MAX_SPEED = 1450;
+
+// Fixed-size open-chained spatial hash (power of 2 for bitmasking, zero GC allocations)
+const HASH_SIZE = 8192;
+const HASH_MASK = HASH_SIZE - 1;
+const MAX_NEIGHBORS_PER_DROP = 64;
+const HARD_SAFETY_CAP = 6000; // Prevents tab freeze while never deleting existing water
 
 export class WaterSystem {
   constructor(engine, vfx) {
     this.engine = engine;
     this.vfx = vfx;
     this.particles = [];
-    this.maxParticles = 560;
-    this.grid = new Map();
-    this.cellLists = [];
+    this.maxParticles = HARD_SAFETY_CAP;
+
+    // Reusable typed buffers for zero-GC spatial hashing & DDR
+    this.hashHead = new Int32Array(HASH_SIZE);
+    this.hashNext = new Int32Array(HARD_SAFETY_CAP);
+    this.nbIdx = new Int32Array(MAX_NEIGHBORS_PER_DROP);
+    this.nbNx = new Float32Array(MAX_NEIGHBORS_PER_DROP);
+    this.nbNy = new Float32Array(MAX_NEIGHBORS_PER_DROP);
+    this.nbQ = new Float32Array(MAX_NEIGHBORS_PER_DROP);
+
+    // Deterministic step divider (updates once per 2x 120Hz steps = exact fixed 60Hz)
+    this._stepToggle = 0;
   }
 
   clear() {
     this.particles.length = 0;
+    this._stepToggle = 0;
   }
 
   get count() {
@@ -40,24 +54,16 @@ export class WaterSystem {
   }
 
   spawnDrop(x, y, vx = 0, vy = 0, radius = 7) {
+    // Never delete or recycle already-existing water!
     if (this.particles.length >= this.maxParticles) {
-      // Recycle oldest particle so continuous faucets stay silky 60fps forever
-      const p = this.particles.shift();
-      p.x = x;
-      p.y = y;
-      p.px = x - vx * FIXED_DT;
-      p.py = y - vy * FIXED_DT;
-      p.vx = vx;
-      p.vy = vy;
-      p.r = radius;
-      this.particles.push(p);
-      return p;
+      return null;
     }
+    const dt60 = 1 / 60;
     const p = {
       x,
       y,
-      px: x - vx * FIXED_DT,
-      py: y - vy * FIXED_DT,
+      px: x - vx * dt60,
+      py: y - vy * dt60,
       vx,
       vy,
       r: radius,
@@ -70,19 +76,20 @@ export class WaterSystem {
 
   spawnStream(x, y, count = 4, spread = 14, vx = 0, vy = 40, radius = 7) {
     for (let i = 0; i < count; i++) {
+      if (this.particles.length >= this.maxParticles) break;
       const ang = Math.random() * Math.PI * 2;
       const dist = Math.random() * spread;
       this.spawnDrop(
         x + Math.cos(ang) * dist,
         y + Math.sin(ang) * dist,
-        vx + (Math.random() - 0.5) * 45,
-        vy + (Math.random() - 0.5) * 45,
+        vx + (Math.random() - 0.5) * 42,
+        vy + (Math.random() - 0.5) * 42,
         radius
       );
     }
   }
 
-  eraseAt(x, y, radius = 38) {
+  eraseAt(x, y, radius = 40) {
     const rSq = radius * radius;
     let removed = 0;
     for (let i = this.particles.length - 1; i >= 0; i--) {
@@ -100,7 +107,9 @@ export class WaterSystem {
   applyExplosion(x, y, radius = 220, impulseMag = 20) {
     const rSq = radius * radius;
     const boost = impulseMag * 38;
-    for (const p of this.particles) {
+    const particles = this.particles;
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
       const dx = p.x - x;
       const dy = p.y - y;
       const dSq = dx * dx + dy * dy;
@@ -114,12 +123,18 @@ export class WaterSystem {
     }
   }
 
-  _cellKey(cx, cy) {
-    // Bijection safe for coordinates up to ±500,000px
-    return (cx + 32768) * 65536 + (cy + 32768);
+  _hashCell(cx, cy) {
+    return ((cx * 73856093) ^ (cy * 19349663)) & HASH_MASK;
   }
 
-  update(dt = FIXED_DT, floorY = 792) {
+  // Called from 120Hz physics loop; executes deterministically at fixed 60Hz (dt = 1/60)
+  stepFrom120Hz(floorY = 792) {
+    this._stepToggle = (this._stepToggle + 1) & 1;
+    if (this._stepToggle !== 0) return;
+    this.update(1 / 60, floorY);
+  }
+
+  update(dt = 1 / 60, floorY = 792) {
     const particles = this.particles;
     const n = particles.length;
     if (n === 0) return;
@@ -128,14 +143,15 @@ export class WaterSystem {
     const gy = this.engine.gravity.y * GRAV_SCALE_PX;
     const bodies = Composite.allBodies(this.engine.world);
 
-    // 1. Apply external forces (gravity + black hole suction)
+    // 1. External forces (gravity + black holes)
     for (let i = 0; i < n; i++) {
       const p = particles[i];
       p.vx += gx * dt;
       p.vy += gy * dt;
     }
 
-    for (const b of bodies) {
+    for (let bi = 0; bi < bodies.length; bi++) {
+      const b = bodies[bi];
       if (b.sb?.kind === 'blackhole') {
         const hx = b.position.x;
         const hy = b.position.y;
@@ -159,23 +175,18 @@ export class WaterSystem {
       }
     }
 
-    // 2. Build spatial hash grid
-    const grid = this.grid;
-    grid.clear();
+    // 2. Build zero-allocation Int32Array spatial hash
+    const hashHead = this.hashHead;
+    const hashNext = this.hashNext;
+    hashHead.fill(-1);
     for (let i = 0; i < n; i++) {
       const p = particles[i];
-      const cx = Math.floor(p.x * INV_H);
-      const cy = Math.floor(p.y * INV_H);
-      const key = this._cellKey(cx, cy);
-      let cell = grid.get(key);
-      if (!cell) {
-        cell = [];
-        grid.set(key, cell);
-      }
-      cell.push(i);
+      const h = this._hashCell(Math.floor(p.x * INV_H), Math.floor(p.y * INV_H));
+      hashNext[i] = hashHead[h];
+      hashHead[h] = i;
     }
 
-    // 3. Viscosity impulses (smooth relative approach speed among close neighbors)
+    // 3. Viscosity impulses
     for (let i = 0; i < n; i++) {
       const pi = particles[i];
       const cx = Math.floor(pi.x * INV_H);
@@ -183,31 +194,31 @@ export class WaterSystem {
 
       for (let oy = -1; oy <= 1; oy++) {
         for (let ox = -1; ox <= 1; ox++) {
-          const cell = grid.get(this._cellKey(cx + ox, cy + oy));
-          if (!cell) continue;
-          for (let k = 0; k < cell.length; k++) {
-            const j = cell[k];
-            if (j <= i) continue;
-            const pj = particles[j];
-            const dx = pj.x - pi.x;
-            const dy = pj.y - pi.y;
-            const dSq = dx * dx + dy * dy;
-            if (dSq >= H_SQ || dSq < 1e-6) continue;
-
-            const dist = Math.sqrt(dSq);
-            const q = 1 - dist * INV_H;
-            const nx = dx / dist;
-            const ny = dy / dist;
-            const u = (pi.vx - pj.vx) * nx + (pi.vy - pj.vy) * ny;
-            if (u > 0) {
-              const imp = Math.min(0.45 * u, dt * q * (VISCOSITY_SIGMA * u + VISCOSITY_BETA * u * u));
-              const ix = nx * imp * 0.5;
-              const iy = ny * imp * 0.5;
-              pi.vx -= ix;
-              pi.vy -= iy;
-              pj.vx += ix;
-              pj.vy += iy;
+          let j = hashHead[this._hashCell(cx + ox, cy + oy)];
+          while (j !== -1) {
+            if (j > i) {
+              const pj = particles[j];
+              const dx = pj.x - pi.x;
+              const dy = pj.y - pi.y;
+              const dSq = dx * dx + dy * dy;
+              if (dSq < H_SQ && dSq > 1e-6) {
+                const dist = Math.sqrt(dSq);
+                const q = 1 - dist * INV_H;
+                const nx = dx / dist;
+                const ny = dy / dist;
+                const u = (pi.vx - pj.vx) * nx + (pi.vy - pj.vy) * ny;
+                if (u > 0) {
+                  const imp = Math.min(0.42 * u, dt * q * (VISCOSITY_SIGMA * u + VISCOSITY_BETA * u * u));
+                  const ix = nx * imp * 0.5;
+                  const iy = ny * imp * 0.5;
+                  pi.vx -= ix;
+                  pi.vy -= iy;
+                  pj.vx += ix;
+                  pj.vy += iy;
+                }
+              }
             }
+            j = hashNext[j];
           }
         }
       }
@@ -222,33 +233,45 @@ export class WaterSystem {
       p.y += p.vy * dt;
     }
 
-    // 5. Double Density Relaxation (position-based pressure keeps surfaces level & rock-solid)
+    // 5. Double Density Relaxation (zero-allocation typed neighbor buffers)
     const dtSq = dt * dt;
+    const nbIdx = this.nbIdx;
+    const nbNx = this.nbNx;
+    const nbNy = this.nbNy;
+    const nbQ = this.nbQ;
+
     for (let i = 0; i < n; i++) {
       const pi = particles[i];
       const cx = Math.floor(pi.x * INV_H);
       const cy = Math.floor(pi.y * INV_H);
       let rho = 0;
       let rhoNear = 0;
-      const neighbors = [];
+      let nbCount = 0;
 
       for (let oy = -1; oy <= 1; oy++) {
         for (let ox = -1; ox <= 1; ox++) {
-          const cell = grid.get(this._cellKey(cx + ox, cy + oy));
-          if (!cell) continue;
-          for (let k = 0; k < cell.length; k++) {
-            const j = cell[k];
-            if (j === i) continue;
-            const pj = particles[j];
-            const dx = pj.x - pi.x;
-            const dy = pj.y - pi.y;
-            const dSq = dx * dx + dy * dy;
-            if (dSq >= H_SQ || dSq < 1e-6) continue;
-            const dist = Math.sqrt(dSq);
-            const q = 1 - dist * INV_H;
-            rho += q * q;
-            rhoNear += q * q * q;
-            neighbors.push(pj, dx / dist, dy / dist, q);
+          let j = hashHead[this._hashCell(cx + ox, cy + oy)];
+          while (j !== -1) {
+            if (j !== i) {
+              const pj = particles[j];
+              const dx = pj.x - pi.x;
+              const dy = pj.y - pi.y;
+              const dSq = dx * dx + dy * dy;
+              if (dSq < H_SQ && dSq > 1e-6) {
+                const dist = Math.sqrt(dSq);
+                const q = 1 - dist * INV_H;
+                rho += q * q;
+                rhoNear += q * q * q;
+                if (nbCount < MAX_NEIGHBORS_PER_DROP) {
+                  nbIdx[nbCount] = j;
+                  nbNx[nbCount] = dx / dist;
+                  nbNy[nbCount] = dy / dist;
+                  nbQ[nbCount] = q;
+                  nbCount++;
+                }
+              }
+            }
+            j = hashNext[j];
           }
         }
       }
@@ -256,20 +279,17 @@ export class WaterSystem {
       pi.rho = rho;
       pi.rhoNear = rhoNear;
 
-      // Subtle surface cohesion only when density is moderate; strong pressure when compressed
       const pressure = STIFFNESS * Math.max(-0.08, rho - REST_DENSITY);
       const pressureNear = STIFFNESS_NEAR * rhoNear;
 
       let dispX = 0;
       let dispY = 0;
-      for (let m = 0; m < neighbors.length; m += 4) {
-        const pj = neighbors[m];
-        const nx = neighbors[m + 1];
-        const ny = neighbors[m + 2];
-        const q = neighbors[m + 3];
-        const D = Math.min(3.2, Math.max(-0.6, dtSq * (pressure * q + pressureNear * q * q)));
-        const dx = nx * D * 0.5;
-        const dy = ny * D * 0.5;
+      for (let m = 0; m < nbCount; m++) {
+        const pj = particles[nbIdx[m]];
+        const q = nbQ[m];
+        const D = Math.min(4.2, Math.max(-0.75, dtSq * (pressure * q + pressureNear * q * q)));
+        const dx = nbNx[m] * D * 0.5;
+        const dy = nbNy[m] * D * 0.5;
         pj.x += dx;
         pj.y += dy;
         dispX -= dx;
@@ -279,10 +299,10 @@ export class WaterSystem {
       pi.y += dispY;
     }
 
-    // 6. Rigid-body & ground collision + two-way coupling (waterwheel torque + buoyancy!)
+    // 6. Rigid-body & ground collisions + buoyancy + waterwheel torque
     this._resolveRigidCollisions(bodies, floorY, dt);
 
-    // 7. Derive updated velocities from relaxed positions & prune runaway particles
+    // 7. Derive updated velocities & prune only particles far off the infinite map
     const invDt = 1 / dt;
     for (let i = n - 1; i >= 0; i--) {
       const p = particles[i];
@@ -294,10 +314,10 @@ export class WaterSystem {
         vx *= scale;
         vy *= scale;
       }
-      p.vx = vx * 0.9992;
-      p.vy = vy * 0.9992;
+      p.vx = vx * 0.999;
+      p.vy = vy * 0.999;
 
-      if (p.y > floorY + 1800 || Math.abs(p.x) > 98000) {
+      if (p.y > floorY + 2500 || Math.abs(p.x) > 98000) {
         particles.splice(i, 1);
       }
     }
@@ -309,25 +329,23 @@ export class WaterSystem {
     const gx = this.engine.gravity.x;
     const gy = this.engine.gravity.y;
 
-    // Filter active solid bodies once per step
     const solids = [];
-    for (const b of bodies) {
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i];
       if (!b.sb || b.sb._removed || b.isSensor || b.sb.kind === 'ground' || b.sb.kind === 'boundary') {
         continue;
       }
       solids.push(b);
     }
 
-    // Track water contact count per dynamic body for clean buoyancy & water drag
     const contactCounts = new Map();
 
-    // Ground plane resolution
+    // Ground collision
     for (let i = 0; i < n; i++) {
       const p = particles[i];
       const limitY = floorY - p.r;
       if (p.y > limitY) {
         p.y = limitY;
-        // Mild ground friction on tangential drift
         p.px += (p.x - p.px) * 0.04;
       }
     }
@@ -346,14 +364,12 @@ export class WaterSystem {
           (sb.kind === 'ragdollPart' && sb.partName === 'head'));
       const parts = body.parts.length > 1 ? body.parts.slice(1) : [body];
 
-      // Body linear velocity in px/s for accurate relative motion
       const bvx = body.velocity.x * FIXED_HZ;
       const bvy = body.velocity.y * FIXED_HZ;
 
       for (let i = 0; i < n; i++) {
         const p = particles[i];
         const r = p.r;
-        // Fast AABB rejection
         if (
           p.x + r < bnd.min.x ||
           p.x - r > bnd.max.x ||
@@ -371,14 +387,9 @@ export class WaterSystem {
           const dSq = dx * dx + dy * dy;
           if (dSq < minDist * minDist) {
             const dist = Math.sqrt(dSq) || 0.001;
-            hit = {
-              nx: dx / dist,
-              ny: dy / dist,
-              pen: minDist - dist,
-            };
+            hit = { nx: dx / dist, ny: dy / dist, pen: minDist - dist };
           }
         } else {
-          // Exact convex polygon signed-distance test across all compound parts (gears, boxes, walls!)
           for (let pi = 0; pi < parts.length; pi++) {
             const res = circleConvexPenetration(p.x, p.y, r, parts[pi].vertices);
             if (res && (!hit || res.pen > hit.pen)) {
@@ -391,7 +402,6 @@ export class WaterSystem {
 
         const { nx, ny, pen } = hit;
 
-        // Special gizmo interactions with water!
         if (sb.kind === 'bouncer') {
           const bnx = Math.sin(body.angle);
           const bny = -Math.cos(body.angle);
@@ -399,7 +409,7 @@ export class WaterSystem {
           p.x += nx * pen;
           p.y += ny * pen;
           p.px = p.x - (bnx * launch + (Math.random() - 0.5) * 70) * dt;
-          p.py = p.y - (bny * launch) * dt;
+          p.py = p.y - bny * launch * dt;
           sb.pulse = Math.max(sb.pulse || 0, 0.45);
           continue;
         }
@@ -410,108 +420,108 @@ export class WaterSystem {
           const dirX = Math.cos(body.angle);
           const dirY = Math.sin(body.angle);
           const beltPxPerSec = sb.conveyorSpeed * 60;
-          p.px -= dirX * beltPxPerSec * dt * 0.12;
-          p.py -= dirY * beltPxPerSec * dt * 0.12;
+          p.px -= dirX * beltPxPerSec * dt * 0.14;
+          p.py -= dirY * beltPxPerSec * dt * 0.14;
           continue;
         }
 
-        // Push water particle outside solid
         p.x += nx * pen;
         p.y += ny * pen;
 
         if (!body.isStatic) {
           contactCounts.set(body, (contactCounts.get(body) || 0) + 1);
 
-          // Relative velocity along contact normal (water into body -> pushes & spins body!)
           const pvx = (p.x - p.px) / dt;
           const pvy = (p.y - p.py) / dt;
           const relVn = (pvx - bvx) * nx + (pvy - bvy) * ny;
 
-          // Couple water momentum into rigid body (turns waterwheels & pushes crates!)
-          const waterMass = 0.085;
+          const waterMass = 0.09;
           const invBodyMass = body.inverseMass || 0;
-          const impulseScalar = Math.max(0, -relVn * 0.012 + pen * 0.18) * waterMass;
+          const impulseScalar = Math.max(0, -relVn * 0.015 + pen * 0.22) * waterMass;
           const impX = -nx * impulseScalar;
           const impY = -ny * impulseScalar;
 
           Body.setVelocity(body, {
-            x: body.velocity.x + impX * invBodyMass * STEP_SCALE * 14,
-            y: body.velocity.y + impY * invBodyMass * STEP_SCALE * 14,
+            x: body.velocity.x + impX * invBodyMass * STEP_SCALE * 18,
+            y: body.velocity.y + impY * invBodyMass * STEP_SCALE * 18,
           });
 
-          // Rotational torque r x F -> spins gears / waterwheels realistically!
           const rx = p.x - body.position.x;
           const ry = p.y - body.position.y;
           const torque = rx * impY - ry * impX;
           if (body.inverseInertia) {
             Body.setAngularVelocity(
               body,
-              body.angularVelocity + torque * body.inverseInertia * STEP_SCALE * 26
+              body.angularVelocity + torque * body.inverseInertia * STEP_SCALE * 34
             );
           }
 
-          // Impart a portion of body motion back to displaced water (creates splashes when heavy balls drop in!)
           p.px -= bvx * dt * 0.25;
           p.py -= bvy * dt * 0.25;
         }
       }
     }
 
-    // Apply Archimedes buoyancy & smooth fluid drag to dynamic bodies immersed in water
+    // Archimedes buoyancy & water drag (scaled for 60Hz water step)
+    const stepGrav = 0.001 * (1000 / FIXED_HZ) * (1000 / FIXED_HZ) * 2;
     for (const [body, hits] of contactCounts.entries()) {
       if (body.isStatic) continue;
-      // Estimate submerged fraction from contact particle count vs perimeter
       const submerge = Math.min(1.0, hits / 8);
       const densityRatio = WATER_REF_DENSITY / Math.max(0.0005, body.density);
-      // Gravity per step in Matter.js units is g * 0.001 * FIXED_MS^2
-      const stepGrav = 0.001 * (1000 / FIXED_HZ) * (1000 / FIXED_HZ);
-      // Buoyancy opposes gravity vector proportionally to fluid/body density ratio
-      const buoyFactor = submerge * Math.min(2.2, densityRatio * 0.92) * stepGrav;
+      const buoyFactor = submerge * Math.min(2.2, densityRatio * 0.94) * stepGrav;
 
       Body.setVelocity(body, {
-        x: (body.velocity.x - gx * buoyFactor) * (1 - 0.022 * submerge),
-        y: (body.velocity.y - gy * buoyFactor) * (1 - 0.022 * submerge),
+        x: (body.velocity.x - gx * buoyFactor) * (1 - 0.036 * submerge),
+        y: (body.velocity.y - gy * buoyFactor) * (1 - 0.036 * submerge),
       });
-      Body.setAngularVelocity(body, body.angularVelocity * (1 - 0.028 * submerge));
+      Body.setAngularVelocity(body, body.angularVelocity * (1 - 0.045 * submerge));
     }
   }
 
-  draw(ctx) {
+  // Viewport-culled 3-pass liquid renderer (fast even with thousands of drops in the world!)
+  draw(ctx, viewBounds = null) {
     const particles = this.particles;
     const n = particles.length;
     if (n === 0) return;
 
+    const minX = viewBounds ? viewBounds.left - 30 : -Infinity;
+    const maxX = viewBounds ? viewBounds.right + 30 : Infinity;
+    const minY = viewBounds ? viewBounds.top - 30 : -Infinity;
+    const maxY = viewBounds ? viewBounds.bottom + 30 : Infinity;
+
     ctx.save();
 
-    // Pass 1: Soft outer liquid envelope (merges nearby drops into a continuous water silhouette)
+    // Pass 1: Soft merged liquid envelope
     ctx.fillStyle = 'rgba(14, 165, 233, 0.34)';
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const p = particles[i];
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const rad = p.r * 1.9;
       ctx.moveTo(p.x + rad, p.y);
       ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
     }
     ctx.fill();
 
-    // Pass 2: Rich translucent fluid core
+    // Pass 2: Rich translucent fluid body
     ctx.fillStyle = 'rgba(56, 189, 248, 0.72)';
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const p = particles[i];
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const rad = p.r * 1.2;
       ctx.moveTo(p.x + rad, p.y);
       ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
     }
     ctx.fill();
 
-    // Pass 3: Crisp surface/splash specular sheen
+    // Pass 3: Surface/splash highlights
     ctx.fillStyle = 'rgba(224, 242, 254, 0.52)';
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const p = particles[i];
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const spdSq = p.vx * p.vx + p.vy * p.vy;
-      // Show brighter foam/sheen on fast splashes or surface drops
       if (spdSq > 22000 || p.rho < 1.35) {
         const rad = p.r * 0.52;
         const hx = p.x - p.r * 0.25;
@@ -526,7 +536,6 @@ export class WaterSystem {
   }
 }
 
-// Exact minimum penetration vector of circle (cx, cy, r) against a clockwise convex polygon
 function circleConvexPenetration(cx, cy, r, verts) {
   const len = verts.length;
   let maxDist = -Infinity;
@@ -540,11 +549,10 @@ function circleConvexPenetration(cx, cy, r, verts) {
     const ey = v2.y - v1.y;
     const eLen = Math.hypot(ex, ey);
     if (eLen < 1e-6) continue;
-    // Matter.js vertices are clockwise in screen coordinates (Y-down), so outward normal is (ey, -ex)
     const nx = ey / eLen;
     const ny = -ex / eLen;
     const d = (cx - v1.x) * nx + (cy - v1.y) * ny;
-    if (d > r) return null; // Outside this edge -> no collision
+    if (d > r) return null;
     if (d > maxDist) {
       maxDist = d;
       bestNx = nx;
@@ -552,7 +560,6 @@ function circleConvexPenetration(cx, cy, r, verts) {
     }
   }
 
-  // Handle rounded corner separation when circle center is outside polygon
   if (maxDist > 0) {
     let minVertDistSq = Infinity;
     let vxBest = 0;

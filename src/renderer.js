@@ -1,6 +1,8 @@
 // Custom high-polish Canvas 2D renderer for Kinetic Lab 2D
 // Uses Matter.js Constraint.pointAWorld / pointBWorld for zero-drift attachment rendering
 
+import { computeGearGeometry } from './entities.js';
+
 const { Composite, Constraint } = window.Matter;
 
 export class SandboxRenderer {
@@ -88,9 +90,16 @@ export class SandboxRenderer {
       this._drawBody(ctx, body, uiState);
     }
 
-    // 2D Water fluid layer (translucent overlay so submerged wood/metal stays visible!)
+    // 2D Water fluid layer (viewport-culled translucent overlay)
     if (this.sim.water) {
-      this.sim.water.draw(ctx);
+      const z = this.camera.zoom;
+      const viewBounds = {
+        left: this.camera.x - width / (2 * z),
+        right: this.camera.x + width / (2 * z),
+        top: this.camera.y - height / (2 * z),
+        bottom: this.camera.y + height / (2 * z),
+      };
+      this.sim.water.draw(ctx, viewBounds);
     }
 
     // Constraints (springs, ropes, pins, axles)
@@ -1107,11 +1116,11 @@ export class SandboxRenderer {
           ctx.strokeRect(rx, ry, rw, rh);
           this._drawDimensionTag(ctx, rx + rw / 2, ry, `${Math.round(rw)} × ${Math.round(rh)}`);
         }
-      } else if (tool === 'ball' || tool === 'metalBall' || tool === 'gear') {
+      } else if (tool === 'ball' || tool === 'metalBall') {
         const r = Math.hypot(end.x - start.x, end.y - start.y);
         if (r > 10) {
-          const clamped = tool === 'gear' ? Math.max(24, Math.min(130, r)) : Math.max(10, Math.min(130, r));
-          ctx.fillStyle = tool === 'gear' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(56, 189, 248, 0.2)';
+          const clamped = Math.max(10, Math.min(130, r));
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
           ctx.strokeStyle = '#38bdf8';
           ctx.lineWidth = 1.6;
           ctx.setLineDash([5, 4]);
@@ -1120,6 +1129,44 @@ export class SandboxRenderer {
           ctx.fill();
           ctx.stroke();
           this._drawDimensionTag(ctx, start.x, start.y - clamped, `R=${Math.round(clamped)}`);
+        }
+      } else if (tool === 'gear') {
+        const r = Math.hypot(end.x - start.x, end.y - start.y);
+        if (r > 10) {
+          const geom = computeGearGeometry(r);
+          ctx.save();
+          ctx.translate(start.x, start.y);
+          // Draw exact constant-size gear teeth preview!
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 1.4;
+          const toothLen = geom.toothDepth + 4;
+          const toothDist = geom.pitchRadius - 1.5;
+          for (let i = 0; i < geom.teeth; i++) {
+            const a = (i / geom.teeth) * Math.PI * 2;
+            ctx.save();
+            ctx.rotate(a);
+            ctx.fillRect(toothDist - toothLen / 2, -geom.toothWidth / 2, toothLen, geom.toothWidth);
+            ctx.strokeRect(toothDist - toothLen / 2, -geom.toothWidth / 2, toothLen, geom.toothWidth);
+            ctx.restore();
+          }
+          ctx.beginPath();
+          ctx.arc(0, 0, geom.coreRadius, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          // Pitch circle guide (shows exact meshing circle!)
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.7)';
+          ctx.beginPath();
+          ctx.arc(0, 0, geom.pitchRadius, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+          this._drawDimensionTag(
+            ctx,
+            start.x,
+            start.y - geom.outerRadius,
+            `${geom.teeth}枚  R=${Math.round(geom.outerRadius)}`
+          );
         }
       } else if (tool === 'wall' || tool === 'conveyor' || tool === 'bouncer') {
         const dx = end.x - start.x;

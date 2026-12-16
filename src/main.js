@@ -66,7 +66,7 @@ const TOOLS = [
   { id: 'blackhole', cat: 'explosives', name: '重力特異点', hint: 'クリックで配置・ドラッグで視点移動 / 吸引または反発する重力場' },
 
   // Gizmos
-  { id: 'gear', cat: 'gizmos', name: 'モーター歯車', hint: 'ドラッグで半径指定 / 回転ギア（フリー軸なら水車になる）' },
+  { id: 'gear', cat: 'gizmos', name: 'モーター歯車', hint: 'ドラッグで歯サイズ一定のまま歯数・半径を変更（大小の歯車が噛み合う）' },
   { id: 'conveyor', cat: 'gizmos', name: 'コンベア', hint: 'ドラッグで長さ・角度を指定して搬送ベルトを設置' },
   { id: 'bouncer', cat: 'gizmos', name: 'バウンサー', hint: 'ドラッグで幅・角度を指定して高反発ジャンプ台を設置' },
   { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（水を選べば蛇口になる）' },
@@ -170,10 +170,14 @@ class KineticLabApp {
       // Constraints & Gizmos
       springStiffness: 0.045,
       gearSpeed: 3.2,
+      gearTeeth: 12,
       conveyorSpeed: 5.0,
       bouncerStrength: 18,
       spawnerType: 'ball',
       spawnerInterval: 1.45,
+      spawnerWaterSpeed: 300,
+      spawnerWaterAmount: 3,
+      spawnerWaterInterval: 0.12,
       carDir: 1,
       carSpeed: 14,
     };
@@ -625,6 +629,9 @@ class KineticLabApp {
         (v) => (this.toolOpts.springStiffness = v)
       );
     } else if (t === 'gear') {
+      addRange('クリック歯数', 6, 36, 1, this.toolOpts.gearTeeth, (v) => `${v}枚`, (v) => {
+        this.toolOpts.gearTeeth = v;
+      });
       addRange('回転速度', -12, 12, 0.5, this.toolOpts.gearSpeed, (v) => `${v.toFixed(1)}`, (v) => {
         this.toolOpts.gearSpeed = v;
       });
@@ -671,7 +678,17 @@ class KineticLabApp {
         this.toolOpts.spawnerType,
         (v) => (this.toolOpts.spawnerType = v)
       );
-      if (this.toolOpts.spawnerType !== 'water') {
+      if (this.toolOpts.spawnerType === 'water') {
+        addRange('勢い', 0, 950, 25, this.toolOpts.spawnerWaterSpeed, (v) => `${v}`, (v) => {
+          this.toolOpts.spawnerWaterSpeed = v;
+        });
+        addRange('量', 1, 12, 1, this.toolOpts.spawnerWaterAmount, (v) => `${v}粒`, (v) => {
+          this.toolOpts.spawnerWaterAmount = v;
+        });
+        addRange('間隔', 0.04, 0.6, 0.02, this.toolOpts.spawnerWaterInterval, (v) => `${v.toFixed(2)}s`, (v) => {
+          this.toolOpts.spawnerWaterInterval = v;
+        });
+      } else {
         addRange('間隔', 0.3, 4.0, 0.1, this.toolOpts.spawnerInterval, (v) => `${v.toFixed(1)}s`, (v) => {
           this.toolOpts.spawnerInterval = v;
         });
@@ -888,17 +905,6 @@ class KineticLabApp {
     }
 
     if (sb.kind === 'spawner') {
-      addRangeRow(
-        '射出間隔',
-        0.3,
-        4.0,
-        0.1,
-        sb.interval,
-        (v) => `${v.toFixed(1)}s`,
-        (v) => {
-          sb.interval = v;
-        }
-      );
       const selRow = document.createElement('div');
       selRow.className = 'insp-row-inline';
       selRow.innerHTML = '<span class="insp-label">射出対象</span>';
@@ -920,10 +926,67 @@ class KineticLabApp {
       }
       sel.value = sb.spawnType;
       sel.addEventListener('change', () => {
+        const prev = sb.spawnType;
         sb.spawnType = sel.value;
+        if (sel.value === 'water' && prev !== 'water') {
+          sb.interval = 0.12;
+          sb.timer = 0.05;
+        } else if (sel.value !== 'water' && prev === 'water') {
+          sb.interval = 1.4;
+          sb.timer = 0.4;
+        }
+        this._renderInspector();
       });
       selRow.appendChild(sel);
       container.appendChild(selRow);
+
+      if (sb.spawnType === 'water') {
+        addRangeRow(
+          '水の勢い',
+          0,
+          950,
+          25,
+          sb.waterSpeed ?? 300,
+          (v) => `${Math.round(v)}`,
+          (v) => {
+            sb.waterSpeed = v;
+          }
+        );
+        addRangeRow(
+          '水の量（1回）',
+          1,
+          12,
+          1,
+          sb.waterAmount ?? 3,
+          (v) => `${Math.round(v)}粒`,
+          (v) => {
+            sb.waterAmount = Math.round(v);
+          }
+        );
+        addRangeRow(
+          '放出間隔',
+          0.04,
+          0.6,
+          0.02,
+          Math.min(0.6, Math.max(0.04, sb.interval)),
+          (v) => `${v.toFixed(2)}s`,
+          (v) => {
+            sb.interval = v;
+          }
+        );
+      } else {
+        addRangeRow(
+          '射出間隔',
+          0.3,
+          4.0,
+          0.1,
+          Math.max(0.3, sb.interval),
+          (v) => `${v.toFixed(1)}s`,
+          (v) => {
+            sb.interval = v;
+          }
+        );
+      }
     }
   }
 
@@ -1537,8 +1600,13 @@ class KineticLabApp {
           createHeavyBall(start.x, start.y, r, { restitution: this.toolOpts.metalBallRestitution })
         );
       } else {
-        const r = isDrag ? Math.max(24, Math.min(130, dist)) : 50;
-        createGear(this.engine.world, start.x, start.y, r, null, this.toolOpts.gearSpeed);
+        // Constant-module gear: drag sets radius -> tooth count adapts automatically while tooth size stays constant!
+        if (isDrag) {
+          const r = Math.max(24, Math.min(220, dist));
+          createGear(this.engine.world, start.x, start.y, r, null, this.toolOpts.gearSpeed);
+        } else {
+          createGear(this.engine.world, start.x, start.y, 48, this.toolOpts.gearTeeth, this.toolOpts.gearSpeed);
+        }
       }
       this.sound.playSpawn();
       this.vfx.spawnRing(start.x, start.y, '#38bdf8', 28);
@@ -1588,9 +1656,15 @@ class KineticLabApp {
 
     if (tool === 'spawner') {
       const dir = dist > 10 ? angle : Math.PI / 2;
+      const isWater = this.toolOpts.spawnerType === 'water';
+      const interval = isWater ? this.toolOpts.spawnerWaterInterval : this.toolOpts.spawnerInterval;
       Composite.add(
         this.engine.world,
-        createSpawner(start.x, start.y, this.toolOpts.spawnerType, this.toolOpts.spawnerInterval, dir)
+        createSpawner(start.x, start.y, this.toolOpts.spawnerType, interval, dir, {
+          waterSpeed: this.toolOpts.spawnerWaterSpeed,
+          waterAmount: this.toolOpts.spawnerWaterAmount,
+          waterRadius: this.toolOpts.waterRadius,
+        })
       );
       this.sound.playSpawn();
       this.vfx.spawnRing(start.x, start.y, '#818cf8', 34);
