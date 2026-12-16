@@ -152,35 +152,39 @@ export class SoundEngine {
     osc.stop(now + 0.11);
   }
 
-  playExplosion(power = 1.0) {
+  playExplosion(power = 1.0, proximity = 1.0) {
     if (!this._canPlay() || !this.noiseBuffer) return;
+    const prox = Math.min(1, Math.max(0, proximity));
+    if (prox <= 0.04) return;
+
     const now = this.ctx.currentTime;
     const dur = 0.55 + Math.min(0.6, power * 0.35);
     this._trackVoice(dur);
 
-    // 1. Sub punch boom
+    // 1. Sub punch boom (attenuated by distance)
     const sub = this.ctx.createOscillator();
     const subGain = this.ctx.createGain();
     sub.type = 'sine';
     sub.frequency.setValueAtTime(125 + Math.random() * 25, now);
     sub.frequency.exponentialRampToValueAtTime(24, now + dur * 0.75);
-    subGain.gain.setValueAtTime(Math.min(0.95, 0.7 * power), now);
+    subGain.gain.setValueAtTime(Math.min(0.9, 0.68 * power * prox), now);
     subGain.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.8);
     sub.connect(subGain);
     subGain.connect(this.masterGain);
     sub.start(now);
     sub.stop(now + dur * 0.82);
 
-    // 2. Filtered roar noise
+    // 2. Filtered roar noise (distant blasts sound more low-passed / muffled)
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1400 + power * 700, now);
-    filter.frequency.exponentialRampToValueAtTime(110, now + dur);
+    const startCutoff = (320 + 1100 * prox) + power * 450 * prox;
+    filter.frequency.setValueAtTime(startCutoff, now);
+    filter.frequency.exponentialRampToValueAtTime(95, now + dur);
 
     const nGain = this.ctx.createGain();
-    nGain.gain.setValueAtTime(Math.min(0.85, 0.6 * power), now);
+    nGain.gain.setValueAtTime(Math.min(0.8, 0.58 * power * prox), now);
     nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
     noise.connect(filter);

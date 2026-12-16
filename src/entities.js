@@ -2,7 +2,29 @@
 // All Matter.js constraint points use Matter's native world-axis offset from body.position
 // so attachment positions never drift regardless of body angle or rotation.
 
-const { Bodies, Body, Composite, Constraint } = window.Matter;
+const { Bodies, Body, Composite, Constraint, Detector } = window.Matter;
+
+// Install per-pair collision exclusion hook once so pin-joined overlapping bodies
+// (e.g., wheel + chassis) rotate smoothly without collision-vs-constraint fighting.
+let pairFilterInstalled = false;
+function installPairCollisionFilter() {
+  if (pairFilterInstalled || !Detector || typeof Detector.canCollide !== 'function') return;
+  pairFilterInstalled = true;
+  const origCanCollide = Detector.canCollide.bind(Detector);
+  Detector.canCollide = function (filterA, filterB) {
+    if (
+      filterA &&
+      filterB &&
+      filterA.sbIgnore &&
+      filterB.sbBodyId &&
+      filterA.sbIgnore.has(filterB.sbBodyId)
+    ) {
+      return false;
+    }
+    return origCanCollide(filterA, filterB);
+  };
+}
+installPairCollisionFilter();
 
 export const FIXED_HZ = 120;
 export const FIXED_DT = 1 / FIXED_HZ;
@@ -15,8 +37,10 @@ export function genId() {
 }
 
 function tagBody(body, meta) {
+  const id = genId();
+  const ignoreSet = new Set();
   body.sb = {
-    id: genId(),
+    id,
     hp: meta.maxHp ?? Infinity,
     maxHp: meta.maxHp ?? Infinity,
     destructible: Boolean(meta.destructible),
@@ -25,12 +49,35 @@ function tagBody(body, meta) {
     label: meta.label || 'オブジェクト',
     ...meta,
   };
+  body.collisionFilter.sbBodyId = id;
+  body.collisionFilter.sbIgnore = ignoreSet;
   if (body.parts && body.parts.length > 1) {
     for (let i = 1; i < body.parts.length; i++) {
       body.parts[i].sbParent = body;
+      body.parts[i].collisionFilter.sbBodyId = id;
+      body.parts[i].collisionFilter.sbIgnore = ignoreSet;
     }
   }
   return body;
+}
+
+export function ignoreCollisionPair(bodyA, bodyB) {
+  if (!bodyA?.sb || !bodyB?.sb || bodyA === bodyB) return;
+  bodyA.collisionFilter.sbIgnore?.add(bodyB.sb.id);
+  bodyB.collisionFilter.sbIgnore?.add(bodyA.sb.id);
+}
+
+export function restoreCollisionPairIfUnpinned(world, bodyA, bodyB) {
+  if (!bodyA?.sb || !bodyB?.sb || bodyA === bodyB) return;
+  // Keep ignoring if another pin constraint still links these two bodies
+  for (const c of Composite.allConstraints(world)) {
+    if (c.sb?.kind !== 'pin') continue;
+    if ((c.bodyA === bodyA && c.bodyB === bodyB) || (c.bodyA === bodyB && c.bodyB === bodyA)) {
+      return;
+    }
+  }
+  bodyA.collisionFilter.sbIgnore?.delete(bodyB.sb.id);
+  bodyB.collisionFilter.sbIgnore?.delete(bodyA.sb.id);
 }
 
 export function createWoodBox(x, y, w = 52, h = 52, opts = {}) {
@@ -621,6 +668,9 @@ export function createPinConstraint(world, bodyA, worldPtA, bodyB = null, worldP
     length: 0,
   });
   c.sb = { kind: 'pin' };
+  if (bodyA && bodyB) {
+    ignoreCollisionPair(bodyA, bodyB);
+  }
   Composite.add(world, c);
   return c;
 }

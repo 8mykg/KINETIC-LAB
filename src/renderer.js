@@ -915,13 +915,22 @@ export class SandboxRenderer {
     if (kind === 'pin' || kind === 'motorPin') {
       const cx = pB.x;
       const cy = pB.y;
-      ctx.fillStyle = kind === 'motorPin' ? '#fbbf24' : '#e2e8f0';
+      const motor = c.bodyB?.sb?.motorRadPerSec || c.bodyA?.sb?.motorRadPerSec || 0;
+      const isMotor = kind === 'motorPin' || Math.abs(motor) > 0.01;
+      ctx.fillStyle = isMotor ? (motor >= 0 ? '#fbbf24' : '#22d3ee') : '#e2e8f0';
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(cx, cy, kind === 'motorPin' ? 5 : 5.5, 0, Math.PI * 2);
+      ctx.arc(cx, cy, isMotor ? 5.5 : 5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+      // Subtle center axle bore for joined hinges
+      if (c.bodyA && c.bodyB) {
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
       return;
     }

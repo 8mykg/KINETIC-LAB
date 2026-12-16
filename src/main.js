@@ -114,6 +114,13 @@ class KineticLabApp {
     });
     this.sim = new SandboxSimulation(this.engine, this.vfx, this.sound);
     this.renderer = new SandboxRenderer(this.canvas, this.engine, this.sim, this.vfx);
+    this.vfx.setViewportProvider(() => ({
+      camX: this.renderer.camera.x,
+      camY: this.renderer.camera.y,
+      zoom: this.renderer.camera.zoom,
+      viewW: this.canvas.clientWidth || window.innerWidth,
+      viewH: this.canvas.clientHeight || window.innerHeight,
+    }));
 
     this.paused = false;
     this.timeScale = 1.0;
@@ -589,12 +596,18 @@ class KineticLabApp {
       });
     }
 
-    // Gizmo-specific parameters
-    if (sb.kind === 'gear' || sb.kind === 'wheel') {
+    // Gizmo-specific parameters (motor speed also available on any dynamic body mounted on an axle pin!)
+    const hasAxlePin =
+      !body.isStatic &&
+      Composite.allConstraints(this.engine.world).some(
+        (c) => (c.sb?.kind === 'pin' || c.sb?.kind === 'motorPin') && (c.bodyA === body || c.bodyB === body)
+      );
+
+    if (sb.kind === 'gear' || sb.kind === 'wheel' || hasAxlePin) {
       addRangeRow(
-        'モーター速度',
-        -12,
-        12,
+        '軸モーター速度',
+        -16,
+        16,
         0.5,
         sb.motorRadPerSec || 0,
         (v) => `${v.toFixed(1)} rad/s`,
@@ -1086,7 +1099,7 @@ class KineticLabApp {
         Math.hypot(worldPt.x - pA.x, worldPt.y - pA.y) < 18 ||
         Math.hypot(worldPt.x - pB.x, worldPt.y - pB.y) < 18
       ) {
-        Composite.remove(this.engine.world, c);
+        this.sim.removeConstraintSafely(c);
         this.sound.playClick();
         return;
       }
@@ -1133,18 +1146,27 @@ class KineticLabApp {
     }
 
     if (tool === 'pin') {
-      const p = this._snapPt(pt);
+      let p = this._snapPt(pt);
       const all = Composite.allBodies(this.engine.world).filter((b) => !b.sb?.isBoundary);
       const hits = Query.point(all, p).map((h) => h.sbParent || h.parent || h);
       const unique = [...new Set(hits)];
+
+      // Auto-center axle pins onto circular bodies (wheels/balls/gears) when clicked near center!
+      const circleHit = unique.find((b) => b.sb?.radius && Math.hypot(p.x - b.position.x, p.y - b.position.y) < b.sb.radius * 0.45);
+      if (circleHit) {
+        p = { x: circleHit.position.x, y: circleHit.position.y };
+      }
+
       if (unique.length >= 2) {
         createPinConstraint(this.engine.world, unique[0], p, unique[1], p);
         this.sound.playAttach();
         this.vfx.spawnRing(p.x, p.y, '#e2e8f0', 28);
+        this.showToast('2物体を軸ピンで結合（干渉回避 ON）');
       } else if (unique.length === 1 && !unique[0].isStatic) {
         createPinConstraint(this.engine.world, null, p, unique[0], p);
         this.sound.playAttach();
         this.vfx.spawnRing(p.x, p.y, '#e2e8f0', 28);
+        this.showToast('軸ピンで固定（インスペクタからモーター駆動可）');
       }
       return;
     }

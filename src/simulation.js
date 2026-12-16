@@ -6,6 +6,7 @@ import {
   FIXED_DT,
   FIXED_HZ,
   STEP_SCALE,
+  restoreCollisionPairIfUnpinned,
   createSuperBall,
   createWoodBox,
   createTNT,
@@ -195,8 +196,10 @@ export class SandboxSimulation {
   // Velocity-impulse detonation: completely independent of timestep delta
   detonate(x, y, radius = 220, impulseMag = 20, power = 1.1) {
     this.stats.explosions++;
-    this.vfx.spawnExplosion(x, y, radius, power);
-    this.sound.playExplosion(power);
+    const prox = this.vfx.spawnExplosion(x, y, radius, power);
+    if (prox > 0.04) {
+      this.sound.playExplosion(power, prox);
+    }
 
     const bodies = Composite.allBodies(this.world);
     for (const body of bodies) {
@@ -238,6 +241,15 @@ export class SandboxSimulation {
     }
   }
 
+  removeConstraintSafely(c) {
+    if (!c) return;
+    const { bodyA, bodyB, sb } = c;
+    Composite.remove(this.world, c);
+    if (sb?.kind === 'pin' && bodyA && bodyB) {
+      restoreCollisionPairIfUnpinned(this.world, bodyA, bodyB);
+    }
+  }
+
   removeBodySafely(body) {
     if (!body || body.sb?._removed) return;
     if (body.sb) body.sb._removed = true;
@@ -246,7 +258,7 @@ export class SandboxSimulation {
     for (let i = constraints.length - 1; i >= 0; i--) {
       const c = constraints[i];
       if (c.bodyA === body || c.bodyB === body) {
-        Composite.remove(this.world, c);
+        this.removeConstraintSafely(c);
       }
     }
     Composite.remove(this.world, body);
@@ -282,8 +294,8 @@ export class SandboxSimulation {
         sb.beltOffset = (sb.beltOffset + sb.conveyorSpeed * dt * 26) % 28;
       }
 
-      // Motorized gears & car wheels (motorRadPerSec converted cleanly to rad/step)
-      if ((sb.kind === 'gear' || sb.kind === 'wheel') && sb.motorRadPerSec) {
+      // Motorized axles (gears, car wheels, or any pin-mounted body with motorRadPerSec)
+      if (sb.motorRadPerSec && !body.isStatic) {
         const targetOmega = sb.motorRadPerSec * dt;
         const diff = targetOmega - body.angularVelocity;
         Body.setAngularVelocity(body, body.angularVelocity + diff * 0.22);

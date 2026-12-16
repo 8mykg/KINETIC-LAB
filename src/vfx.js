@@ -4,44 +4,76 @@ export class VFXSystem {
   constructor() {
     this.particles = [];
     this.shockwaves = [];
+    this.localFlashes = [];
     this.scorches = [];
     this.shake = 0;
     this.shakeAngle = 0;
-    this.flashAlpha = 0;
-    this.flashColor = '#fff6dc';
     this.hitstopTimer = 0;
     this.maxParticles = 900;
+    this.viewportProvider = null;
+  }
+
+  setViewportProvider(fn) {
+    this.viewportProvider = fn;
+  }
+
+  // Returns [0..1] based on whether world (x, y) is inside/near the current camera viewport & zoom
+  getViewportProximity(x, y) {
+    if (!this.viewportProvider) return 1.0;
+    const { camX, camY, zoom, viewW, viewH } = this.viewportProvider();
+    const sx = (x - camX) * zoom + viewW * 0.5;
+    const sy = (y - camY) * zoom + viewH * 0.5;
+
+    const outX = Math.max(0, -sx, sx - viewW);
+    const outY = Math.max(0, -sy, sy - viewH);
+    const outDist = Math.hypot(outX, outY);
+
+    // Smoothly fall off to 0 beyond 360 screen pixels outside viewport edge
+    const outFactor = Math.max(0, 1 - outDist / 360);
+    // Scale gently down when zoomed far out so wide views stay calm
+    const zoomFactor = Math.min(1.0, Math.pow(Math.max(0.18, zoom), 0.72));
+    return outFactor * outFactor * zoomFactor;
   }
 
   clear() {
     this.particles.length = 0;
     this.shockwaves.length = 0;
+    this.localFlashes.length = 0;
     this.scorches.length = 0;
     this.shake = 0;
     this.shakeAngle = 0;
-    this.flashAlpha = 0;
     this.hitstopTimer = 0;
   }
 
   addShake(amount) {
-    this.shake = Math.min(40, this.shake + amount);
+    // Soft cap so chained explosions feel punchy without causing screen sickness
+    this.shake = Math.min(15, this.shake + amount);
   }
 
-  addFlash(alpha = 0.25, color = '#fff4d6') {
-    this.flashAlpha = Math.min(0.45, Math.max(this.flashAlpha, alpha));
-    this.flashColor = color;
-  }
-
-  addHitstop(seconds = 0.028) {
+  addHitstop(seconds = 0.018) {
     this.hitstopTimer = Math.max(this.hitstopTimer, seconds);
   }
 
   spawnExplosion(x, y, radius = 180, power = 1.0) {
-    this.addShake(13 * power);
-    this.addFlash(0.24 * power, '#ffdf9e');
-    if (power >= 0.95) {
-      this.addHitstop(0.025);
+    const prox = this.getViewportProximity(x, y);
+
+    if (prox > 0.05) {
+      this.addShake(7.5 * power * prox);
     }
+    if (prox > 0.65 && power >= 1.0) {
+      this.addHitstop(0.018);
+    }
+
+    // Local world-space radial bloom flash at the blast origin (replaces full-screen flashing!)
+    this.localFlashes.push({
+      x,
+      y,
+      radius: radius * 0.45,
+      maxRadius: radius * 1.45,
+      life: 0.22,
+      maxLife: 0.22,
+      alpha: Math.min(0.9, 0.72 * power),
+    });
 
     // Dual shockwave rings
     this.shockwaves.push({
@@ -137,6 +169,8 @@ export class VFXSystem {
         glow: true,
       });
     }
+
+    return prox;
   }
 
   spawnImpactSparks(x, y, intensity = 0.5, color = '#ffd97d', count = 6) {
@@ -258,13 +292,21 @@ export class VFXSystem {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
     }
 
-    // Decay shake & flash
-    this.shake *= Math.pow(0.0015, dt);
-    if (this.shake < 0.15) this.shake = 0;
-    this.shakeAngle = this.shake > 0 ? (Math.random() - 0.5) * this.shake * 0.0014 : 0;
+    // Decay shake cleanly
+    this.shake *= Math.pow(0.0008, dt);
+    if (this.shake < 0.12) this.shake = 0;
+    this.shakeAngle = this.shake > 0 ? (Math.random() - 0.5) * this.shake * 0.0007 : 0;
 
-    if (this.flashAlpha > 0) {
-      this.flashAlpha = Math.max(0, this.flashAlpha - dt * 1.4);
+    // Update local radial explosion flashes
+    for (let i = this.localFlashes.length - 1; i >= 0; i--) {
+      const f = this.localFlashes[i];
+      f.life -= dt;
+      if (f.life <= 0) {
+        this.localFlashes.splice(i, 1);
+        continue;
+      }
+      const progress = 1 - f.life / f.maxLife;
+      f.radius = f.maxRadius * (0.38 + progress * 0.62);
     }
 
     // Update shockwaves
@@ -332,6 +374,24 @@ export class VFXSystem {
   }
 
   drawForeground(ctx) {
+    // Local radial explosion blooms (illuminates only the blast site, zero full-screen flashing)
+    for (const f of this.localFlashes) {
+      const ratio = Math.max(0, f.life / f.maxLife);
+      const a = f.alpha * ratio * ratio;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const grad = ctx.createRadialGradient(f.x, f.y, 2, f.x, f.y, f.radius);
+      grad.addColorStop(0, `rgba(255, 250, 224, ${a})`);
+      grad.addColorStop(0.32, `rgba(255, 176, 66, ${a * 0.68})`);
+      grad.addColorStop(0.68, `rgba(255, 88, 38, ${a * 0.22})`);
+      grad.addColorStop(1, 'rgba(255, 88, 38, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     // Shockwaves
     for (const s of this.shockwaves) {
       ctx.save();
@@ -394,12 +454,7 @@ export class VFXSystem {
     }
   }
 
-  drawScreenFlash(ctx, width, height) {
-    if (this.flashAlpha <= 0.005) return;
-    ctx.save();
-    ctx.fillStyle = this.flashColor;
-    ctx.globalAlpha = this.flashAlpha;
-    ctx.fillRect(0, 0, width, height);
-    ctx.restore();
+  drawScreenFlash() {
+    // Intentionally disabled: explosions use local world-space radial blooms instead of full-screen flashing.
   }
 }
