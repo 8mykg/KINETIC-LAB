@@ -644,38 +644,36 @@ export function createWall(x, y, w, h, angle = 0) {
   });
 }
 
+export const GROUND_WIDTH = 200000;
+export const GROUND_THICKNESS = 400;
+
 export function createArenaBoundaries(world, width, height) {
-  const thick = 160;
-  const floor = Bodies.rectangle(width / 2, height + thick / 2 - 28, width + 600, thick, {
-    isStatic: true,
-    friction: 0.75,
-    restitution: 0.15,
-  });
-  const left = Bodies.rectangle(-thick / 2 + 12, height / 2 - 200, thick, height + 1600, {
-    isStatic: true,
-    friction: 0.5,
-  });
-  const right = Bodies.rectangle(width + thick / 2 - 12, height / 2 - 200, thick, height + 1600, {
-    isStatic: true,
-    friction: 0.5,
-  });
-  const ceiling = Bodies.rectangle(width / 2, -height * 0.9, width + 600, thick, {
-    isStatic: true,
-    friction: 0.5,
+  // Algodoo-style open world: no ceiling, no side walls, vast continuous ground plane
+  const floorY = height - 28;
+  const floor = Bodies.rectangle(
+    width / 2,
+    floorY + GROUND_THICKNESS / 2,
+    GROUND_WIDTH,
+    GROUND_THICKNESS,
+    {
+      isStatic: true,
+      friction: 0.78,
+      restitution: 0.15,
+    }
+  );
+
+  tagBody(floor, {
+    kind: 'ground',
+    label: '地面',
+    material: 'stone',
+    isBoundary: true,
+    floorY,
+    color: '#0f172a',
+    accent: '#1e293b',
   });
 
-  for (const b of [floor, left, right, ceiling]) {
-    tagBody(b, {
-      kind: 'boundary',
-      label: '境界',
-      material: 'stone',
-      isBoundary: true,
-      color: '#111827',
-      accent: '#1f2937',
-    });
-  }
-  Composite.add(world, [floor, left, right, ceiling]);
-  return [floor, left, right, ceiling];
+  Composite.add(world, floor);
+  return [floor];
 }
 
 // Duplicate a single sandbox entity cleanly with a small offset

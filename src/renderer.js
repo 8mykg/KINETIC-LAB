@@ -75,6 +75,7 @@ export class SandboxRenderer {
     ctx.translate(-this.camera.x, -this.camera.y);
 
     this._drawGrid(ctx, width, height, uiState?.snapEnabled);
+    this._drawGroundBackdrop(ctx, width, height);
     this.vfx.drawBackdrop(ctx);
 
     // Laser beams
@@ -185,6 +186,45 @@ export class SandboxRenderer {
     }
   }
 
+  _drawGroundBackdrop(ctx, viewW, viewH) {
+    const ground = this.sim.boundaries?.[0];
+    if (!ground || !ground.sb) return;
+    const floorY = ground.sb.floorY ?? ground.bounds.min.y;
+    const z = this.camera.zoom;
+    const left = Math.max(ground.bounds.min.x, this.camera.x - viewW / (2 * z) - 120);
+    const right = Math.min(ground.bounds.max.x, this.camera.x + viewW / (2 * z) + 120);
+    const bottom = this.camera.y + viewH / (2 * z) + 200;
+    if (bottom < floorY) return;
+
+    ctx.save();
+    // Deep subterranean slab fill extending downward seamlessly
+    const grad = ctx.createLinearGradient(0, floorY, 0, floorY + 260);
+    grad.addColorStop(0, '#0f172a');
+    grad.addColorStop(1, '#070b14');
+    ctx.fillStyle = grad;
+    ctx.fillRect(left, floorY, right - left, Math.max(200, bottom - floorY));
+
+    // Subtle distance tick marks along the ground surface (every 200px) so panning has great spatial feel
+    const tickStep = 200;
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.lineWidth = 1 / z;
+    ctx.beginPath();
+    for (let x = Math.floor(left / tickStep) * tickStep; x <= right; x += tickStep) {
+      ctx.moveTo(x, floorY);
+      ctx.lineTo(x, floorY + 8);
+    }
+    ctx.stroke();
+
+    // Crisp horizon surface line
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.52)';
+    ctx.lineWidth = Math.max(1.5, 2 / z);
+    ctx.beginPath();
+    ctx.moveTo(left, floorY + 0.5);
+    ctx.lineTo(right, floorY + 0.5);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   _drawBody(ctx, body, uiState) {
     const sb = body.sb;
     const isHoveredErase = uiState?.tool === 'erase' && uiState.hoveredBody === body;
@@ -192,16 +232,7 @@ export class SandboxRenderer {
 
     ctx.save();
 
-    if (sb.kind === 'boundary') {
-      this._fillPolygon(ctx, body.vertices, '#0f172a', '#263449', 1.5);
-      if (body.bounds.max.y - body.bounds.min.y < 300 && body.position.y > 500) {
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(body.bounds.min.x, body.bounds.min.y + 1);
-        ctx.lineTo(body.bounds.max.x, body.bounds.min.y + 1);
-        ctx.stroke();
-      }
+    if (sb.kind === 'boundary' || sb.kind === 'ground') {
       ctx.restore();
       return;
     }

@@ -40,7 +40,7 @@ const { Engine, Composite, Body, Constraint, Query } = window.Matter;
 
 const TOOLS = [
   // Interact & Constraints
-  { id: 'grab', cat: 'interact', name: '選択 / 掴む', hint: 'クリックで選択＆インスペクタ編集、ドラッグで掴んで移動・投擲' },
+  { id: 'grab', cat: 'interact', name: '選択 / 掴む', hint: 'クリックで選択＆編集、物体ドラッグで移動・投擲、空白ドラッグで視点移動' },
   { id: 'boom', cat: 'interact', name: 'クリック爆破', hint: 'クリック位置に衝撃波と爆風を発生' },
   { id: 'pin', cat: 'interact', name: '軸ピン', hint: '物体を背景に回転軸で固定 / 重なった2物体を蝶番結合' },
   { id: 'spring', cat: 'interact', name: 'バネ', hint: '2点間をドラッグして正確な固定位置に伸縮バネを接続' },
@@ -72,11 +72,13 @@ const TOOLS = [
   { id: 'car', cat: 'gizmos', name: '駆動車両', hint: '前後輪モーターとサスペンション付き車両' },
 ];
 
-const GRAVITY_MODES = [
-  { id: 'earth', label: '地球 1.0G', icon: 'gravityDown', x: 0, y: 1.0 },
-  { id: 'moon', label: '月 0.26G', icon: 'gravityMoon', x: 0, y: 0.26 },
-  { id: 'zero', label: '無重力 0G', icon: 'gravityZero', x: 0, y: 0 },
-  { id: 'reverse', label: '反重力 -0.65G', icon: 'gravityUp', x: 0, y: -0.65 },
+const GRAVITY_PRESETS = [
+  { id: 'zero', label: '無重力', sub: '0.0G', icon: 'gravityZero', x: 0, y: 0 },
+  { id: 'moon', label: '月', sub: '0.16G', icon: 'gravityMoon', x: 0, y: 0.16 },
+  { id: 'mars', label: '火星', sub: '0.38G', icon: 'gravityDown', x: 0, y: 0.38 },
+  { id: 'earth', label: '地球', sub: '1.0G', icon: 'gravityDown', x: 0, y: 1.0 },
+  { id: 'jupiter', label: '木星', sub: '2.5G', icon: 'gravityDown', x: 0, y: 2.5 },
+  { id: 'reverse', label: '反重力', sub: '-1.0G', icon: 'gravityUp', x: 0, y: -1.0 },
 ];
 
 const DRAG_TOOLS = new Set([
@@ -116,7 +118,7 @@ class KineticLabApp {
     this.paused = false;
     this.timeScale = 1.0;
     this.accumulator = 0;
-    this.gravityIdx = 0;
+    this.gravityPopoverOpen = false;
     this.snapEnabled = false;
     this.currentPreset = 'empty'; // Start with a clean empty workspace!
     this.activeCategory = 'interact';
@@ -134,6 +136,8 @@ class KineticLabApp {
     this.mouseWorld = { x: ARENA_W / 2, y: ARENA_H / 2 };
     this.isPointerDown = false;
     this.isPanning = false;
+    this.panStartedFromBlank = false;
+    this.panMoved = false;
     this.panStartScreen = null;
     this.panStartCam = null;
     this.dragStartWorld = null;
@@ -223,18 +227,57 @@ class KineticLabApp {
       });
     });
 
-    // Gravity cycle
-    document.getElementById('btn-gravity').addEventListener('click', () => {
+    // Gravity popover toggle + presets + X/Y sliders
+    const btnGravity = document.getElementById('btn-gravity');
+    const gravPopover = document.getElementById('gravity-popover');
+    const gravPresetsEl = document.getElementById('grav-presets');
+    const gravYSlider = document.getElementById('grav-y-slider');
+    const gravXSlider = document.getElementById('grav-x-slider');
+
+    for (const preset of GRAVITY_PRESETS) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'preset-chip';
+      chip.dataset.gravId = preset.id;
+      chip.innerHTML = `<span class="preset-chip-name">${preset.label}</span><span class="preset-chip-val">${preset.sub}</span>`;
+      chip.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.setGravity(preset.x, preset.y);
+      });
+      gravPresetsEl.appendChild(chip);
+    }
+
+    btnGravity.addEventListener('click', (e) => {
+      e.stopPropagation();
       this.sound.unlock();
       this.sound.playClick();
-      this.gravityIdx = (this.gravityIdx + 1) % GRAVITY_MODES.length;
-      const g = GRAVITY_MODES[this.gravityIdx];
-      this.engine.gravity.x = g.x;
-      this.engine.gravity.y = g.y;
-      document.getElementById('gravity-icon').innerHTML = ICONS[g.icon];
-      document.getElementById('gravity-label').textContent = g.label;
-      this.showToast(`重力設定: ${g.label}`);
+      this.toggleGravityPopover();
     });
+
+    gravPopover.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    document.getElementById('grav-reset').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.setGravity(0, 1.0);
+    });
+
+    gravYSlider.addEventListener('input', () => {
+      this.setGravity(this.engine.gravity.x, parseFloat(gravYSlider.value));
+    });
+
+    gravXSlider.addEventListener('input', () => {
+      this.setGravity(parseFloat(gravXSlider.value), this.engine.gravity.y);
+    });
+
+    window.addEventListener('pointerdown', (e) => {
+      if (this.gravityPopoverOpen && !gravPopover.contains(e.target) && !btnGravity.contains(e.target)) {
+        this.closeGravityPopover();
+      }
+    });
+
+    this._syncGravityUI();
 
     // Snap toggle
     const btnSnap = document.getElementById('btn-snap');
@@ -652,6 +695,80 @@ class KineticLabApp {
     this.sound.playClick();
   }
 
+  toggleGravityPopover() {
+    if (this.gravityPopoverOpen) {
+      this.closeGravityPopover();
+    } else {
+      const btn = document.getElementById('btn-gravity');
+      const pop = document.getElementById('gravity-popover');
+      const rect = btn.getBoundingClientRect();
+      const left = Math.min(window.innerWidth - 276, Math.max(12, rect.left));
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(rect.bottom + 8)}px`;
+      pop.classList.remove('hidden');
+      btn.classList.add('active');
+      btn.setAttribute('aria-expanded', 'true');
+      this.gravityPopoverOpen = true;
+      this._syncGravityUI();
+    }
+  }
+
+  closeGravityPopover() {
+    if (!this.gravityPopoverOpen) return;
+    document.getElementById('gravity-popover').classList.add('hidden');
+    const btn = document.getElementById('btn-gravity');
+    btn.classList.remove('active');
+    btn.setAttribute('aria-expanded', 'false');
+    this.gravityPopoverOpen = false;
+  }
+
+  setGravity(gx, gy) {
+    const rx = Math.round(gx * 100) / 100;
+    const ry = Math.round(gy * 100) / 100;
+    this.engine.gravity.x = rx;
+    this.engine.gravity.y = ry;
+    this._syncGravityUI();
+  }
+
+  _syncGravityUI() {
+    const gx = this.engine.gravity.x;
+    const gy = this.engine.gravity.y;
+    const matched = GRAVITY_PRESETS.find(
+      (p) => Math.abs(p.x - gx) < 0.01 && Math.abs(p.y - gy) < 0.01
+    );
+
+    const iconKey = matched
+      ? matched.icon
+      : Math.abs(gx) < 0.01 && Math.abs(gy) < 0.01
+      ? 'gravityZero'
+      : gy < 0
+      ? 'gravityUp'
+      : 'gravityDown';
+
+    let btnText;
+    if (matched) {
+      btnText = `${matched.label} ${matched.sub}`;
+    } else if (Math.abs(gx) >= 0.01) {
+      btnText = `重力 ${gx.toFixed(1)}, ${gy.toFixed(1)}`;
+    } else {
+      btnText = `重力 ${gy.toFixed(2)}G`;
+    }
+
+    document.getElementById('gravity-icon').innerHTML = ICONS[iconKey];
+    document.getElementById('gravity-label').textContent = btnText;
+
+    const ySlider = document.getElementById('grav-y-slider');
+    const xSlider = document.getElementById('grav-x-slider');
+    ySlider.value = gy;
+    xSlider.value = gx;
+    document.getElementById('grav-y-val').textContent = `${gy.toFixed(2)} G`;
+    document.getElementById('grav-x-val').textContent = `${gx.toFixed(2)} G`;
+
+    document.querySelectorAll('#grav-presets .preset-chip').forEach((chip) => {
+      chip.classList.toggle('active', Boolean(matched && chip.dataset.gravId === matched.id));
+    });
+  }
+
   toggleSnap() {
     this.snapEnabled = !this.snapEnabled;
     document.getElementById('btn-snap').classList.toggle('active', this.snapEnabled);
@@ -768,6 +885,7 @@ class KineticLabApp {
           this.deleteSelected();
         }
       } else if (e.key === 'Escape') {
+        this.closeGravityPopover();
         this.selectBody(null);
       } else if (e.key === 'r' || e.key === 'R') {
         this.sound.unlock();
@@ -805,7 +923,7 @@ class KineticLabApp {
         const before = this.renderer.screenToWorld(sx, sy);
 
         const factor = e.deltaY < 0 ? 1.1 : 0.91;
-        this.renderer.camera.zoom = Math.min(2.5, Math.max(0.4, this.renderer.camera.zoom * factor));
+        this.renderer.camera.zoom = Math.min(2.8, Math.max(0.18, this.renderer.camera.zoom * factor));
 
         const after = this.renderer.screenToWorld(sx, sy);
         this.renderer.camera.x += before.x - after.x;
@@ -825,10 +943,7 @@ class KineticLabApp {
 
       // Middle click or Shift+Left click -> Pan camera
       if (e.button === 1 || (e.button === 0 && this.shiftDown)) {
-        this.isPanning = true;
-        this.panStartScreen = { x: sx, y: sy };
-        this.panStartCam = { x: this.renderer.camera.x, y: this.renderer.camera.y };
-        this.canvas.style.cursor = 'grabbing';
+        this._startPan(sx, sy, false);
         return;
       }
 
@@ -839,6 +954,16 @@ class KineticLabApp {
       }
 
       if (e.button !== 0) return;
+
+      // In Select/Grab tool: dragging on empty space pans the camera; clicking empty space deselects
+      if (this.activeTool === 'grab') {
+        const target = this._queryBodyAt(worldPt, true);
+        if (!target) {
+          this._startPan(sx, sy, true);
+          return;
+        }
+      }
+
       this.isPointerDown = true;
       this._onPrimaryDown(worldPt);
     });
@@ -851,8 +976,14 @@ class KineticLabApp {
       this.mouseWorld = worldPt;
 
       if (this.isPanning) {
-        const dx = (sx - this.panStartScreen.x) / this.renderer.camera.zoom;
-        const dy = (sy - this.panStartScreen.y) / this.renderer.camera.zoom;
+        const rawDx = sx - this.panStartScreen.x;
+        const rawDy = sy - this.panStartScreen.y;
+        if (Math.hypot(rawDx, rawDy) > 4) {
+          this.panMoved = true;
+          this.canvas.style.cursor = 'grabbing';
+        }
+        const dx = rawDx / this.renderer.camera.zoom;
+        const dy = rawDy / this.renderer.camera.zoom;
         this.renderer.camera.x = this.panStartCam.x - dx;
         this.renderer.camera.y = this.panStartCam.y - dy;
         return;
@@ -899,7 +1030,12 @@ class KineticLabApp {
 
     const endPointer = () => {
       if (this.isPanning) {
+        if (this.panStartedFromBlank && !this.panMoved) {
+          this.selectBody(null);
+        }
         this.isPanning = false;
+        this.panStartedFromBlank = false;
+        this.panMoved = false;
         this.canvas.style.cursor = this.activeTool === 'grab' ? 'default' : 'crosshair';
       }
       if (this.isPointerDown) {
@@ -913,6 +1049,17 @@ class KineticLabApp {
 
     this.canvas.addEventListener('pointerup', endPointer);
     this.canvas.addEventListener('pointercancel', endPointer);
+  }
+
+  _startPan(sx, sy, fromBlank) {
+    this.isPanning = true;
+    this.panStartedFromBlank = fromBlank;
+    this.panMoved = false;
+    this.panStartScreen = { x: sx, y: sy };
+    this.panStartCam = { x: this.renderer.camera.x, y: this.renderer.camera.y };
+    if (!fromBlank) {
+      this.canvas.style.cursor = 'grabbing';
+    }
   }
 
   _eraseAt(worldPt) {
@@ -1227,8 +1374,6 @@ class KineticLabApp {
   _updateHUD() {
     document.getElementById('hud-fps').textContent = this.currentFps;
     document.getElementById('hud-bodies').textContent = this.sim.getDynamicBodyCount();
-    document.getElementById('hud-explosions').textContent = this.sim.stats.explosions;
-    document.getElementById('hud-shattered').textContent = this.sim.stats.shattered;
   }
 }
 

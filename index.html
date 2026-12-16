@@ -33,7 +33,7 @@
         <button class="seg-btn active" data-speed="1">1x</button>
       </div>
 
-      <button id="btn-gravity" class="ctrl-btn" title="重力プリセット切替">
+      <button id="btn-gravity" class="ctrl-btn" title="重力設定（プリセット＆スライダー）" aria-expanded="false">
         <span id="gravity-icon" class="icon-slot"></span>
         <span id="gravity-label">地球 1.0G</span>
       </button>
@@ -72,15 +72,32 @@
       <span class="hud-label">物体</span>
       <span id="hud-bodies" class="hud-val">0</span>
     </div>
-    <div class="hud-item">
-      <span class="hud-label">爆発</span>
-      <span id="hud-explosions" class="hud-val accent-orange">0</span>
-    </div>
-    <div class="hud-item">
-      <span class="hud-label">粉砕</span>
-      <span id="hud-shattered" class="hud-val accent-cyan">0</span>
-    </div>
   </aside>
+
+  <!-- Gravity Popover (Sliders + Presets) -->
+  <div id="gravity-popover" class="popover glass-panel hidden" role="dialog" aria-label="重力設定">
+    <div class="popover-header">
+      <span class="popover-title">重力設定</span>
+      <button id="grav-reset" class="popover-link" type="button">1.0G に戻す</button>
+    </div>
+    <div id="grav-presets" class="preset-grid"></div>
+    <div class="popover-sliders">
+      <div class="insp-row">
+        <div class="insp-label">
+          <span>上下重力 (Y)</span>
+          <span id="grav-y-val" class="insp-num">1.00 G</span>
+        </div>
+        <input id="grav-y-slider" class="insp-range" type="range" min="-2.5" max="3.0" step="0.05" value="1.0" />
+      </div>
+      <div class="insp-row">
+        <div class="insp-label">
+          <span>横重力 (X)</span>
+          <span id="grav-x-val" class="insp-num">0.00 G</span>
+        </div>
+        <input id="grav-x-slider" class="insp-range" type="range" min="-2.0" max="2.0" step="0.05" value="0.0" />
+      </div>
+    </div>
+  </div>
 
   <!-- Algodoo-style Object Inspector Panel (Right Side, shown when a body is selected) -->
   <aside id="inspector" class="inspector glass-panel hidden">
@@ -119,7 +136,7 @@
     <span><kbd>G</kbd> スナップ</span>
     <span><kbd>D</kbd> 複製</span>
     <span><kbd>右クリック</kbd> 削除</span>
-    <span><kbd>Shift+ドラッグ</kbd> 視点移動</span>
+    <span><kbd>空白ドラッグ</kbd> 視点移動</span>
   </div>
 
   <!-- Toast feedback -->

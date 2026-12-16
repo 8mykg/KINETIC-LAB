@@ -332,7 +332,8 @@ export class SandboxSimulation {
         this._updateLaser(body, bodies, dt);
       }
 
-      if (!body.isStatic && (body.position.y > 4000 || Math.abs(body.position.x) > 5000)) {
+      // Clean up objects only if they fall far beneath the ground or past the huge ground edges
+      if (!body.isStatic && (body.position.y > 4000 || Math.abs(body.position.x) > 98000)) {
         this.removeBodySafely(body);
       }
     }

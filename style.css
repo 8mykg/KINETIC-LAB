@@ -250,6 +250,107 @@ html, body {
 .accent-orange { color: var(--orange); }
 .accent-cyan { color: var(--accent); }
 
+/* Floating Popover (Gravity / Environment) */
+.popover {
+  position: fixed;
+  top: 56px;
+  left: 320px;
+  width: 264px;
+  padding: 10px 12px 12px;
+  border-radius: var(--radius);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.popover.hidden {
+  display: none;
+}
+
+.popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.popover-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.popover-link {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+
+.popover-link:hover {
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.preset-chip {
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(30, 41, 59, 0.72);
+  color: var(--text-main);
+  border-radius: 7px;
+  padding: 5px 4px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.preset-chip:hover {
+  background: rgba(51, 65, 85, 0.9);
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.preset-chip.active {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: var(--border-strong);
+  color: #e0f2fe;
+}
+
+.preset-chip-name {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.preset-chip-val {
+  font-family: ui-monospace, monospace;
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.preset-chip.active .preset-chip-val {
+  color: #bae6fd;
+}
+
+.popover-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 2px;
+  border-top: 1px solid var(--border-glass);
+}
+
 /* Object Inspector Panel */
 .inspector {
   position: fixed;
