@@ -1,13 +1,19 @@
 // Factory functions for rigid bodies, destructibles, explosives, gizmos, and constraints
+// All Matter.js constraint points use Matter's native world-axis offset from body.position
+// so attachment positions never drift regardless of body angle or rotation.
 
 const { Bodies, Body, Composite, Constraint } = window.Matter;
+
+export const FIXED_HZ = 120;
+export const FIXED_DT = 1 / FIXED_HZ;
+export const FIXED_MS = 1000 / FIXED_HZ;
+export const STEP_SCALE = 60 / FIXED_HZ; // 0.5 at 120Hz: converts 60Hz-calibrated velocities/angles
 
 let nextEntityId = 1;
 export function genId() {
   return nextEntityId++;
 }
 
-// Helper to attach sandbox metadata cleanly to a Matter body (and its sub-parts)
 function tagBody(body, meta) {
   body.sb = {
     id: genId(),
@@ -16,6 +22,7 @@ function tagBody(body, meta) {
     destructible: Boolean(meta.destructible),
     material: meta.material || 'wood',
     kind: meta.kind || 'block',
+    label: meta.label || 'オブジェクト',
     ...meta,
   };
   if (body.parts && body.parts.length > 1) {
@@ -27,20 +34,24 @@ function tagBody(body, meta) {
 }
 
 export function createWoodBox(x, y, w = 52, h = 52, opts = {}) {
-  const body = Bodies.rectangle(x, y, w, h, {
-    density: 0.0014,
-    friction: 0.55,
-    restitution: 0.15,
+  const cw = Math.max(14, w);
+  const ch = Math.max(14, h);
+  const body = Bodies.rectangle(x, y, cw, ch, {
+    density: opts.density ?? 0.0014,
+    friction: opts.friction ?? 0.55,
+    restitution: opts.restitution ?? 0.15,
     angle: opts.angle || 0,
     isStatic: Boolean(opts.isStatic),
   });
+  const areaHp = Math.max(42, Math.min(260, cw * ch * 0.032));
   return tagBody(body, {
     kind: 'wood',
+    label: '木ブロック',
     material: 'wood',
-    w,
-    h,
-    destructible: !opts.isStatic,
-    maxHp: Math.max(45, (w * h) * 0.032),
+    w: cw,
+    h: ch,
+    destructible: opts.destructible ?? !opts.isStatic,
+    maxHp: areaHp,
     color: '#c88a4b',
     accent: '#9b622d',
     ...opts.meta,
@@ -48,19 +59,23 @@ export function createWoodBox(x, y, w = 52, h = 52, opts = {}) {
 }
 
 export function createMetalBlock(x, y, w = 64, h = 44, opts = {}) {
-  const body = Bodies.rectangle(x, y, w, h, {
-    density: 0.0045,
-    friction: 0.4,
-    restitution: 0.1,
+  const cw = Math.max(14, w);
+  const ch = Math.max(14, h);
+  const body = Bodies.rectangle(x, y, cw, ch, {
+    density: opts.density ?? 0.0045,
+    friction: opts.friction ?? 0.4,
+    restitution: opts.restitution ?? 0.1,
     angle: opts.angle || 0,
     isStatic: Boolean(opts.isStatic),
   });
   return tagBody(body, {
     kind: 'metal',
+    label: '鉄ブロック',
     material: 'metal',
-    w,
-    h,
-    destructible: false,
+    w: cw,
+    h: ch,
+    destructible: Boolean(opts.destructible),
+    maxHp: 320,
     color: '#738296',
     accent: '#4a5568',
     ...opts.meta,
@@ -68,19 +83,22 @@ export function createMetalBlock(x, y, w = 64, h = 44, opts = {}) {
 }
 
 export function createGlassPane(x, y, w = 20, h = 92, opts = {}) {
-  const body = Bodies.rectangle(x, y, w, h, {
-    density: 0.0016,
-    friction: 0.18,
-    restitution: 0.08,
+  const cw = Math.max(10, w);
+  const ch = Math.max(10, h);
+  const body = Bodies.rectangle(x, y, cw, ch, {
+    density: opts.density ?? 0.0016,
+    friction: opts.friction ?? 0.18,
+    restitution: opts.restitution ?? 0.08,
     angle: opts.angle || 0,
     isStatic: Boolean(opts.isStatic),
   });
   return tagBody(body, {
     kind: 'glass',
+    label: 'ガラス板',
     material: 'glass',
-    w,
-    h,
-    destructible: true,
+    w: cw,
+    h: ch,
+    destructible: opts.destructible ?? true,
     maxHp: 18,
     color: '#7dd3fc',
     accent: '#e0f2fe',
@@ -100,6 +118,7 @@ export function createDomino(x, y, w = 10, h = 78, opts = {}) {
   });
   return tagBody(body, {
     kind: 'domino',
+    label: 'ドミノ',
     material: 'wood',
     w,
     h,
@@ -111,35 +130,40 @@ export function createDomino(x, y, w = 10, h = 78, opts = {}) {
 }
 
 export function createSuperBall(x, y, radius = 22, opts = {}) {
+  const r = Math.max(8, radius);
   const palette = ['#22d3ee', '#f43f5e', '#a3e635', '#facc15', '#c084fc'];
   const color = opts.color || palette[Math.floor(Math.random() * palette.length)];
-  const body = Bodies.circle(x, y, radius, {
-    density: 0.002,
-    friction: 0.08,
-    frictionAir: 0.004,
-    restitution: 0.94,
+  const body = Bodies.circle(x, y, r, {
+    density: opts.density ?? 0.002,
+    friction: opts.friction ?? 0.08,
+    frictionAir: 0.002,
+    restitution: opts.restitution ?? 0.94,
     isStatic: Boolean(opts.isStatic),
-  }, 24);
+  }, 28);
   return tagBody(body, {
     kind: 'ball',
+    label: '弾性ボール',
     material: 'rubber',
-    radius,
+    radius: r,
     destructible: false,
     color,
     accent: '#ffffff',
   });
 }
 
-export function createHeavyBall(x, y, radius = 28) {
-  const body = Bodies.circle(x, y, radius, {
-    density: 0.009,
-    friction: 0.25,
-    restitution: 0.22,
-  }, 26);
+export function createHeavyBall(x, y, radius = 26, opts = {}) {
+  const r = Math.max(10, radius);
+  const body = Bodies.circle(x, y, r, {
+    density: opts.density ?? 0.009,
+    friction: opts.friction ?? 0.25,
+    restitution: opts.restitution ?? 0.22,
+    isStatic: Boolean(opts.isStatic),
+  }, 28);
   return tagBody(body, {
     kind: 'metalBall',
+    label: '鉄球',
     material: 'metal',
-    radius,
+    radius: r,
     destructible: false,
     color: '#475569',
     accent: '#94a3b8',
@@ -147,22 +171,25 @@ export function createHeavyBall(x, y, radius = 28) {
 }
 
 export function createTNT(x, y, size = 46, opts = {}) {
-  const body = Bodies.rectangle(x, y, size, size, {
+  const s = Math.max(24, size);
+  const body = Bodies.rectangle(x, y, s, s, {
     density: 0.0015,
     friction: 0.5,
     restitution: 0.15,
     angle: opts.angle || 0,
+    isStatic: Boolean(opts.isStatic),
   });
   return tagBody(body, {
     kind: 'tnt',
+    label: 'TNT',
     material: 'wood',
-    w: size,
-    h: size,
+    w: s,
+    h: s,
     destructible: true,
     maxHp: 22,
     explosive: true,
-    blastRadius: 210,
-    blastForce: 0.24,
+    blastRadius: 215,
+    blastImpulse: 18,
     blastPower: 1.05,
     armed: false,
     fuseTimer: -1,
@@ -176,16 +203,17 @@ export function createTimedBomb(x, y, radius = 22, delay = 2.6) {
     density: 0.0032,
     friction: 0.35,
     restitution: 0.42,
-  }, 22);
+  }, 24);
   return tagBody(body, {
     kind: 'bomb',
+    label: '時限爆弾',
     material: 'metal',
     radius,
     destructible: true,
     maxHp: 30,
     explosive: true,
     blastRadius: 270,
-    blastForce: 0.34,
+    blastImpulse: 24,
     blastPower: 1.35,
     fuseTimer: delay,
     maxFuse: delay,
@@ -205,6 +233,7 @@ export function createMine(x, y) {
   });
   return tagBody(body, {
     kind: 'mine',
+    label: '感圧地雷',
     material: 'metal',
     w,
     h,
@@ -213,8 +242,8 @@ export function createMine(x, y) {
     explosive: true,
     isMine: true,
     armDelay: 0.45,
-    blastRadius: 195,
-    blastForce: 0.26,
+    blastRadius: 200,
+    blastImpulse: 19,
     blastPower: 1.0,
     fuseTimer: -1,
     color: '#334155',
@@ -223,7 +252,7 @@ export function createMine(x, y) {
 }
 
 export function createBouncer(x, y, w = 110, h = 22, angle = 0) {
-  const body = Bodies.rectangle(x, y, w, h, {
+  const body = Bodies.rectangle(x, y, Math.max(36, w), h, {
     isStatic: true,
     angle,
     friction: 0.2,
@@ -231,8 +260,9 @@ export function createBouncer(x, y, w = 110, h = 22, angle = 0) {
   });
   return tagBody(body, {
     kind: 'bouncer',
+    label: 'バウンサー',
     material: 'rubber',
-    w,
+    w: Math.max(36, w),
     h,
     bounceStrength: 18,
     pulse: 0,
@@ -241,8 +271,8 @@ export function createBouncer(x, y, w = 110, h = 22, angle = 0) {
   });
 }
 
-export function createConveyor(x, y, w = 220, h = 24, angle = 0, speed = 4.6) {
-  const body = Bodies.rectangle(x, y, w, h, {
+export function createConveyor(x, y, w = 220, h = 24, angle = 0, speed = 5.0) {
+  const body = Bodies.rectangle(x, y, Math.max(44, w), h, {
     isStatic: true,
     angle,
     friction: 0.9,
@@ -250,8 +280,9 @@ export function createConveyor(x, y, w = 220, h = 24, angle = 0, speed = 4.6) {
   });
   return tagBody(body, {
     kind: 'conveyor',
+    label: 'コンベア',
     material: 'metal',
-    w,
+    w: Math.max(44, w),
     h,
     conveyorSpeed: speed,
     beltOffset: 0,
@@ -260,17 +291,19 @@ export function createConveyor(x, y, w = 220, h = 24, angle = 0, speed = 4.6) {
   });
 }
 
-// Compound gear body + center pin constraint (with optional motor torque)
-export function createGear(world, x, y, radius = 48, teeth = 10, motorSpeed = 0.055) {
+// Compound gear body + center axle constraint (motorSpeed is in rad/sec for clarity!)
+export function createGear(world, x, y, radius = 50, teeth = null, motorRadPerSec = 3.2) {
+  const r = Math.max(24, Math.min(130, radius));
+  const toothCount = teeth || Math.max(6, Math.min(20, Math.round(r / 5)));
   const parts = [];
-  const coreRadius = radius * 0.78;
-  const core = Bodies.circle(x, y, coreRadius, {}, 20);
+  const coreRadius = r * 0.78;
+  const core = Bodies.circle(x, y, coreRadius, {}, 24);
   parts.push(core);
 
-  const toothWidth = (2 * Math.PI * coreRadius) / (teeth * 2.15);
-  const toothHeight = radius * 0.44;
-  for (let i = 0; i < teeth; i++) {
-    const a = (i / teeth) * Math.PI * 2;
+  const toothWidth = (2 * Math.PI * coreRadius) / (toothCount * 2.15);
+  const toothHeight = r * 0.44;
+  for (let i = 0; i < toothCount; i++) {
+    const a = (i / toothCount) * Math.PI * 2;
     const tx = x + Math.cos(a) * (coreRadius + toothHeight * 0.25);
     const ty = y + Math.sin(a) * (coreRadius + toothHeight * 0.25);
     const tooth = Bodies.rectangle(tx, ty, toothHeight, toothWidth, { angle: a });
@@ -281,21 +314,21 @@ export function createGear(world, x, y, radius = 48, teeth = 10, motorSpeed = 0.
     parts,
     density: 0.0038,
     friction: 0.45,
-    frictionAir: 0.008,
+    frictionAir: 0.004,
     restitution: 0.12,
   });
 
-  // Align center of mass cleanly at (x, y)
   Body.setPosition(gear, { x, y });
 
   tagBody(gear, {
     kind: 'gear',
+    label: '歯車',
     material: 'gear',
-    radius,
+    radius: r,
     coreRadius,
-    teeth,
-    motorSpeed,
-    color: motorSpeed === 0 ? '#64748b' : motorSpeed > 0 ? '#f59e0b' : '#06b6d4',
+    teeth: toothCount,
+    motorRadPerSec,
+    color: motorRadPerSec === 0 ? '#64748b' : motorRadPerSec > 0 ? '#f59e0b' : '#06b6d4',
     accent: '#f8fafc',
   });
 
@@ -306,7 +339,7 @@ export function createGear(world, x, y, radius = 48, teeth = 10, motorSpeed = 0.
     stiffness: 1,
     length: 0,
   });
-  pin.sb = { kind: 'motorPin', motorSpeed };
+  pin.sb = { kind: 'motorPin' };
 
   Composite.add(world, [gear, pin]);
   return { body: gear, constraint: pin };
@@ -321,12 +354,12 @@ export function createLaserEmitter(x, y, angle = 0) {
   });
   return tagBody(body, {
     kind: 'laser',
+    label: 'レーザー砲',
     material: 'metal',
     w,
     h,
     laserActive: true,
-    laserRange: 1800,
-    lastHit: null,
+    laserRange: 2200,
     color: '#1e293b',
     accent: '#ff2e63',
   });
@@ -342,6 +375,7 @@ export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = 
   });
   return tagBody(body, {
     kind: 'spawner',
+    label: 'スポナー',
     material: 'metal',
     w,
     h,
@@ -358,13 +392,14 @@ export function createBlackHole(x, y, radius = 26) {
   const body = Bodies.circle(x, y, radius, {
     isStatic: true,
     isSensor: true,
-  }, 20);
+  }, 24);
   return tagBody(body, {
     kind: 'blackhole',
+    label: '重力特異点',
     material: 'metal',
     radius,
     pullRadius: 340,
-    pullStrength: 0.0042,
+    pullAccel: 850,
     spinPhase: 0,
     color: '#09090b',
     accent: '#a855f7',
@@ -381,8 +416,9 @@ export function createRagdoll(world, x, y, scale = 1.0) {
     density: 0.0016,
   };
 
-  const head = tagBody(Bodies.circle(x, y - 42 * s, 13 * s, common, 16), {
+  const head = tagBody(Bodies.circle(x, y - 42 * s, 13 * s, common, 18), {
     kind: 'ragdollPart',
+    label: 'ラグドール(頭)',
     partName: 'head',
     material: 'rubber',
     radius: 13 * s,
@@ -392,6 +428,7 @@ export function createRagdoll(world, x, y, scale = 1.0) {
 
   const torso = tagBody(Bodies.rectangle(x, y - 8 * s, 22 * s, 42 * s, { ...common, chamfer: { radius: 6 * s } }), {
     kind: 'ragdollPart',
+    label: 'ラグドール(胴)',
     partName: 'torso',
     material: 'rubber',
     w: 22 * s,
@@ -402,6 +439,7 @@ export function createRagdoll(world, x, y, scale = 1.0) {
 
   const leftArm = tagBody(Bodies.rectangle(x - 18 * s, y - 10 * s, 10 * s, 32 * s, { ...common, chamfer: { radius: 4 * s } }), {
     kind: 'ragdollPart',
+    label: 'ラグドール(腕)',
     partName: 'limb',
     material: 'rubber',
     w: 10 * s,
@@ -412,6 +450,7 @@ export function createRagdoll(world, x, y, scale = 1.0) {
 
   const rightArm = tagBody(Bodies.rectangle(x + 18 * s, y - 10 * s, 10 * s, 32 * s, { ...common, chamfer: { radius: 4 * s } }), {
     kind: 'ragdollPart',
+    label: 'ラグドール(腕)',
     partName: 'limb',
     material: 'rubber',
     w: 10 * s,
@@ -422,6 +461,7 @@ export function createRagdoll(world, x, y, scale = 1.0) {
 
   const leftLeg = tagBody(Bodies.rectangle(x - 7 * s, y + 32 * s, 11 * s, 38 * s, { ...common, chamfer: { radius: 4 * s } }), {
     kind: 'ragdollPart',
+    label: 'ラグドール(脚)',
     partName: 'limb',
     material: 'rubber',
     w: 11 * s,
@@ -432,6 +472,7 @@ export function createRagdoll(world, x, y, scale = 1.0) {
 
   const rightLeg = tagBody(Bodies.rectangle(x + 7 * s, y + 32 * s, 11 * s, 38 * s, { ...common, chamfer: { radius: 4 * s } }), {
     kind: 'ragdollPart',
+    label: 'ラグドール(脚)',
     partName: 'limb',
     material: 'rubber',
     w: 11 * s,
@@ -469,6 +510,7 @@ export function createCar(world, x, y, direction = 1) {
     chamfer: { radius: 8 },
   }), {
     kind: 'carBody',
+    label: '車両シャーシ',
     material: 'metal',
     w: 96,
     h: 26,
@@ -482,19 +524,21 @@ export function createCar(world, x, y, direction = 1) {
     friction: 0.95,
     restitution: 0.25,
   };
-  const wheelL = tagBody(Bodies.circle(x - 32, y + 10, 18, wheelOpts, 20), {
+  const wheelL = tagBody(Bodies.circle(x - 32, y + 10, 18, wheelOpts, 22), {
     kind: 'wheel',
+    label: '駆動輪',
     material: 'rubber',
     radius: 18,
-    motorSpeed: 0.24 * direction,
+    motorRadPerSec: 14 * direction,
     color: '#1e293b',
     accent: '#94a3b8',
   });
-  const wheelR = tagBody(Bodies.circle(x + 32, y + 10, 18, wheelOpts, 20), {
+  const wheelR = tagBody(Bodies.circle(x + 32, y + 10, 18, wheelOpts, 22), {
     kind: 'wheel',
+    label: '駆動輪',
     material: 'rubber',
     radius: 18,
-    motorSpeed: 0.24 * direction,
+    motorRadPerSec: 14 * direction,
     color: '#1e293b',
     accent: '#94a3b8',
   });
@@ -508,7 +552,7 @@ export function createCar(world, x, y, direction = 1) {
     damping: 0.15,
     length: 0,
   });
-  axelL.sb = { kind: 'spring' };
+  axelL.sb = { kind: 'suspension' };
 
   const axelR = Constraint.create({
     bodyA: chassis,
@@ -519,64 +563,60 @@ export function createCar(world, x, y, direction = 1) {
     damping: 0.15,
     length: 0,
   });
-  axelR.sb = { kind: 'spring' };
+  axelR.sb = { kind: 'suspension' };
 
   Composite.add(world, [chassis, wheelL, wheelR, axelL, axelR]);
   return { bodies: [chassis, wheelL, wheelR], constraints: [axelL, axelR] };
 }
 
-export function createSpringConstraint(world, bodyA, pointA, bodyB, pointB, stiffness = 0.08) {
-  const worldA = bodyA
-    ? { x: bodyA.position.x + pointA.x, y: bodyA.position.y + pointA.y }
-    : pointA;
-  const worldB = bodyB
-    ? { x: bodyB.position.x + pointB.x, y: bodyB.position.y + pointB.y }
-    : pointB;
-  const dist = Math.hypot(worldB.x - worldA.x, worldB.y - worldA.y);
+// Matter.js expects pointA/pointB to be world-axis offsets from body.position (worldPt - body.position)
+export function toBodyWorldOffset(body, worldPt) {
+  if (!body) return { x: worldPt.x, y: worldPt.y };
+  return {
+    x: worldPt.x - body.position.x,
+    y: worldPt.y - body.position.y,
+  };
+}
 
+export function createSpringConstraint(world, bodyA, worldPtA, bodyB, worldPtB, stiffness = 0.045) {
+  const dist = Math.hypot(worldPtB.x - worldPtA.x, worldPtB.y - worldPtA.y);
   const c = Constraint.create({
     bodyA: bodyA || undefined,
-    pointA,
+    pointA: toBodyWorldOffset(bodyA, worldPtA),
     bodyB: bodyB || undefined,
-    pointB,
+    pointB: toBodyWorldOffset(bodyB, worldPtB),
     stiffness,
-    damping: 0.04,
-    length: Math.max(24, dist * 0.92),
+    damping: 0.035,
+    length: Math.max(8, dist),
   });
   c.sb = { kind: 'spring' };
   Composite.add(world, c);
   return c;
 }
 
-export function createRopeConstraint(world, bodyA, pointA, bodyB, pointB) {
-  const worldA = bodyA
-    ? { x: bodyA.position.x + pointA.x, y: bodyA.position.y + pointA.y }
-    : pointA;
-  const worldB = bodyB
-    ? { x: bodyB.position.x + pointB.x, y: bodyB.position.y + pointB.y }
-    : pointB;
-  const dist = Math.hypot(worldB.x - worldA.x, worldB.y - worldA.y);
-
+export function createRopeConstraint(world, bodyA, worldPtA, bodyB, worldPtB) {
+  const dist = Math.hypot(worldPtB.x - worldPtA.x, worldPtB.y - worldPtA.y);
   const c = Constraint.create({
     bodyA: bodyA || undefined,
-    pointA,
+    pointA: toBodyWorldOffset(bodyA, worldPtA),
     bodyB: bodyB || undefined,
-    pointB,
-    stiffness: 0.95,
+    pointB: toBodyWorldOffset(bodyB, worldPtB),
+    stiffness: 0.92,
     damping: 0.02,
-    length: Math.max(16, dist),
+    length: Math.max(8, dist),
   });
   c.sb = { kind: 'rope' };
   Composite.add(world, c);
   return c;
 }
 
-export function createPinConstraint(world, bodyA, pointA, bodyB = null, pointB = null) {
+export function createPinConstraint(world, bodyA, worldPtA, bodyB = null, worldPtB = null) {
+  const ptB = worldPtB || worldPtA;
   const c = Constraint.create({
     bodyA: bodyA || undefined,
-    pointA,
+    pointA: toBodyWorldOffset(bodyA, worldPtA),
     bodyB: bodyB || undefined,
-    pointB: pointB || { x: 0, y: 0 },
+    pointB: toBodyWorldOffset(bodyB, ptB),
     stiffness: 1,
     length: 0,
   });
@@ -586,7 +626,7 @@ export function createPinConstraint(world, bodyA, pointA, bodyB = null, pointB =
 }
 
 export function createWall(x, y, w, h, angle = 0) {
-  const body = Bodies.rectangle(x, y, w, h, {
+  const body = Bodies.rectangle(x, y, Math.max(12, w), Math.max(12, h), {
     isStatic: true,
     angle,
     friction: 0.7,
@@ -594,9 +634,10 @@ export function createWall(x, y, w, h, angle = 0) {
   });
   return tagBody(body, {
     kind: 'wall',
+    label: '固定壁',
     material: 'stone',
-    w,
-    h,
+    w: Math.max(12, w),
+    h: Math.max(12, h),
     isBoundary: false,
     color: '#1e293b',
     accent: '#334155',
@@ -626,6 +667,7 @@ export function createArenaBoundaries(world, width, height) {
   for (const b of [floor, left, right, ceiling]) {
     tagBody(b, {
       kind: 'boundary',
+      label: '境界',
       material: 'stone',
       isBoundary: true,
       color: '#111827',
@@ -634,4 +676,78 @@ export function createArenaBoundaries(world, width, height) {
   }
   Composite.add(world, [floor, left, right, ceiling]);
   return [floor, left, right, ceiling];
+}
+
+// Duplicate a single sandbox entity cleanly with a small offset
+export function duplicateBody(world, body, dx = 32, dy = -32) {
+  const sb = body?.sb;
+  if (!sb || sb.isBoundary) return null;
+  const x = body.position.x + dx;
+  const y = body.position.y + dy;
+  const commonOpts = {
+    angle: body.angle,
+    isStatic: body.isStatic,
+    friction: body.friction,
+    restitution: body.restitution,
+    density: body.density,
+    destructible: sb.destructible,
+  };
+
+  let created = null;
+  switch (sb.kind) {
+    case 'wood':
+      created = createWoodBox(x, y, sb.w, sb.h, commonOpts);
+      break;
+    case 'metal':
+      created = createMetalBlock(x, y, sb.w, sb.h, commonOpts);
+      break;
+    case 'glass':
+      created = createGlassPane(x, y, sb.w, sb.h, commonOpts);
+      break;
+    case 'domino':
+      created = createDomino(x, y, sb.w, sb.h, { angle: body.angle, color: sb.color });
+      break;
+    case 'ball':
+      created = createSuperBall(x, y, sb.radius, { ...commonOpts, color: sb.color });
+      break;
+    case 'metalBall':
+      created = createHeavyBall(x, y, sb.radius, commonOpts);
+      break;
+    case 'tnt':
+      created = createTNT(x, y, sb.w, commonOpts);
+      break;
+    case 'bomb':
+      created = createTimedBomb(x, y, sb.radius, sb.maxFuse || 2.6);
+      break;
+    case 'mine':
+      created = createMine(x, y);
+      break;
+    case 'wall':
+      created = createWall(x, y, sb.w, sb.h, body.angle);
+      break;
+    case 'bouncer':
+      created = createBouncer(x, y, sb.w, sb.h, body.angle);
+      break;
+    case 'conveyor':
+      created = createConveyor(x, y, sb.w, sb.h, body.angle, sb.conveyorSpeed);
+      break;
+    case 'laser':
+      created = createLaserEmitter(x, y, body.angle);
+      break;
+    case 'spawner':
+      created = createSpawner(x, y, sb.spawnType, sb.interval, body.angle);
+      break;
+    case 'blackhole':
+      created = createBlackHole(x, y, sb.radius);
+      break;
+    case 'gear':
+      return createGear(world, x, y, sb.radius, sb.teeth, sb.motorRadPerSec).body;
+    default:
+      return null;
+  }
+
+  if (created) {
+    Composite.add(world, created);
+  }
+  return created;
 }

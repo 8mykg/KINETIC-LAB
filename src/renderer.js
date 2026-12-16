@@ -1,6 +1,7 @@
 // Custom high-polish Canvas 2D renderer for Kinetic Lab 2D
+// Uses Matter.js Constraint.pointAWorld / pointBWorld for zero-drift attachment rendering
 
-const { Composite } = window.Matter;
+const { Composite, Constraint } = window.Matter;
 
 export class SandboxRenderer {
   constructor(canvas, engine, sim, vfx) {
@@ -35,6 +36,11 @@ export class SandboxRenderer {
     };
   }
 
+  // Exact world position of a Matter.js constraint endpoint
+  constraintPointWorld(c, end = 'A') {
+    return end === 'A' ? Constraint.pointAWorld(c) : Constraint.pointBWorld(c);
+  }
+
   render(dt, uiState) {
     this.time += dt;
     const ctx = this.ctx;
@@ -42,7 +48,10 @@ export class SandboxRenderer {
     const width = this.canvas.clientWidth;
     const height = this.canvas.clientHeight;
 
-    if (this.canvas.width !== Math.floor(width * dpr) || this.canvas.height !== Math.floor(height * dpr)) {
+    if (
+      this.canvas.width !== Math.floor(width * dpr) ||
+      this.canvas.height !== Math.floor(height * dpr)
+    ) {
       this.canvas.width = Math.floor(width * dpr);
       this.canvas.height = Math.floor(height * dpr);
     }
@@ -52,8 +61,8 @@ export class SandboxRenderer {
 
     // Background fill
     const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
-    bgGrad.addColorStop(0, '#0b101d');
-    bgGrad.addColorStop(1, '#111827');
+    bgGrad.addColorStop(0, '#0a0f1c');
+    bgGrad.addColorStop(1, '#101827');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, width, height);
 
@@ -65,53 +74,53 @@ export class SandboxRenderer {
     ctx.scale(this.camera.zoom, this.camera.zoom);
     ctx.translate(-this.camera.x, -this.camera.y);
 
-    this._drawGrid(ctx, width, height);
+    this._drawGrid(ctx, width, height, uiState?.snapEnabled);
     this.vfx.drawBackdrop(ctx);
 
-    // Draw laser beams behind/through world cleanly
+    // Laser beams
     this._drawLaserBeams(ctx);
 
-    // Draw bodies
+    // Rigid bodies
     const bodies = Composite.allBodies(this.engine.world);
     for (const body of bodies) {
       if (!body.sb) continue;
       this._drawBody(ctx, body, uiState);
     }
 
-    // Draw constraints (springs, ropes, pins, joints)
+    // Constraints (springs, ropes, pins, axles)
     const constraints = Composite.allConstraints(this.engine.world);
     for (const c of constraints) {
       this._drawConstraint(ctx, c);
     }
 
-    // Foreground VFX (particles, shockwaves)
+    // Foreground VFX
     this.vfx.drawForeground(ctx);
 
-    // Tool previews & grab lines
+    // Interactive tool previews, snap reticle, selection frame
     if (uiState) {
       this._drawToolOverlay(ctx, uiState);
     }
 
     ctx.restore();
 
-    // Full-screen explosion flash
+    // Explosion screen flash
     this.vfx.drawScreenFlash(ctx, width, height);
 
     ctx.restore();
   }
 
-  _drawGrid(ctx, viewW, viewH) {
+  _drawGrid(ctx, viewW, viewH, snapEnabled) {
     const z = this.camera.zoom;
     const left = this.camera.x - viewW / (2 * z) - 100;
     const right = this.camera.x + viewW / (2 * z) + 100;
     const top = this.camera.y - viewH / (2 * z) - 100;
     const bottom = this.camera.y + viewH / (2 * z) + 100;
 
-    const minor = 50;
-    const major = 250;
+    const minor = snapEnabled ? 25 : 50;
+    const major = 200;
 
     ctx.lineWidth = 1 / z;
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.06)';
+    ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.085)' : 'rgba(148, 163, 184, 0.055)';
     ctx.beginPath();
     for (let x = Math.floor(left / minor) * minor; x <= right; x += minor) {
       ctx.moveTo(x, top);
@@ -123,7 +132,7 @@ export class SandboxRenderer {
     }
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.13)';
+    ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.17)' : 'rgba(148, 163, 184, 0.13)';
     ctx.beginPath();
     for (let x = Math.floor(left / major) * major; x <= right; x += major) {
       ctx.moveTo(x, top);
@@ -139,7 +148,6 @@ export class SandboxRenderer {
   _drawLaserBeams(ctx) {
     for (const beam of this.sim.laserBeams) {
       ctx.save();
-      // Outer neon glow
       ctx.strokeStyle = 'rgba(255, 46, 99, 0.28)';
       ctx.lineWidth = 12;
       ctx.lineCap = 'round';
@@ -148,7 +156,6 @@ export class SandboxRenderer {
       ctx.lineTo(beam.x2, beam.y2);
       ctx.stroke();
 
-      // Mid beam
       ctx.strokeStyle = '#ff2e63';
       ctx.lineWidth = 4.5;
       ctx.beginPath();
@@ -156,7 +163,6 @@ export class SandboxRenderer {
       ctx.lineTo(beam.x2, beam.y2);
       ctx.stroke();
 
-      // White hot core
       ctx.strokeStyle = '#fff1f5';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
@@ -164,7 +170,6 @@ export class SandboxRenderer {
       ctx.lineTo(beam.x2, beam.y2);
       ctx.stroke();
 
-      // Impact flare
       if (beam.hit) {
         const pulse = 7 + Math.sin(this.time * 45) * 2.5;
         const grad = ctx.createRadialGradient(beam.x2, beam.y2, 1, beam.x2, beam.y2, pulse * 2.1);
@@ -183,14 +188,14 @@ export class SandboxRenderer {
   _drawBody(ctx, body, uiState) {
     const sb = body.sb;
     const isHoveredErase = uiState?.tool === 'erase' && uiState.hoveredBody === body;
+    const isSelected = uiState?.selectedBody === body;
 
     ctx.save();
 
     if (sb.kind === 'boundary') {
-      this._fillPolygon(ctx, body.vertices, '#0f172a', '#334155', 2);
-      // Crisp neon-accent top line for the floor slab
+      this._fillPolygon(ctx, body.vertices, '#0f172a', '#263449', 1.5);
       if (body.bounds.max.y - body.bounds.min.y < 300 && body.position.y > 500) {
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(body.bounds.min.x, body.bounds.min.y + 1);
@@ -202,13 +207,13 @@ export class SandboxRenderer {
     }
 
     if (sb.kind === 'blackhole') {
-      this._drawBlackHole(ctx, body);
+      this._drawBlackHole(ctx, body, isSelected, isHoveredErase);
       ctx.restore();
       return;
     }
 
     if (sb.kind === 'gear') {
-      this._drawGear(ctx, body, isHoveredErase);
+      this._drawGear(ctx, body, isSelected, isHoveredErase);
       ctx.restore();
       return;
     }
@@ -272,7 +277,22 @@ export class SandboxRenderer {
         return;
     }
 
-    // Damage cracks overlay for wood/glass/domino
+    // Subtle static-lock indicator for normally dynamic shapes pinned static via inspector
+    if (
+      body.isStatic &&
+      ['wood', 'metal', 'glass', 'ball', 'metalBall', 'tnt'].includes(sb.kind)
+    ) {
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.7)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-5, -5);
+      ctx.lineTo(5, 5);
+      ctx.moveTo(5, -5);
+      ctx.lineTo(-5, 5);
+      ctx.stroke();
+    }
+
+    // Damage cracks
     if (sb.destructible && sb.maxHp < Infinity && sb.hp < sb.maxHp * 0.72 && sb.w && sb.h) {
       const dmgRatio = 1 - Math.max(0, sb.hp / sb.maxHp);
       ctx.strokeStyle = sb.kind === 'glass' ? 'rgba(255,255,255,0.85)' : 'rgba(20,12,6,0.65)';
@@ -289,15 +309,30 @@ export class SandboxRenderer {
       ctx.stroke();
     }
 
+    // Selection highlight (Algodoo style dashed cyan frame)
+    if (isSelected) {
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      if (sb.radius) {
+        ctx.beginPath();
+        ctx.arc(0, 0, sb.radius + 4, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (sb.w && sb.h) {
+        ctx.strokeRect(-sb.w / 2 - 4, -sb.h / 2 - 4, sb.w + 8, sb.h + 8);
+      }
+      ctx.setLineDash([]);
+    }
+
     if (isHoveredErase) {
       ctx.strokeStyle = '#ff3b5c';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 2.6;
       if (sb.radius) {
         ctx.beginPath();
         ctx.arc(0, 0, sb.radius + 3, 0, Math.PI * 2);
         ctx.stroke();
       } else if (sb.w && sb.h) {
-        ctx.strokeRect(-sb.w / 2 - 2, -sb.h / 2 - 2, sb.w + 4, sb.h + 4);
+        ctx.strokeRect(-sb.w / 2 - 3, -sb.h / 2 - 3, sb.w + 6, sb.h + 6);
       }
     }
 
@@ -309,21 +344,22 @@ export class SandboxRenderer {
     const grad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
     grad.addColorStop(0, '#d89a5b');
     grad.addColorStop(1, '#a96b34');
-    this._roundRect(ctx, -w / 2, -h / 2, w, h, 4);
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 3);
     ctx.fillStyle = grad;
     ctx.fill();
     ctx.strokeStyle = '#6c421d';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.stroke();
 
-    // Crate cross slats
-    ctx.strokeStyle = 'rgba(108, 66, 29, 0.45)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(-w / 2 + 5, -h / 2 + 5, Math.max(2, w - 10), Math.max(2, h - 10));
-    ctx.beginPath();
-    ctx.moveTo(-w / 2 + 5, -h / 2 + 5);
-    ctx.lineTo(w / 2 - 5, h / 2 - 5);
-    ctx.stroke();
+    if (w >= 26 && h >= 26) {
+      ctx.strokeStyle = 'rgba(108, 66, 29, 0.42)';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(-w / 2 + 5, -h / 2 + 5, w - 10, h - 10);
+      ctx.beginPath();
+      ctx.moveTo(-w / 2 + 5, -h / 2 + 5);
+      ctx.lineTo(w / 2 - 5, h / 2 - 5);
+      ctx.stroke();
+    }
   }
 
   _drawMetal(ctx, sb) {
@@ -332,22 +368,23 @@ export class SandboxRenderer {
     grad.addColorStop(0, '#94a3b8');
     grad.addColorStop(0.5, '#64748b');
     grad.addColorStop(1, '#475569');
-    this._roundRect(ctx, -w / 2, -h / 2, w, h, 3);
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 2.5);
     ctx.fillStyle = grad;
     ctx.fill();
     ctx.strokeStyle = '#cbd5e1';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    // Corner rivets
-    ctx.fillStyle = '#1e293b';
-    const rx = Math.max(4, w / 2 - 7);
-    const ry = Math.max(4, h / 2 - 7);
-    for (const sx of [-1, 1]) {
-      for (const sy of [-1, 1]) {
-        ctx.beginPath();
-        ctx.arc(sx * rx, sy * ry, 2.2, 0, Math.PI * 2);
-        ctx.fill();
+    if (w >= 28 && h >= 24) {
+      ctx.fillStyle = '#1e293b';
+      const rx = Math.max(4, w / 2 - 7);
+      const ry = Math.max(4, h / 2 - 7);
+      for (const sx of [-1, 1]) {
+        for (const sy of [-1, 1]) {
+          ctx.beginPath();
+          ctx.arc(sx * rx, sy * ry, 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
   }
@@ -361,29 +398,27 @@ export class SandboxRenderer {
     ctx.fillStyle = grad;
     ctx.fillRect(-w / 2, -h / 2, w, h);
 
-    // Glossy diagonal sheen
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.moveTo(-w * 0.35, -h * 0.2);
     ctx.lineTo(w * 0.35, -h * 0.42);
     ctx.stroke();
 
     ctx.strokeStyle = 'rgba(186, 230, 253, 0.85)';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.4;
     ctx.strokeRect(-w / 2, -h / 2, w, h);
   }
 
   _drawDomino(ctx, sb) {
     const { w, h } = sb;
-    this._roundRect(ctx, -w / 2, -h / 2, w, h, 3);
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 2.5);
     ctx.fillStyle = sb.color;
     ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,0.45)';
     ctx.lineWidth = 1.2;
     ctx.stroke();
 
-    // Center divider & dots
     ctx.strokeStyle = 'rgba(255,255,255,0.7)';
     ctx.beginPath();
     ctx.moveTo(-w * 0.35, 0);
@@ -392,8 +427,8 @@ export class SandboxRenderer {
 
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.beginPath();
-    ctx.arc(0, -h * 0.26, 2.2, 0, Math.PI * 2);
-    ctx.arc(0, h * 0.26, 2.2, 0, Math.PI * 2);
+    ctx.arc(0, -h * 0.26, 1.8, 0, Math.PI * 2);
+    ctx.arc(0, h * 0.26, 1.8, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -415,12 +450,11 @@ export class SandboxRenderer {
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
 
-    // Rotation indicator stripe
-    ctx.strokeStyle = isMetal ? 'rgba(226,232,240,0.35)' : 'rgba(255,255,255,0.45)';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = isMetal ? 'rgba(226,232,240,0.35)' : 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.lineTo(r * 0.78, 0);
+    ctx.lineTo(r * 0.8, 0);
     ctx.stroke();
 
     ctx.strokeStyle = 'rgba(255,255,255,0.28)';
@@ -433,25 +467,22 @@ export class SandboxRenderer {
   _drawTNT(ctx, sb) {
     const { w, h } = sb;
     const blink = sb._ignited && Math.floor(this.time * 26) % 2 === 0;
-    this._roundRect(ctx, -w / 2, -h / 2, w, h, 4);
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 3.5);
     ctx.fillStyle = blink ? '#ffffff' : '#dc2626';
     ctx.fill();
     ctx.strokeStyle = blink ? '#fef08a' : '#7f1d1d';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.stroke();
 
-    // White center band
     ctx.fillStyle = blink ? '#ef4444' : '#fef2f2';
     ctx.fillRect(-w / 2 + 2, -h * 0.24, w - 4, h * 0.48);
 
-    // TNT Label
     ctx.fillStyle = blink ? '#ffffff' : '#991b1b';
     ctx.font = `900 ${Math.round(h * 0.34)}px ui-sans-serif, system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('TNT', 0, 1);
 
-    // Warning glow when ignited
     if (sb._ignited) {
       ctx.shadowColor = '#facc15';
       ctx.shadowBlur = 18;
@@ -466,7 +497,6 @@ export class SandboxRenderer {
     const urgent = sb.fuseTimer < 1.0;
     const blink = Math.floor(this.time * (urgent ? 18 : 6)) % 2 === 0;
 
-    // Bomb sphere
     const grad = ctx.createRadialGradient(-r * 0.3, -r * 0.3, 2, 0, 0, r);
     grad.addColorStop(0, '#475569');
     grad.addColorStop(0.5, '#1e293b');
@@ -476,20 +506,17 @@ export class SandboxRenderer {
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
 
-    // Outer hazard ring
     ctx.strokeStyle = blink ? '#fb923c' : '#ef4444';
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Countdown text
     ctx.fillStyle = urgent ? '#fef08a' : '#fb923c';
     ctx.font = '800 13px ui-monospace, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const label = Math.max(0, sb.fuseTimer).toFixed(1);
-    ctx.fillText(label, 0, 1);
+    ctx.fillText(Math.max(0, sb.fuseTimer).toFixed(1), 0, 1);
   }
 
   _drawMine(ctx, sb) {
@@ -504,7 +531,6 @@ export class SandboxRenderer {
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Pressure cap
     ctx.fillStyle = pulse ? '#ff2e55' : '#991b1b';
     if (pulse) {
       ctx.shadowColor = '#ef4444';
@@ -515,22 +541,19 @@ export class SandboxRenderer {
 
   _drawBouncer(ctx, sb) {
     const { w, h, pulse } = sb;
-    const glow = 8 + pulse * 20;
     ctx.shadowColor = '#10b981';
-    ctx.shadowBlur = glow;
+    ctx.shadowBlur = 8 + pulse * 20;
 
     this._roundRect(ctx, -w / 2, -h / 2, w, h, 7);
     ctx.fillStyle = pulse > 0.1 ? '#34d399' : '#059669';
     ctx.fill();
     ctx.strokeStyle = '#a7f3d0';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.stroke();
 
-    // Top glowing bounce strip
     ctx.fillStyle = '#6ee7b7';
     ctx.fillRect(-w / 2 + 6, -h / 2 - 2 - pulse * 4, w - 12, 5);
 
-    // Upward chevron icons
     ctx.shadowBlur = 0;
     ctx.strokeStyle = '#ecfdf5';
     ctx.lineWidth = 2;
@@ -550,10 +573,9 @@ export class SandboxRenderer {
     ctx.fillStyle = '#1e293b';
     ctx.fill();
     ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.stroke();
 
-    // Clip animated chevrons inside belt
     ctx.save();
     this._roundRect(ctx, -w / 2 + 4, -h / 2 + 2, w - 8, h - 4, h / 2 - 2);
     ctx.clip();
@@ -563,7 +585,7 @@ export class SandboxRenderer {
     const offset = ((beltOffset % spacing) + spacing) % spacing;
 
     ctx.strokeStyle = '#60a5fa';
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = 2.2;
     for (let x = -w / 2 - spacing + offset; x <= w / 2 + spacing; x += spacing) {
       ctx.beginPath();
       ctx.moveTo(x - 5 * dir, -5);
@@ -573,7 +595,6 @@ export class SandboxRenderer {
     }
     ctx.restore();
 
-    // End rollers
     ctx.fillStyle = '#94a3b8';
     ctx.beginPath();
     ctx.arc(-w / 2 + h / 2, 0, h * 0.24, 0, Math.PI * 2);
@@ -581,12 +602,12 @@ export class SandboxRenderer {
     ctx.fill();
   }
 
-  _drawGear(ctx, body, isHoveredErase) {
+  _drawGear(ctx, body, isSelected, isHoveredErase) {
     const sb = body.sb;
     const parts = body.parts.slice(1);
-    const fill = sb.color || '#f59e0b';
+    const motor = sb.motorRadPerSec || 0;
+    const fill = motor === 0 ? '#64748b' : motor > 0 ? '#f59e0b' : '#06b6d4';
 
-    // Draw compound teeth & core in world coords
     ctx.fillStyle = fill;
     ctx.strokeStyle = '#1e293b';
     ctx.lineWidth = 1.6;
@@ -600,7 +621,6 @@ export class SandboxRenderer {
       ctx.stroke();
     }
 
-    // Center hub details
     ctx.translate(body.position.x, body.position.y);
     ctx.rotate(body.angle);
 
@@ -609,7 +629,6 @@ export class SandboxRenderer {
     ctx.arc(0, 0, sb.coreRadius * 0.56, 0, Math.PI * 2);
     ctx.fill();
 
-    // Spokes
     ctx.strokeStyle = fill;
     ctx.lineWidth = 4;
     for (let i = 0; i < 4; i++) {
@@ -620,11 +639,20 @@ export class SandboxRenderer {
       ctx.stroke();
     }
 
-    // Motor core LED
-    ctx.fillStyle = sb.motorSpeed === 0 ? '#94a3b8' : sb.motorSpeed > 0 ? '#fef08a' : '#67e8f9';
+    ctx.fillStyle = motor === 0 ? '#94a3b8' : motor > 0 ? '#fef08a' : '#67e8f9';
     ctx.beginPath();
-    ctx.arc(0, 0, 7, 0, Math.PI * 2);
+    ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
     ctx.fill();
+
+    if (isSelected) {
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, sb.radius + 5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
 
     if (isHoveredErase) {
       ctx.strokeStyle = '#ff3b5c';
@@ -637,67 +665,71 @@ export class SandboxRenderer {
 
   _drawLaserEmitter(ctx, sb) {
     const { w, h } = sb;
-    this._roundRect(ctx, -w / 2, -h / 2, w, h, 6);
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 5);
     ctx.fillStyle = '#1e293b';
     ctx.fill();
     ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.stroke();
 
-    // Nozzle
     ctx.fillStyle = '#334155';
     ctx.fillRect(w / 2 - 6, -7, 10, 14);
 
-    // Glowing emitter lens
-    ctx.shadowColor = '#ff2e63';
-    ctx.shadowBlur = 14;
-    ctx.fillStyle = '#ff2e63';
+    if (sb.laserActive) {
+      ctx.shadowColor = '#ff2e63';
+      ctx.shadowBlur = 14;
+    }
+    ctx.fillStyle = sb.laserActive ? '#ff2e63' : '#475569';
     ctx.beginPath();
     ctx.arc(w / 2 + 3, 0, 5, 0, Math.PI * 2);
     ctx.fill();
 
-    // Status stripe
     ctx.shadowBlur = 0;
-    ctx.fillStyle = '#fb7185';
+    ctx.fillStyle = sb.laserActive ? '#fb7185' : '#64748b';
     ctx.fillRect(-w / 2 + 8, -3, w * 0.45, 6);
   }
 
   _drawSpawner(ctx, sb) {
     const { w, h, pulse } = sb;
     ctx.shadowColor = '#818cf8';
-    ctx.shadowBlur = 10 + pulse * 18;
-    this._roundRect(ctx, -w / 2, -h / 2, w, h, 8);
+    ctx.shadowBlur = 8 + pulse * 18;
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 7);
     ctx.fillStyle = '#312e81';
     ctx.fill();
     ctx.strokeStyle = '#a5b4fc';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.stroke();
 
-    // Direction nozzle arrow
     ctx.shadowBlur = 0;
     ctx.fillStyle = '#e0e7ff';
     ctx.beginPath();
     ctx.moveTo(w / 2 - 4, 0);
-    ctx.lineTo(w / 2 - 15, -8);
-    ctx.lineTo(w / 2 - 15, 8);
+    ctx.lineTo(w / 2 - 14, -7);
+    ctx.lineTo(w / 2 - 14, 7);
     ctx.closePath();
     ctx.fill();
 
-    // Inner symbol
+    // Clean geometric label (no emoji)
     ctx.fillStyle = '#c7d2fe';
-    ctx.font = '700 10px ui-sans-serif, system-ui';
+    ctx.font = '700 10px ui-monospace, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const tag = sb.spawnType === 'ball' ? '●' : sb.spawnType === 'tnt' ? 'TNT' : sb.spawnType === 'ragdoll' ? '☺' : '■';
-    ctx.fillText(tag, -5, 1);
+    const tagMap = {
+      ball: 'BAL',
+      wood: 'BOX',
+      tnt: 'TNT',
+      glass: 'GLS',
+      metalBall: 'MTL',
+      ragdoll: 'RAG',
+    };
+    ctx.fillText(tagMap[sb.spawnType] || 'OBJ', -6, 1);
   }
 
-  _drawBlackHole(ctx, body) {
+  _drawBlackHole(ctx, body, isSelected, isHoveredErase) {
     const { x, y } = body.position;
     const sb = body.sb;
     const r = sb.radius;
 
-    // Pull radius subtle field ring
     ctx.save();
     ctx.setLineDash([6, 8]);
     ctx.strokeStyle = 'rgba(168, 85, 247, 0.24)';
@@ -707,7 +739,6 @@ export class SandboxRenderer {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Accretion glow
     const grad = ctx.createRadialGradient(x, y, r * 0.7, x, y, r * 2.8);
     grad.addColorStop(0, 'rgba(168, 85, 247, 0.9)');
     grad.addColorStop(0.45, 'rgba(59, 130, 246, 0.35)');
@@ -717,23 +748,21 @@ export class SandboxRenderer {
     ctx.arc(x, y, r * 2.8, 0, Math.PI * 2);
     ctx.fill();
 
-    // Rotating swirl arcs
     ctx.translate(x, y);
     ctx.rotate(sb.spinPhase);
     ctx.strokeStyle = 'rgba(216, 180, 254, 0.75)';
     ctx.lineWidth = 2.5;
     for (let i = 0; i < 3; i++) {
       ctx.beginPath();
-      ctx.arc(0, 0, r * 1.35, i * (Math.PI * 2 / 3), i * (Math.PI * 2 / 3) + 1.1);
+      ctx.arc(0, 0, r * 1.35, (i * Math.PI * 2) / 3, (i * Math.PI * 2) / 3 + 1.1);
       ctx.stroke();
     }
 
-    // Event horizon core
     ctx.fillStyle = '#030712';
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#c084fc';
+    ctx.strokeStyle = isHoveredErase ? '#ff3b5c' : isSelected ? '#38bdf8' : '#c084fc';
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.restore();
@@ -750,16 +779,15 @@ export class SandboxRenderer {
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      // Cute eyes & smile
       ctx.fillStyle = '#1e293b';
       ctx.beginPath();
-      ctx.arc(-4, -2, 1.9, 0, Math.PI * 2);
-      ctx.arc(4, -2, 1.9, 0, Math.PI * 2);
+      ctx.arc(-4, -2, 1.8, 0, Math.PI * 2);
+      ctx.arc(4, -2, 1.8, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#1e293b';
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(0, 2, 4, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.arc(0, 2, 3.8, 0.15 * Math.PI, 0.85 * Math.PI);
       ctx.stroke();
       return;
     }
@@ -768,13 +796,12 @@ export class SandboxRenderer {
     ctx.fillStyle = sb.color;
     ctx.fill();
     ctx.strokeStyle = sb.accent;
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.5;
     ctx.stroke();
   }
 
   _drawCarBody(ctx, sb) {
     const { w, h } = sb;
-    // Cabin roof
     ctx.fillStyle = '#ea580c';
     ctx.beginPath();
     ctx.moveTo(-w * 0.25, -h / 2);
@@ -784,7 +811,6 @@ export class SandboxRenderer {
     ctx.closePath();
     ctx.fill();
 
-    // Windshield
     ctx.fillStyle = '#bae6fd';
     ctx.beginPath();
     ctx.moveTo(0, -h / 2 - 11);
@@ -794,7 +820,6 @@ export class SandboxRenderer {
     ctx.closePath();
     ctx.fill();
 
-    // Chassis
     this._roundRect(ctx, -w / 2, -h / 2, w, h, 8);
     ctx.fillStyle = sb.color;
     ctx.fill();
@@ -802,7 +827,6 @@ export class SandboxRenderer {
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Headlight
     ctx.fillStyle = '#fef08a';
     ctx.fillRect(w / 2 - 5, -h / 2 + 4, 5, 7);
   }
@@ -817,7 +841,6 @@ export class SandboxRenderer {
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Rim & spokes
     ctx.fillStyle = '#94a3b8';
     ctx.beginPath();
     ctx.arc(0, 0, r * 0.52, 0, Math.PI * 2);
@@ -838,10 +861,9 @@ export class SandboxRenderer {
     ctx.fillStyle = '#1e293b';
     ctx.fillRect(-w / 2, -h / 2, w, h);
     ctx.strokeStyle = '#475569';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.strokeRect(-w / 2, -h / 2, w, h);
 
-    // Subtle industrial hatching
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -852,19 +874,21 @@ export class SandboxRenderer {
 
   _drawConstraint(ctx, c) {
     const kind = c.sb?.kind;
-    if (!kind || kind === 'joint') return;
+    if (!kind || kind === 'joint' || kind === 'suspension') return;
 
-    const pA = this._constraintPoint(c.bodyA, c.pointA);
-    const pB = this._constraintPoint(c.bodyB, c.pointB);
+    const pA = this.constraintPointWorld(c, 'A');
+    const pB = this.constraintPointWorld(c, 'B');
     if (!pA || !pB) return;
 
     ctx.save();
     if (kind === 'pin' || kind === 'motorPin') {
+      const cx = pB.x;
+      const cy = pB.y;
       ctx.fillStyle = kind === 'motorPin' ? '#fbbf24' : '#e2e8f0';
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(pA.x, pA.y, kind === 'motorPin' ? 5 : 6, 0, Math.PI * 2);
+      ctx.arc(cx, cy, kind === 'motorPin' ? 5 : 5.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.restore();
@@ -875,19 +899,22 @@ export class SandboxRenderer {
       this._drawSpringCoil(ctx, pA, pB, '#38bdf8');
     } else if (kind === 'rope') {
       ctx.strokeStyle = '#eab308';
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 2.8;
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(pA.x, pA.y);
       ctx.lineTo(pB.x, pB.y);
       ctx.stroke();
 
-      // Anchor dots
       ctx.fillStyle = '#fef08a';
-      ctx.beginPath();
-      ctx.arc(pA.x, pA.y, 4, 0, Math.PI * 2);
-      ctx.arc(pB.x, pB.y, 4, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.4;
+      for (const p of [pA, pB]) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }
@@ -902,39 +929,85 @@ export class SandboxRenderer {
     const px = -uy;
     const py = ux;
 
-    const coils = Math.max(6, Math.min(18, Math.floor(dist / 12)));
-    const amp = 7;
+    const lead = Math.min(10, dist * 0.16);
+    const coilLen = Math.max(2, dist - lead * 2);
+    const coils = Math.max(6, Math.min(20, Math.floor(coilLen / 10)));
+    const amp = 6.5;
 
     ctx.strokeStyle = color;
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = 2.2;
     ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
+    ctx.lineTo(a.x + ux * lead, a.y + uy * lead);
     for (let i = 1; i < coils; i++) {
       const t = i / coils;
       const side = i % 2 === 0 ? amp : -amp;
-      ctx.lineTo(a.x + dx * t + px * side, a.y + dy * t + py * side);
+      ctx.lineTo(
+        a.x + ux * (lead + coilLen * t) + px * side,
+        a.y + uy * (lead + coilLen * t) + py * side
+      );
     }
+    ctx.lineTo(b.x - ux * lead, b.y - uy * lead);
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
 
+    // Precision pin anchors at exact attachment points
     ctx.fillStyle = '#e0f2fe';
-    ctx.beginPath();
-    ctx.arc(a.x, a.y, 4, 0, Math.PI * 2);
-    ctx.arc(b.x, b.y, 4, 0, Math.PI * 2);
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.5;
+    for (const p of [a, b]) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  _drawDimensionTag(ctx, x, y, text) {
+    ctx.save();
+    ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const w = ctx.measureText(text).width + 12;
+    const h = 20;
+    this._roundRect(ctx, x - w / 2, y - h - 10, w, h, 5);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
     ctx.fill();
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#e0f2fe';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y - h / 2 - 10);
+    ctx.restore();
   }
 
   _drawToolOverlay(ctx, uiState) {
-    // Active mouse grab tether
+    // Snap crosshair indicator when grid snap is active
+    if (uiState.snapEnabled && uiState.snappedWorld && uiState.tool !== 'grab' && uiState.tool !== 'erase') {
+      const s = uiState.snappedWorld;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.75)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(s.x - 6, s.y);
+      ctx.lineTo(s.x + 6, s.y);
+      ctx.moveTo(s.x, s.y - 6);
+      ctx.lineTo(s.x, s.y + 6);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Active mouse grab tether (exact Matter.js attachment world point)
     if (uiState.grabConstraint) {
       const c = uiState.grabConstraint;
-      const pA = c.pointA;
-      const pB = this._constraintPoint(c.bodyB, c.pointB);
+      const pA = this.constraintPointWorld(c, 'A');
+      const pB = this.constraintPointWorld(c, 'B');
       if (pA && pB) {
         ctx.save();
         ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 2;
         ctx.setLineDash([6, 4]);
         ctx.beginPath();
         ctx.moveTo(pA.x, pA.y);
@@ -942,27 +1015,66 @@ export class SandboxRenderer {
         ctx.stroke();
         ctx.fillStyle = '#e0f2fe';
         ctx.beginPath();
-        ctx.arc(pB.x, pB.y, 4.5, 0, Math.PI * 2);
+        ctx.arc(pB.x, pB.y, 4, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
     }
 
-    // Drag preview for line-based tools (wall, conveyor, bouncer, laser, spawner, spring, rope)
+    // Drag-to-draw previews (Algodoo style box/circle/line/constraint sizing)
     if (uiState.dragPreview) {
       const { start, end, tool } = uiState.dragPreview;
       ctx.save();
       if (tool === 'spring') {
-        ctx.globalAlpha = 0.75;
+        ctx.globalAlpha = 0.8;
         this._drawSpringCoil(ctx, start, end, '#38bdf8');
+        const dist = Math.round(Math.hypot(end.x - start.x, end.y - start.y));
+        this._drawDimensionTag(ctx, (start.x + end.x) / 2, (start.y + end.y) / 2, `L=${dist}`);
       } else if (tool === 'rope') {
         ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
-        ctx.lineWidth = 3;
+        ctx.lineWidth = 2.6;
         ctx.setLineDash([8, 5]);
         ctx.beginPath();
         ctx.moveTo(start.x, start.y);
         ctx.lineTo(end.x, end.y);
         ctx.stroke();
+        const dist = Math.round(Math.hypot(end.x - start.x, end.y - start.y));
+        this._drawDimensionTag(ctx, (start.x + end.x) / 2, (start.y + end.y) / 2, `L=${dist}`);
+      } else if (tool === 'wood' || tool === 'metal' || tool === 'glass') {
+        const w = Math.abs(end.x - start.x);
+        const h = Math.abs(end.y - start.y);
+        if (w > 12 || h > 12) {
+          const rx = Math.min(start.x, end.x);
+          const ry = Math.min(start.y, end.y);
+          const rw = Math.max(14, w);
+          const rh = Math.max(14, h);
+          ctx.fillStyle =
+            tool === 'glass'
+              ? 'rgba(125, 211, 252, 0.25)'
+              : tool === 'metal'
+              ? 'rgba(148, 163, 184, 0.28)'
+              : 'rgba(216, 154, 91, 0.28)';
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([5, 4]);
+          ctx.fillRect(rx, ry, rw, rh);
+          ctx.strokeRect(rx, ry, rw, rh);
+          this._drawDimensionTag(ctx, rx + rw / 2, ry, `${Math.round(rw)} × ${Math.round(rh)}`);
+        }
+      } else if (tool === 'ball' || tool === 'metalBall' || tool === 'gear') {
+        const r = Math.hypot(end.x - start.x, end.y - start.y);
+        if (r > 10) {
+          const clamped = tool === 'gear' ? Math.max(24, Math.min(130, r)) : Math.max(10, Math.min(130, r));
+          ctx.fillStyle = tool === 'gear' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(56, 189, 248, 0.2)';
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.arc(start.x, start.y, clamped, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          this._drawDimensionTag(ctx, start.x, start.y - clamped, `R=${Math.round(clamped)}`);
+        }
       } else if (tool === 'wall' || tool === 'conveyor' || tool === 'bouncer') {
         const dx = end.x - start.x;
         const dy = end.y - start.y;
@@ -970,6 +1082,7 @@ export class SandboxRenderer {
         const angle = Math.atan2(dy, dx);
         const cx = (start.x + end.x) / 2;
         const cy = (start.y + end.y) / 2;
+        ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(angle);
         ctx.fillStyle =
@@ -977,16 +1090,19 @@ export class SandboxRenderer {
             ? 'rgba(59, 130, 246, 0.35)'
             : tool === 'bouncer'
             ? 'rgba(16, 185, 129, 0.38)'
-            : 'rgba(148, 163, 184, 0.35)';
-        ctx.strokeStyle = '#f8fafc';
-        ctx.lineWidth = 1.8;
+            : 'rgba(148, 163, 184, 0.32)';
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 1.6;
         ctx.setLineDash([5, 4]);
-        ctx.fillRect(-len / 2, -12, len, 24);
-        ctx.strokeRect(-len / 2, -12, len, 24);
+        ctx.fillRect(-len / 2, -11, len, 22);
+        ctx.strokeRect(-len / 2, -11, len, 22);
+        ctx.restore();
+        const deg = Math.round((angle * 180) / Math.PI);
+        this._drawDimensionTag(ctx, cx, cy - 12, `${Math.round(len)}px  ${deg}°`);
       } else if (tool === 'laser' || tool === 'spawner') {
         const angle = Math.atan2(end.y - start.y, end.x - start.x);
-        ctx.strokeStyle = tool === 'laser' ? 'rgba(255, 46, 99, 0.7)' : 'rgba(129, 140, 248, 0.85)';
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = tool === 'laser' ? 'rgba(255, 46, 99, 0.75)' : 'rgba(129, 140, 248, 0.85)';
+        ctx.lineWidth = 2.2;
         ctx.setLineDash([8, 6]);
         ctx.beginPath();
         ctx.moveTo(start.x, start.y);
@@ -995,8 +1111,10 @@ export class SandboxRenderer {
 
         ctx.fillStyle = tool === 'laser' ? '#ff2e63' : '#818cf8';
         ctx.beginPath();
-        ctx.arc(start.x, start.y, 10, 0, Math.PI * 2);
+        ctx.arc(start.x, start.y, 9, 0, Math.PI * 2);
         ctx.fill();
+        const deg = Math.round((angle * 180) / Math.PI);
+        this._drawDimensionTag(ctx, start.x, start.y - 12, `${deg}°`);
       }
       ctx.restore();
     }
@@ -1006,29 +1124,17 @@ export class SandboxRenderer {
       const m = uiState.mouseWorld;
       ctx.save();
       ctx.strokeStyle = 'rgba(251, 146, 60, 0.65)';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([7, 5]);
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 5]);
       ctx.beginPath();
-      ctx.arc(m.x, m.y, 58, 0, Math.PI * 2);
+      ctx.arc(m.x, m.y, 56, 0, Math.PI * 2);
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(m.x, m.y, 6, 0, Math.PI * 2);
+      ctx.arc(m.x, m.y, 4.5, 0, Math.PI * 2);
       ctx.fillStyle = '#fb923c';
       ctx.fill();
       ctx.restore();
     }
-  }
-
-  _constraintPoint(body, localPoint) {
-    if (!body) return localPoint;
-    const cos = Math.cos(body.angle);
-    const sin = Math.sin(body.angle);
-    const px = localPoint?.x || 0;
-    const py = localPoint?.y || 0;
-    return {
-      x: body.position.x + px * cos - py * sin,
-      y: body.position.y + px * sin + py * cos,
-    };
   }
 
   _fillPolygon(ctx, verts, fill, stroke, lineWidth = 1.5) {

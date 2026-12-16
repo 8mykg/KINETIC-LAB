@@ -1,0 +1,55 @@
+// Unified crisp 1.75px stroke SVG icons (zero emoji, Algodoo / CAD laboratory aesthetic)
+
+const svg = (inner, size = 18) =>
+  `<svg class="ui-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+
+export const ICONS = {
+  // Transport & controls
+  play: svg('<polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/>', 14),
+  pause: svg('<rect x="5" y="4" width="5" height="16" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4" width="5" height="16" rx="1" fill="currentColor" stroke="none"/>', 14),
+  step: svg('<polygon points="5 5 14 12 5 19 5 5" fill="currentColor" stroke="none"/><line x1="18" y1="5" x2="18" y2="19"/>', 14),
+  gravityDown: svg('<line x1="12" y1="4" x2="12" y2="18"/><polyline points="7 13 12 18 17 13"/><line x1="5" y1="21" x2="19" y2="21"/>', 15),
+  gravityMoon: svg('<path d="M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z"/>', 15),
+  gravityZero: svg('<circle cx="12" cy="12" r="7" stroke-dasharray="3 3"/><circle cx="12" cy="12" r="2"/>', 15),
+  gravityUp: svg('<line x1="12" y1="20" x2="12" y2="6"/><polyline points="7 11 12 6 17 11"/><line x1="5" y1="3" x2="19" y2="3"/>', 15),
+  soundOn: svg('<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.8 5.5a9 9 0 0 1 0 13"/>', 15),
+  soundOff: svg('<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>', 15),
+  snap: svg('<path d="M4 9h16M4 15h16M9 4v16M15 4v16"/><circle cx="9" cy="9" r="2" fill="currentColor"/>', 15),
+  reset: svg('<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>', 14),
+  trash: svg('<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>', 14),
+  center: svg('<circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/>', 15),
+  duplicate: svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 14),
+  close: svg('<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>', 14),
+
+  // Tools - Interact & Constraints
+  grab: svg('<path d="M5 3l14 9-6.5 1.5L10 20 5 3z"/>'),
+  boom: svg('<polygon points="12 2 14.8 8.2 21.5 7 16.8 12 21.5 17 14.8 15.8 12 22 9.2 15.8 2.5 17 7.2 12 2.5 7 9.2 8.2 12 2"/>'),
+  pin: svg('<circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/>'),
+  spring: svg('<circle cx="4" cy="12" r="2"/><circle cx="20" cy="12" r="2"/><polyline points="6 12 8 6 10.5 18 13.5 6 16 18 18 12"/>'),
+  rope: svg('<circle cx="5" cy="6" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M6.5 7.5C9 13 15 11 17.5 16.5"/>'),
+  erase: svg('<path d="M19 20H8.5l-5-5a2 2 0 0 1 0-2.8l8.8-8.8a2 2 0 0 1 2.8 0l5.5 5.5a2 2 0 0 1 0 2.8L13.5 19"/><line x1="10" y1="7" x2="17" y2="14"/>'),
+
+  // Tools - Materials
+  wood: svg('<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="7" y="7" width="10" height="10"/><line x1="7" y1="7" x2="17" y2="17"/>'),
+  metal: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="7" cy="9" r="1" fill="currentColor"/><circle cx="17" cy="9" r="1" fill="currentColor"/><circle cx="7" cy="15" r="1" fill="currentColor"/><circle cx="17" cy="15" r="1" fill="currentColor"/>'),
+  glass: svg('<rect x="5" y="3" width="14" height="18" rx="1.5"/><line x1="8" y1="9" x2="13" y2="6"/><line x1="10" y1="14" x2="16" y2="10"/>'),
+  domino: svg('<rect x="7" y="2.5" width="10" height="19" rx="2"/><line x1="7" y1="12" x2="17" y2="12"/><circle cx="12" cy="7.5" r="1.2" fill="currentColor"/><circle cx="12" cy="16.5" r="1.2" fill="currentColor"/>'),
+  ball: svg('<circle cx="12" cy="12" r="9"/><path d="M8.5 7.5a5 5 0 0 1 6 0"/><line x1="12" y1="12" x2="19" y2="12"/>'),
+  metalBall: svg('<circle cx="12" cy="12" r="9" fill="currentColor" fill-opacity="0.18"/><circle cx="12" cy="12" r="9"/><path d="M8.5 8.5a4.5 4.5 0 0 1 5-1"/>'),
+  wall: svg('<line x1="3" y1="18" x2="21" y2="6" stroke-width="4"/><line x1="3" y1="18" x2="21" y2="6" stroke="#0f172a" stroke-width="1"/>'),
+
+  // Tools - Explosives
+  tnt: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="15" y1="4" x2="15" y2="20"/>'),
+  bomb: svg('<circle cx="11" cy="14" r="7"/><path d="M15 8l2-2"/><path d="M18 3l1 2 2 1-2 1-1 2-1-2-2-1 2-1z" fill="currentColor" stroke="none"/>'),
+  mine: svg('<path d="M3 18h18v-3a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v3z"/><rect x="8" y="9" width="8" height="4" rx="1"/><line x1="12" y1="5" x2="12" y2="7"/>'),
+  laser: svg('<rect x="2" y="8" width="9" height="8" rx="1.5"/><line x1="11" y1="12" x2="22" y2="12" stroke="#ff2e63" stroke-width="2.4"/><circle cx="21" cy="12" r="1.8" fill="#ff2e63" stroke="none"/>'),
+  blackhole: svg('<circle cx="12" cy="12" r="3.5" fill="currentColor"/><path d="M12 3a9 9 0 0 1 8.5 6"/><path d="M21 12a9 9 0 0 1-6 8.5"/><path d="M12 21a9 9 0 0 1-8.5-6"/><path d="M3 12a9 9 0 0 1 6-8.5"/>'),
+
+  // Tools - Gizmos
+  gear: svg('<circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/><circle cx="12" cy="12" r="6.5"/>'),
+  conveyor: svg('<rect x="2" y="7" width="20" height="10" rx="5"/><polyline points="8 9.5 11 12 8 14.5"/><polyline points="13.5 9.5 16.5 12 13.5 14.5"/>'),
+  bouncer: svg('<rect x="3" y="14" width="18" height="6" rx="2"/><polyline points="8 10 12 5 16 10"/><line x1="12" y1="5" x2="12" y2="12"/>'),
+  spawner: svg('<rect x="3" y="5" width="13" height="14" rx="2"/><polyline points="16 9 21 12 16 15"/><line x1="7" y1="12" x2="12" y2="12"/><line x1="9.5" y1="9.5" x2="9.5" y2="14.5"/>'),
+  ragdoll: svg('<circle cx="12" cy="5" r="2.5"/><line x1="12" y1="7.5" x2="12" y2="14.5"/><line x1="7" y1="10.5" x2="17" y2="10.5"/><line x1="12" y1="14.5" x2="8.5" y2="21"/><line x1="12" y1="14.5" x2="15.5" y2="21"/>'),
+  car: svg('<path d="M4 14l2-5h10l3 5v3H4v-3z"/><circle cx="7.5" cy="17.5" r="2.2"/><circle cx="16.5" cy="17.5" r="2.2"/>'),
+};

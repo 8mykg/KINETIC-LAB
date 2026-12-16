@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>KINETIC LAB 2D — 物理演算サンドボックス</title>
+  <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -12,7 +12,7 @@
   <!-- Top Control Bar -->
   <header class="top-bar glass-panel">
     <div class="brand">
-      <span class="brand-dot"></span>
+      <span class="brand-mark"></span>
       <span class="brand-title">KINETIC LAB 2D</span>
     </div>
 
@@ -20,32 +20,45 @@
 
     <div class="sim-controls">
       <button id="btn-play-pause" class="ctrl-btn primary" title="再生 / 一時停止 (Space)">
-        <span id="play-icon">⏸</span>
+        <span id="play-icon" class="icon-slot"></span>
         <span id="play-label">実行中</span>
       </button>
 
-      <div class="segmented" title="シミュレーション速度">
+      <button id="btn-step" class="ctrl-btn icon-only" title="1ステップ進める (.)"></button>
+
+      <div class="segmented" title="シミュレーション再生速度（物理精度は120Hz固定）">
+        <button class="seg-btn" data-speed="0.1">0.1x</button>
         <button class="seg-btn" data-speed="0.25">0.25x</button>
         <button class="seg-btn" data-speed="0.5">0.5x</button>
         <button class="seg-btn active" data-speed="1">1x</button>
       </div>
 
-      <button id="btn-gravity" class="ctrl-btn" title="重力を切り替え">
-        🌍 <span id="gravity-label">地球</span>
+      <button id="btn-gravity" class="ctrl-btn" title="重力プリセット切替">
+        <span id="gravity-icon" class="icon-slot"></span>
+        <span id="gravity-label">地球 1.0G</span>
       </button>
 
-      <button id="btn-mute" class="ctrl-btn" title="効果音 ON/OFF">
-        🔊
+      <button id="btn-snap" class="ctrl-btn" title="グリッドスナップ ON/OFF (G)">
+        <span id="snap-icon" class="icon-slot"></span>
+        <span>スナップ</span>
       </button>
+
+      <button id="btn-mute" class="ctrl-btn icon-only" title="効果音 ON/OFF"></button>
     </div>
 
     <div class="divider"></div>
 
     <div class="preset-controls">
-      <select id="preset-select" class="preset-select" title="実験場プリセット"></select>
-      <button id="btn-reload" class="ctrl-btn" title="現在のステージをやり直す (R)">↻ リセット</button>
-      <button id="btn-clear" class="ctrl-btn danger" title="すべて消去">🗑 全消去</button>
-      <button id="btn-cam-reset" class="ctrl-btn" title="カメラ視点を中央に戻す">⌖</button>
+      <select id="preset-select" class="preset-select" title="シーン / サンプル選択"></select>
+      <button id="btn-reload" class="ctrl-btn" title="現在のシーンをリセット (R)">
+        <span id="reload-icon" class="icon-slot"></span>
+        <span>リセット</span>
+      </button>
+      <button id="btn-clear" class="ctrl-btn danger" title="キャンバスを全消去">
+        <span id="clear-icon" class="icon-slot"></span>
+        <span>全消去</span>
+      </button>
+      <button id="btn-cam-reset" class="ctrl-btn icon-only" title="視点を中央に戻す"></button>
     </div>
   </header>
 
@@ -69,26 +82,43 @@
     </div>
   </aside>
 
-  <!-- Context Tool Hint & Sub-options -->
+  <!-- Algodoo-style Object Inspector Panel (Right Side, shown when a body is selected) -->
+  <aside id="inspector" class="inspector glass-panel hidden">
+    <div class="inspector-header">
+      <div>
+        <div id="insp-title" class="insp-title">木ブロック</div>
+        <div id="insp-subtitle" class="insp-subtitle">ID #1</div>
+      </div>
+      <div class="insp-header-actions">
+        <button id="insp-dup" class="mini-btn" title="複製 (D)"></button>
+        <button id="insp-del" class="mini-btn danger" title="削除 (Delete)"></button>
+        <button id="insp-close" class="mini-btn" title="閉じる (Esc)"></button>
+      </div>
+    </div>
+    <div id="insp-body" class="inspector-body"></div>
+  </aside>
+
+  <!-- Context Sub-options Bar -->
   <div id="sub-options" class="sub-options glass-panel hidden"></div>
 
   <!-- Bottom Tool Palette -->
   <nav class="tool-dock glass-panel">
     <div class="tool-tabs">
-      <button class="tab-btn active" data-cat="interact">🖐 操作・接続</button>
-      <button class="tab-btn" data-cat="materials">🧱 素材</button>
-      <button class="tab-btn" data-cat="explosives">💥 破壊・爆発</button>
-      <button class="tab-btn" data-cat="gizmos">⚙️ ギミック</button>
+      <button class="tab-btn active" data-cat="interact">操作・接続</button>
+      <button class="tab-btn" data-cat="materials">素材</button>
+      <button class="tab-btn" data-cat="explosives">破壊・爆発</button>
+      <button class="tab-btn" data-cat="gizmos">ギミック</button>
     </div>
     <div id="tool-list" class="tool-list"></div>
   </nav>
 
-  <!-- Subtle Controls Help Pill (Bottom Right) -->
+  <!-- Controls Help Pill (Bottom Right) -->
   <div class="help-pill glass-panel">
-    <span><kbd>Space</kbd> 停止</span>
-    <span><kbd>R</kbd> やり直し</span>
+    <span><kbd>Space</kbd> 停止 / 再生</span>
+    <span><kbd>.</kbd> コマ送り</span>
+    <span><kbd>G</kbd> スナップ</span>
+    <span><kbd>D</kbd> 複製</span>
     <span><kbd>右クリック</kbd> 削除</span>
-    <span><kbd>ホイール</kbd> ズーム</span>
     <span><kbd>Shift+ドラッグ</kbd> 視点移動</span>
   </div>
 
