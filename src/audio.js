@@ -333,6 +333,40 @@ export class SoundEngine {
     osc.stop(now + 0.065);
   }
 
+  playSnap() {
+    if (!this._canPlay() || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    this._trackVoice(0.14);
+
+    // Crisp whip-snap noise burst + quick pitch drop
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1850, now);
+    bp.Q.value = 2.0;
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.38, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(this.masterGain);
+    noise.start(now);
+    noise.stop(now + 0.1);
+
+    const osc = this.ctx.createOscillator();
+    const oGain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.08);
+    oGain.gain.setValueAtTime(0.24, now);
+    oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.connect(oGain);
+    oGain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
   playClick() {
     if (!this._canPlay()) return;
     const now = this.ctx.currentTime;

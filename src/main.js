@@ -34,6 +34,8 @@ import {
   createWall,
   createSpringConstraint,
   createRopeConstraint,
+  createChainRope,
+  createTimingBelt,
   createPinConstraint,
   duplicateBody,
 } from './entities.js';
@@ -46,13 +48,13 @@ const TOOLS = [
   { id: 'boom', cat: 'interact', name: 'クリック爆破', hint: 'クリック位置に衝撃波と爆風を発生' },
   { id: 'pin', cat: 'interact', name: '軸ピン', hint: '物体を背景に回転軸で固定 / 重なった2物体を蝶番結合' },
   { id: 'spring', cat: 'interact', name: 'バネ', hint: '2点間をドラッグして正確な固定位置に伸縮バネを接続' },
-  { id: 'rope', cat: 'interact', name: 'ロープ', hint: '2点間をドラッグしてロープで接続' },
+  { id: 'rope', cat: 'interact', name: 'ロープ', hint: '2点間をドラッグして物理ロープを張る（強張力や右クリックで千切れる）' },
   { id: 'erase', cat: 'interact', name: '消しゴム', hint: 'クリックまたはドラッグで物体・制約を削除（右クリックでも削除可）' },
 
   // Materials (drag-to-size supported on boxes/glass/balls/walls; water pours on drag)
-  { id: 'wood', cat: 'materials', name: '木ブロック', hint: 'ドラッグで自由サイズ作図 / クリックで標準配置（水に浮く・衝撃で破壊）' },
-  { id: 'metal', cat: 'materials', name: '鉄ブロック', hint: 'ドラッグで自由サイズ作図 / 重くて頑丈な金属ブロック（水に沈む）' },
-  { id: 'glass', cat: 'materials', name: 'ガラス板', hint: 'ドラッグで自由サイズ作図 / 衝撃やレーザーで粉砕' },
+  { id: 'wood', cat: 'materials', name: '木ブロック', hint: 'ドラッグで自由サイズ作図（ドラッグ中Shiftで正方形固定・水に浮く）' },
+  { id: 'metal', cat: 'materials', name: '鉄ブロック', hint: 'ドラッグで自由サイズ作図（ドラッグ中Shiftで正方形固定・水に沈む）' },
+  { id: 'glass', cat: 'materials', name: 'ガラス板', hint: 'ドラッグで自由サイズ作図（ドラッグ中Shiftで正方形固定・衝撃で粉砕）' },
   { id: 'domino', cat: 'materials', name: 'ドミノ', hint: 'クリックで配置・ドラッグで視点移動 / 連鎖倒し用ドミノ牌' },
   { id: 'ball', cat: 'materials', name: '弾性ボール', hint: 'ドラッグで半径指定 / 高反発の弾性球' },
   { id: 'metalBall', cat: 'materials', name: '鉄球', hint: 'ドラッグで半径指定 / 破壊力の高い重量球（水に沈む）' },
@@ -68,6 +70,7 @@ const TOOLS = [
 
   // Gizmos
   { id: 'gear', cat: 'gizmos', name: 'モーター歯車', hint: 'ドラッグで歯サイズ一定のまま歯数・半径を変更（大小の歯車が噛み合う）' },
+  { id: 'belt', cat: 'gizmos', name: '駆動ベルト', hint: '2つの歯車間をドラッグして噛み合うタイミングベルトを巻く（切断も可）' },
   { id: 'conveyor', cat: 'gizmos', name: 'コンベア', hint: 'ドラッグで長さ・角度を指定して搬送ベルトを設置' },
   { id: 'bouncer', cat: 'gizmos', name: 'バウンサー', hint: 'ドラッグで幅・角度を指定して高反発ジャンプ台を設置' },
   { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（水・ボール・TNT等の勢いや間隔を調整可）' },
@@ -94,6 +97,7 @@ const DRAG_TOOLS = new Set([
   'ball',
   'metalBall',
   'gear',
+  'belt',
   'wall',
   'conveyor',
   'bouncer',
@@ -101,6 +105,10 @@ const DRAG_TOOLS = new Set([
   'laser',
   'spawner',
 ]);
+
+const FAV_STORAGE_KEY = 'kineticLab.favorites.v1';
+const DEFAULT_FAVORITES = ['grab', 'pin', 'erase'];
+const MAX_FAVORITES = 6;
 
 // Single-click tools where dragging seamlessly pans the camera instead of mis-spawning
 const PAN_ON_DRAG_TOOLS = new Set([
@@ -173,6 +181,11 @@ class KineticLabApp {
       waterRadius: 7,
       // Constraints & Gizmos
       springStiffness: 0.045,
+      ropeStyle: 'chain', // 'chain' (draping multi-link) | 'wire' (straight tension line)
+      ropeBreakable: true,
+      ropeStrength: 'normal', // 'weak' | 'normal' | 'strong'
+      beltBreakable: true,
+      beltStrength: 'normal', // 'weak' | 'normal' | 'strong'
       gearSpeed: 3.2,
       gearTeeth: 12,
       conveyorSpeed: 5.0,
@@ -187,6 +200,8 @@ class KineticLabApp {
       carSpeed: 14,
     };
 
+    this.favorites = this._loadFavorites();
+
     // Pointer & interaction state
     this.mouseWorld = { x: ARENA_W / 2, y: ARENA_H / 2 };
     this.isPointerDown = false;
@@ -200,6 +215,7 @@ class KineticLabApp {
     this.waterPourAccum = 0;
     this.dragStartWorld = null;
     this.dragStartBody = null;
+    this.beltStartGear = null;
     this.grabConstraint = null;
     this.pausedGrabBody = null;
     this.pausedGrabOffset = null;
@@ -246,6 +262,7 @@ class KineticLabApp {
     document.getElementById('insp-dup').innerHTML = ICONS.duplicate;
     document.getElementById('insp-del').innerHTML = ICONS.trash;
     document.getElementById('insp-close').innerHTML = ICONS.close;
+    document.getElementById('fav-star-icon').innerHTML = ICONS.starFilled;
 
     // Populate presets dropdown
     const select = document.getElementById('preset-select');
@@ -412,8 +429,93 @@ class KineticLabApp {
       });
     });
 
+    this._renderFavorites();
     this._renderToolList();
     this._renderSubOptions();
+  }
+
+  _loadFavorites() {
+    try {
+      const raw = localStorage.getItem(FAV_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter((id) => TOOLS.some((t) => t.id === id)).slice(0, MAX_FAVORITES);
+          return valid;
+        }
+      }
+    } catch {
+      // Ignore storage failures
+    }
+    return [...DEFAULT_FAVORITES];
+  }
+
+  _saveFavorites() {
+    try {
+      localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(this.favorites));
+    } catch {
+      // Ignore storage failures
+    }
+  }
+
+  toggleFavorite(toolId) {
+    const tool = TOOLS.find((t) => t.id === toolId);
+    if (!tool) return;
+    const idx = this.favorites.indexOf(toolId);
+    if (idx !== -1) {
+      this.favorites.splice(idx, 1);
+      this.showToast(`お気に入り解除: ${tool.name}`);
+    } else {
+      if (this.favorites.length >= MAX_FAVORITES) {
+        this.showToast(`お気に入りは最大 ${MAX_FAVORITES} 個までです`);
+        return;
+      }
+      this.favorites.push(toolId);
+      this.showToast(`お気に入り登録: ${tool.name}（キー ${this.favorites.length}）`);
+    }
+    this._saveFavorites();
+    this._renderFavorites();
+    this._renderToolList();
+  }
+
+  _renderFavorites() {
+    const list = document.getElementById('fav-list');
+    list.innerHTML = '';
+    if (this.favorites.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'fav-empty';
+      empty.textContent = '右クリックで登録';
+      list.appendChild(empty);
+      return;
+    }
+
+    this.favorites.forEach((toolId, idx) => {
+      const tool = TOOLS.find((t) => t.id === toolId);
+      if (!tool) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `tool-btn${tool.id === this.activeTool ? ' active' : ''}`;
+      btn.dataset.favTool = tool.id;
+      btn.title = `${tool.name} [キー ${idx + 1}] — ${tool.hint}（右クリックでお気に入り解除）`;
+      btn.innerHTML = `
+        <span class="tool-kbd">${idx + 1}</span>
+        <span class="tool-icon">${ICONS[tool.id] || ''}</span>
+        <span class="tool-name">${tool.name}</span>
+      `;
+      btn.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        // Keep current category tab open when using pinned favorites!
+        this.selectTool(tool.id, false);
+      });
+      btn.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        this.sound.unlock();
+        this.sound.playClick();
+        this.toggleFavorite(tool.id);
+      });
+      list.appendChild(btn);
+    });
   }
 
   _renderToolList() {
@@ -421,29 +523,48 @@ class KineticLabApp {
     list.innerHTML = '';
     const filtered = TOOLS.filter((t) => t.cat === this.activeCategory);
     for (const tool of filtered) {
+      const isFav = this.favorites.includes(tool.id);
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = `tool-btn${tool.id === this.activeTool ? ' active' : ''}`;
-      btn.title = tool.hint;
-      btn.innerHTML = `<span class="tool-icon">${ICONS[tool.id] || ''}</span><span class="tool-name">${tool.name}</span>`;
-      btn.addEventListener('click', () => {
+      btn.dataset.toolId = tool.id;
+      btn.title = `${tool.hint}（右クリックまたは星でお気に入り登録/解除）`;
+      btn.innerHTML = `
+        <span class="tool-star${isFav ? ' pinned' : ''}" title="お気に入り登録 / 解除">${isFav ? ICONS.starFilled : ICONS.star}</span>
+        <span class="tool-icon">${ICONS[tool.id] || ''}</span>
+        <span class="tool-name">${tool.name}</span>
+      `;
+      btn.addEventListener('click', (e) => {
         this.sound.unlock();
         this.sound.playClick();
-        this.selectTool(tool.id);
+        if (e.target.closest('.tool-star')) {
+          e.stopPropagation();
+          this.toggleFavorite(tool.id);
+          return;
+        }
+        this.selectTool(tool.id, true);
+      });
+      btn.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        this.sound.unlock();
+        this.sound.playClick();
+        this.toggleFavorite(tool.id);
       });
       list.appendChild(btn);
     }
   }
 
-  selectTool(toolId) {
+  selectTool(toolId, switchTab = true) {
     const found = TOOLS.find((t) => t.id === toolId);
     if (!found) return;
     this.activeTool = toolId;
-    if (this.activeCategory !== found.cat) {
+    if (switchTab && this.activeCategory !== found.cat) {
       this.activeCategory = found.cat;
       document.querySelectorAll('.tab-btn').forEach((t) => {
         t.classList.toggle('active', t.dataset.cat === found.cat);
       });
     }
+    this._renderFavorites();
     this._renderToolList();
     this._renderSubOptions();
     this.canvas.style.cursor = toolId === 'grab' ? 'default' : toolId === 'erase' ? 'not-allowed' : 'crosshair';
@@ -643,6 +764,47 @@ class KineticLabApp {
         this.toolOpts.springStiffness,
         (v) => (this.toolOpts.springStiffness = v)
       );
+    } else if (t === 'rope') {
+      addChips(
+        'タイプ',
+        [
+          { val: 'chain', label: '物理ロープ' },
+          { val: 'wire', label: '直線ワイヤー' },
+        ],
+        this.toolOpts.ropeStyle,
+        (v) => (this.toolOpts.ropeStyle = v)
+      );
+      addToggle('張力で千切れる', this.toolOpts.ropeBreakable, (v) => {
+        this.toolOpts.ropeBreakable = v;
+      });
+      if (this.toolOpts.ropeBreakable) {
+        addChips(
+          '強度',
+          [
+            { val: 'weak', label: '弱' },
+            { val: 'normal', label: '標準' },
+            { val: 'strong', label: '頑丈' },
+          ],
+          this.toolOpts.ropeStrength,
+          (v) => (this.toolOpts.ropeStrength = v)
+        );
+      }
+    } else if (t === 'belt') {
+      addToggle('張力で千切れる', this.toolOpts.beltBreakable, (v) => {
+        this.toolOpts.beltBreakable = v;
+      });
+      if (this.toolOpts.beltBreakable) {
+        addChips(
+          '強度',
+          [
+            { val: 'weak', label: '弱' },
+            { val: 'normal', label: '標準' },
+            { val: 'strong', label: '頑丈' },
+          ],
+          this.toolOpts.beltStrength,
+          (v) => (this.toolOpts.beltStrength = v)
+        );
+      }
     } else if (t === 'gear') {
       addRange('クリック歯数', 6, 36, 1, this.toolOpts.gearTeeth, (v) => `${v}枚`, (v) => {
         this.toolOpts.gearTeeth = v;
@@ -1300,20 +1462,19 @@ class KineticLabApp {
       } else if (e.key === 'r' || e.key === 'R') {
         this.sound.unlock();
         this.loadStage(this.currentPreset, true);
-      } else if (e.key === '1') {
-        this.selectTool('grab');
-      } else if (e.key === '2') {
-        this.selectTool('boom');
-      } else if (e.key === '3') {
-        this.selectTool('wood');
-      } else if (e.key === '4') {
-        this.selectTool('tnt');
-      } else if (e.key === '5') {
-        this.selectTool('gear');
-      } else if (e.key === '6') {
-        this.selectTool('laser');
+      } else if (e.key === 'v' || e.key === 'V' || e.key === 'q' || e.key === 'Q') {
+        // Instant 1-key Select/Grab without losing current category tab!
+        this.sound.unlock();
+        this.selectTool('grab', false);
+      } else if (e.key >= '1' && e.key <= '6') {
+        const slotIdx = parseInt(e.key, 10) - 1;
+        if (this.favorites[slotIdx]) {
+          this.sound.unlock();
+          this.selectTool(this.favorites[slotIdx], false);
+        }
       } else if (e.key === 'e' || e.key === 'E') {
-        this.selectTool('erase');
+        this.sound.unlock();
+        this.selectTool('erase', false);
       }
     });
 
@@ -1475,6 +1636,7 @@ class KineticLabApp {
       this._releaseGrab();
       this.dragStartWorld = null;
       this.dragStartBody = null;
+      this.beltStartGear = null;
     };
 
     this.canvas.addEventListener('pointerup', endPointer);
@@ -1494,6 +1656,42 @@ class KineticLabApp {
     }
   }
 
+  _applyShiftConstraint(tool, start, rawEnd) {
+    if (!this.shiftDown || !start) return { pt: rawEnd, constrained: false };
+    const dx = rawEnd.x - start.x;
+    const dy = rawEnd.y - start.y;
+
+    // Holding Shift AFTER starting a box drag locks to a perfect 1:1 square!
+    if (tool === 'wood' || tool === 'metal' || tool === 'glass') {
+      const side = Math.max(Math.abs(dx), Math.abs(dy));
+      const sx = dx < 0 ? -1 : 1;
+      const sy = dy < 0 ? -1 : 1;
+      return {
+        pt: { x: start.x + sx * side, y: start.y + sy * side },
+        constrained: true,
+      };
+    }
+
+    // Holding Shift while dragging beams/gizmos snaps angle cleanly to 15-degree increments!
+    if (['wall', 'conveyor', 'bouncer', 'void', 'laser', 'spawner'].includes(tool)) {
+      const dist = Math.hypot(dx, dy);
+      if (dist < 4) return { pt: rawEnd, constrained: false };
+      const step = Math.PI / 12; // 15 degrees
+      const snappedAng = Math.round(Math.atan2(dy, dx) / step) * step;
+      return {
+        pt: { x: start.x + Math.cos(snappedAng) * dist, y: start.y + Math.sin(snappedAng) * dist },
+        constrained: true,
+      };
+    }
+
+    return { pt: rawEnd, constrained: false };
+  }
+
+  _queryGearAt(pt) {
+    const b = this._queryBodyAt(pt, true);
+    return b?.sb?.kind === 'gear' ? b : null;
+  }
+
   _eraseAt(worldPt) {
     // Also erase water particles inside eraser radius
     const erasedDrops = this.water.eraseAt(worldPt.x, worldPt.y, 40);
@@ -1501,8 +1699,14 @@ class KineticLabApp {
     const target = this._queryBodyAt(worldPt, true);
     if (target && !target.sb?.isBoundary) {
       if (this.selectedBody === target) this.selectBody(null);
-      this.vfx.spawnRing(target.position.x, target.position.y, '#f43f5e', 34);
-      this.sound.playClick();
+      const isStrand = target.sb.kind === 'ropeLink' || target.sb.kind === 'beltLink';
+      this.vfx.spawnRing(target.position.x, target.position.y, isStrand ? '#fbbf24' : '#f43f5e', isStrand ? 24 : 34);
+      if (isStrand) {
+        this.vfx.spawnImpactSparks(target.position.x, target.position.y, 0.7, '#fde047', 7);
+        this.sound.playSnap();
+      } else {
+        this.sound.playClick();
+      }
       this.sim.removeBodySafely(target);
       return;
     }
@@ -1611,6 +1815,13 @@ class KineticLabApp {
     }
 
     if (DRAG_TOOLS.has(tool)) {
+      if (tool === 'belt') {
+        const g = this._queryGearAt(pt);
+        this.beltStartGear = g;
+        this.dragStartWorld = g ? { x: g.position.x, y: g.position.y } : this._snapPt(pt);
+        this.dragStartBody = g;
+        return;
+      }
       const bodyUnder = tool === 'spring' || tool === 'rope' ? this._queryBodyAt(pt, false) : null;
       const startPt = bodyUnder ? { x: pt.x, y: pt.y } : this._snapPt(pt);
       this.dragStartWorld = startPt;
@@ -1631,7 +1842,7 @@ class KineticLabApp {
       const endPt = endBody ? { x: rawPt.x, y: rawPt.y } : this._snapPt(rawPt);
       const dist = Math.hypot(endPt.x - start.x, endPt.y - start.y);
       if (dist < 10) return;
-      if (!this.dragStartBody && !endBody) return;
+      if (tool === 'spring' && !this.dragStartBody && !endBody) return;
       if (this.dragStartBody && this.dragStartBody === endBody) return;
 
       if (tool === 'spring') {
@@ -1643,15 +1854,56 @@ class KineticLabApp {
           endPt,
           this.toolOpts.springStiffness
         );
+      } else if (this.toolOpts.ropeStyle === 'wire') {
+        if (!this.dragStartBody && !endBody) return;
+        const breakStretch =
+          this.toolOpts.ropeStrength === 'weak' ? 10 : this.toolOpts.ropeStrength === 'strong' ? 32 : 18;
+        createRopeConstraint(this.engine.world, this.dragStartBody, start, endBody, endPt, {
+          breakable: this.toolOpts.ropeBreakable,
+          breakStretch,
+        });
       } else {
-        createRopeConstraint(this.engine.world, this.dragStartBody, start, endBody, endPt);
+        // Multi-segment physical draping & breakable chain rope (can even hang in open air!)
+        createChainRope(this.engine.world, this.dragStartBody, start, endBody, endPt, {
+          breakable: this.toolOpts.ropeBreakable,
+          strength: this.toolOpts.ropeStrength,
+        });
       }
       this.sound.playAttach();
-      this.vfx.spawnRing(endPt.x, endPt.y, '#38bdf8', 24);
+      this.vfx.spawnRing(endPt.x, endPt.y, '#fbbf24', 24);
       return;
     }
 
-    const pt = this._snapPt(rawPt);
+    if (tool === 'belt') {
+      const g1 = this.beltStartGear;
+      const g2 = this._queryGearAt(rawPt);
+      if (g1 && g2 && g1 === g2) return;
+      const c1 = g1 ? g1.position : start;
+      const r1 = g1 ? (g1.sb.pitchRadius || g1.sb.radius * 0.85) + 10 : 34;
+      const c2 = g2 ? g2.position : this._snapPt(rawPt);
+      const r2 = g2 ? (g2.sb.pitchRadius || g2.sb.radius * 0.85) + 10 : 34;
+      const dist = Math.hypot(c2.x - c1.x, c2.y - c1.y);
+      if (dist < Math.abs(r1 - r2) + 20) return;
+
+      const created = createTimingBelt(this.engine.world, c1, r1, c2, r2, {
+        breakable: this.toolOpts.beltBreakable,
+        strength: this.toolOpts.beltStrength,
+      });
+      if (created) {
+        this.sound.playAttach();
+        this.vfx.spawnRing(c1.x, c1.y, '#fbbf24', r1);
+        this.vfx.spawnRing(c2.x, c2.y, '#fbbf24', r2);
+        this.showToast(
+          g1 && g2
+            ? `歯車間タイミングベルトを装着（${created.links.length}節）`
+            : `駆動ベルトを配置（${created.links.length}節）`
+        );
+      }
+      return;
+    }
+
+    const snapped = this._snapPt(rawPt);
+    const { pt } = this._applyShiftConstraint(tool, start, snapped);
     const dx = pt.x - start.x;
     const dy = pt.y - start.y;
     const dist = Math.hypot(dx, dy);
@@ -1873,12 +2125,20 @@ class KineticLabApp {
       this.sim.computeLaserPreview();
     }
 
-    const previewEnd =
+    const baseEnd =
       this.activeTool === 'spring' || this.activeTool === 'rope'
         ? this._queryBodyAt(this.mouseWorld, false)
           ? this.mouseWorld
           : this._snapPt(this.mouseWorld)
         : this._snapPt(this.mouseWorld);
+
+    const constrainedRes =
+      this.isPointerDown && this.dragStartWorld
+        ? this._applyShiftConstraint(this.activeTool, this.dragStartWorld, baseEnd)
+        : { pt: baseEnd, constrained: false };
+
+    const beltEndGear =
+      this.isPointerDown && this.activeTool === 'belt' ? this._queryGearAt(this.mouseWorld) : null;
 
     const uiState = {
       tool: this.activeTool,
@@ -1889,9 +2149,12 @@ class KineticLabApp {
       grabConstraint: this.grabConstraint,
       hoveredBody: this.hoveredBody,
       selectedBody: this.selectedBody,
+      shiftConstrained: constrainedRes.constrained,
+      beltStartGear: this.beltStartGear,
+      beltEndGear,
       dragPreview:
         this.isPointerDown && this.dragStartWorld
-          ? { start: this.dragStartWorld, end: previewEnd, tool: this.activeTool }
+          ? { start: this.dragStartWorld, end: constrainedRes.pt, tool: this.activeTool }
           : null,
     };
 

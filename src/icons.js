@@ -21,6 +21,8 @@ export const ICONS = {
   center: svg('<circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/>', 15),
   duplicate: svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>', 14),
   close: svg('<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>', 14),
+  star: svg('<polygon points="12 2.5 14.9 8.4 21.4 9.3 16.7 13.9 17.8 20.4 12 17.3 6.2 20.4 7.3 13.9 2.6 9.3 9.1 8.4 12 2.5"/>', 12),
+  starFilled: svg('<polygon points="12 2.5 14.9 8.4 21.4 9.3 16.7 13.9 17.8 20.4 12 17.3 6.2 20.4 7.3 13.9 2.6 9.3 9.1 8.4 12 2.5" fill="currentColor"/>', 12),
 
   // Tools - Interact & Constraints
   grab: svg('<path d="M5 3l14 9-6.5 1.5L10 20 5 3z"/>'),
@@ -49,6 +51,7 @@ export const ICONS = {
 
   // Tools - Gizmos
   gear: svg('<circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/><circle cx="12" cy="12" r="6.5"/>'),
+  belt: svg('<circle cx="7" cy="12" r="3.5"/><circle cx="17.5" cy="12" r="2.5"/><line x1="7" y1="8.5" x2="17.5" y2="9.5"/><line x1="7" y1="15.5" x2="17.5" y2="14.5"/><circle cx="7" cy="12" r="1" fill="currentColor"/><circle cx="17.5" cy="12" r="0.8" fill="currentColor"/>'),
   conveyor: svg('<rect x="2" y="7" width="20" height="10" rx="5"/><polyline points="8 9.5 11 12 8 14.5"/><polyline points="13.5 9.5 16.5 12 13.5 14.5"/>'),
   bouncer: svg('<rect x="3" y="14" width="18" height="6" rx="2"/><polyline points="8 10 12 5 16 10"/><line x1="12" y1="5" x2="12" y2="12"/>'),
   spawner: svg('<rect x="3" y="5" width="13" height="14" rx="2"/><polyline points="16 9 21 12 16 15"/><line x1="7" y1="12" x2="12" y2="12"/><line x1="9.5" y1="9.5" x2="9.5" y2="14.5"/>'),

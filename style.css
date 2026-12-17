@@ -578,6 +578,51 @@ html, body {
   color: #e0f2fe;
 }
 
+/* Dock Row: Dedicated Pinned Favorites Panel + Main Categorized Tool Dock */
+.dock-row {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.fav-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 7px 9px 9px;
+  border-radius: 15px;
+  border-color: rgba(251, 191, 36, 0.28);
+}
+
+.fav-header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fbbf24;
+  height: 22px;
+  letter-spacing: 0.04em;
+}
+
+.fav-list {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.fav-empty {
+  font-size: 10px;
+  color: var(--text-muted);
+  padding: 12px 6px;
+  white-space: nowrap;
+}
+
 /* Bottom Tool Dock */
 .tool-dock {
   display: flex;
@@ -628,6 +673,7 @@ html, body {
 
 .tool-btn {
   appearance: none;
+  position: relative;
   border: 1px solid rgba(148, 163, 184, 0.16);
   background: rgba(30, 41, 59, 0.62);
   color: #cbd5e1;
@@ -638,8 +684,53 @@ html, body {
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  min-width: 60px;
+  min-width: 58px;
   transition: transform 0.09s ease, background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.tool-kbd {
+  position: absolute;
+  top: 3px;
+  left: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 8.5px;
+  font-weight: 700;
+  color: rgba(148, 163, 184, 0.72);
+  line-height: 1;
+  pointer-events: none;
+}
+
+.tool-btn.active .tool-kbd {
+  color: #bae6fd;
+}
+
+.tool-star {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(148, 163, 184, 0.6);
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+
+.tool-btn:hover .tool-star {
+  opacity: 1;
+}
+
+.tool-star.pinned {
+  opacity: 1;
+  color: #fbbf24;
+}
+
+.tool-star:hover {
+  background: rgba(15, 23, 42, 0.75);
+  color: #fde047;
 }
 
 .tool-btn:hover {

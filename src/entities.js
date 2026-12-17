@@ -702,7 +702,7 @@ export function createSpringConstraint(world, bodyA, worldPtA, bodyB, worldPtB, 
   return c;
 }
 
-export function createRopeConstraint(world, bodyA, worldPtA, bodyB, worldPtB) {
+export function createRopeConstraint(world, bodyA, worldPtA, bodyB, worldPtB, opts = {}) {
   const dist = Math.hypot(worldPtB.x - worldPtA.x, worldPtB.y - worldPtA.y);
   const c = Constraint.create({
     bodyA: bodyA || undefined,
@@ -713,9 +713,256 @@ export function createRopeConstraint(world, bodyA, worldPtA, bodyB, worldPtB) {
     damping: 0.02,
     length: Math.max(8, dist),
   });
-  c.sb = { kind: 'rope' };
+  c.sb = {
+    kind: 'rope',
+    breakable: Boolean(opts.breakable),
+    breakStretch: opts.breakStretch ?? 22,
+    graceSteps: 20,
+  };
   Composite.add(world, c);
   return c;
+}
+
+// Multi-segment physical rope that drapes under gravity, wraps around objects, and snaps under heavy tension!
+export function createChainRope(world, bodyA, worldPtA, bodyB, worldPtB, opts = {}) {
+  const dx = worldPtB.x - worldPtA.x;
+  const dy = worldPtB.y - worldPtA.y;
+  const dist = Math.hypot(dx, dy);
+  const linkCount = Math.max(3, Math.min(48, Math.round(dist / 16)));
+  const segLen = dist / linkCount;
+  const angle = Math.atan2(dy, dx);
+  const breakable = opts.breakable !== false;
+  const strength = opts.strength || 'normal';
+  const breakStretch = strength === 'weak' ? 9 : strength === 'strong' ? 28 : 16;
+
+  const links = [];
+  const constraints = [];
+
+  for (let i = 0; i < linkCount; i++) {
+    const t = (i + 0.5) / linkCount;
+    const x = worldPtA.x + dx * t;
+    const y = worldPtA.y + dy * t;
+    const seg = Bodies.rectangle(x, y, segLen + 4, 6.5, {
+      angle,
+      chamfer: { radius: 3 },
+      density: 0.0014,
+      friction: 0.55,
+      frictionAir: 0.008,
+      restitution: 0.05,
+    });
+    tagBody(seg, {
+      kind: 'ropeLink',
+      label: 'ロープ節',
+      material: 'wood',
+      w: segLen + 4,
+      h: 6.5,
+      destructible: true,
+      maxHp: strength === 'weak' ? 12 : strength === 'strong' ? 50 : 24,
+      color: '#d4a359',
+      accent: '#92612b',
+    });
+    links.push(seg);
+  }
+
+  // Prevent neighboring rope links & endpoint anchor bodies from fighting each other
+  for (let i = 0; i < linkCount; i++) {
+    if (i + 1 < linkCount) ignoreCollisionPair(links[i], links[i + 1]);
+    if (i + 2 < linkCount) ignoreCollisionPair(links[i], links[i + 2]);
+  }
+  if (bodyA) {
+    ignoreCollisionPair(bodyA, links[0]);
+    if (links[1]) ignoreCollisionPair(bodyA, links[1]);
+  }
+  if (bodyB) {
+    ignoreCollisionPair(bodyB, links[linkCount - 1]);
+    if (links[linkCount - 2]) ignoreCollisionPair(bodyB, links[linkCount - 2]);
+  }
+
+  const makeJoint = (bA, ptA, bB, ptB) => {
+    const c = Constraint.create({
+      bodyA: bA || undefined,
+      pointA: toBodyWorldOffset(bA, ptA),
+      bodyB: bB || undefined,
+      pointB: toBodyWorldOffset(bB, ptB),
+      stiffness: 0.9,
+      damping: 0.08,
+      length: 0,
+    });
+    c.sb = {
+      kind: 'chainLink',
+      breakable,
+      breakStretch,
+      graceSteps: 22,
+    };
+    return c;
+  };
+
+  // Start anchor
+  if (bodyA || opts.pinStart !== false) {
+    constraints.push(makeJoint(bodyA || null, worldPtA, links[0], worldPtA));
+  }
+  // Internal chain joints
+  for (let i = 0; i < linkCount - 1; i++) {
+    const t = (i + 1) / linkCount;
+    const jPt = { x: worldPtA.x + dx * t, y: worldPtA.y + dy * t };
+    constraints.push(makeJoint(links[i], jPt, links[i + 1], jPt));
+  }
+  // End anchor
+  if (bodyB || opts.pinEnd !== false) {
+    constraints.push(makeJoint(links[linkCount - 1], worldPtB, bodyB || null, worldPtB));
+  }
+
+  Composite.add(world, [...links, ...constraints]);
+  return { links, constraints };
+}
+
+// Compute evenly spaced closed-loop outer-tangent polyline around two circles (gears / pulleys)
+export function computeBeltLoopPoints(c1, r1, c2, r2, targetPitch = 14) {
+  const dx = c2.x - c1.x;
+  const dy = c2.y - c1.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < Math.abs(r1 - r2) + 8) return null;
+
+  const baseAng = Math.atan2(dy, dx);
+  const cosAlpha = Math.max(-0.98, Math.min(0.98, (r1 - r2) / dist));
+  const alpha = Math.acos(cosAlpha);
+
+  const a1Start = baseAng + alpha;
+  const a1End = baseAng + Math.PI * 2 - alpha;
+  const a2Start = baseAng - alpha;
+  const a2End = baseAng + alpha;
+
+  const segs = [];
+  const sampleArc = (cx, cy, r, startA, endA) => {
+    let span = endA - startA;
+    while (span < 0) span += Math.PI * 2;
+    const steps = Math.max(6, Math.ceil((span * r) / 7));
+    for (let i = 0; i < steps; i++) {
+      const a = startA + (span * i) / steps;
+      segs.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+    }
+  };
+  sampleArc(c1.x, c1.y, r1, a1Start, a1End);
+  sampleArc(c2.x, c2.y, r2, a2Start, a2End);
+
+  let perim = 0;
+  for (let i = 0; i < segs.length; i++) {
+    const a = segs[i];
+    const b = segs[(i + 1) % segs.length];
+    perim += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  // Keep even link count so alternating meshing lugs align cleanly around the loop
+  let linkCount = Math.max(12, Math.min(96, Math.round(perim / targetPitch)));
+  if (linkCount % 2 === 1) linkCount++;
+  const linkLen = perim / linkCount;
+
+  const pts = [];
+  let acc = 0;
+  let idx = 0;
+  for (let k = 0; k < linkCount; k++) {
+    const target = k * linkLen;
+    while (idx < segs.length) {
+      const a = segs[idx];
+      const b = segs[(idx + 1) % segs.length];
+      const sl = Math.hypot(b.x - a.x, b.y - a.y);
+      if (acc + sl >= target || idx === segs.length - 1) {
+        const t = sl > 1e-6 ? Math.min(1, Math.max(0, (target - acc) / sl)) : 0;
+        pts.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+        break;
+      }
+      acc += sl;
+      idx++;
+    }
+  }
+  return { pts, linkCount, linkLen, perim };
+}
+
+// Closed-loop physical timing belt with inner meshing lugs at 28px pitch (matches GEAR_TOOTH_PITCH!)
+export function createTimingBelt(world, c1, r1, c2, r2, opts = {}) {
+  const loop = computeBeltLoopPoints(c1, r1, c2, r2, 14);
+  if (!loop) return null;
+
+  const { pts, linkCount, linkLen } = loop;
+  const breakable = opts.breakable !== false;
+  const strength = opts.strength || 'normal';
+  const breakStretch = strength === 'weak' ? 10 : strength === 'strong' ? 30 : 18;
+
+  const links = [];
+  const constraints = [];
+
+  for (let i = 0; i < linkCount; i++) {
+    const p1 = pts[i];
+    const p2 = pts[(i + 1) % linkCount];
+    const mx = (p1.x + p2.x) * 0.5;
+    const my = (p1.y + p2.y) * 0.5;
+    const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+    const band = Bodies.rectangle(mx, my, linkLen + 3, 7, { angle: ang, chamfer: { radius: 2 } });
+
+    let link;
+    const hasLug = i % 2 === 0;
+    if (hasLug) {
+      // Loop winds CW in screen space (Y-down), so right-hand normal (-sin, cos) always points INWARD toward gears
+      const inx = -Math.sin(ang);
+      const iny = Math.cos(ang);
+      const lug = Bodies.rectangle(mx + inx * 5.5, my + iny * 5.5, 9, 8, { angle: ang });
+      link = Body.create({
+        parts: [band, lug],
+        density: 0.0022,
+        friction: 0.9,
+        frictionAir: 0.005,
+        restitution: 0.05,
+      });
+    } else {
+      link = Body.create({
+        parts: [band],
+        density: 0.0022,
+        friction: 0.9,
+        frictionAir: 0.005,
+        restitution: 0.05,
+      });
+    }
+
+    tagBody(link, {
+      kind: 'beltLink',
+      label: '駆動ベルト節',
+      material: 'rubber',
+      hasLug,
+      linkLen: linkLen + 3,
+      destructible: true,
+      maxHp: strength === 'weak' ? 16 : strength === 'strong' ? 65 : 32,
+      color: '#1e293b',
+      accent: hasLug ? '#fbbf24' : '#38bdf8',
+    });
+    links.push(link);
+  }
+
+  for (let i = 0; i < linkCount; i++) {
+    const a = links[i];
+    const b = links[(i + 1) % linkCount];
+    ignoreCollisionPair(a, b);
+    ignoreCollisionPair(a, links[(i + 2) % linkCount]);
+
+    const jPt = pts[(i + 1) % linkCount];
+    const c = Constraint.create({
+      bodyA: a,
+      pointA: toBodyWorldOffset(a, jPt),
+      bodyB: b,
+      pointB: toBodyWorldOffset(b, jPt),
+      stiffness: 0.92,
+      damping: 0.08,
+      length: 0,
+    });
+    c.sb = {
+      kind: 'beltLink',
+      breakable,
+      breakStretch,
+      graceSteps: 28,
+    };
+    constraints.push(c);
+  }
+
+  Composite.add(world, [...links, ...constraints]);
+  return { links, constraints };
 }
 
 export function createPinConstraint(world, bodyA, worldPtA, bodyB = null, worldPtB = null) {

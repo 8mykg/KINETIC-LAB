@@ -1,7 +1,7 @@
 // Custom high-polish Canvas 2D renderer for Kinetic Lab 2D
 // Uses Matter.js Constraint.pointAWorld / pointBWorld for zero-drift attachment rendering
 
-import { computeGearGeometry } from './entities.js';
+import { computeGearGeometry, computeBeltLoopPoints } from './entities.js';
 
 const { Composite, Constraint } = window.Matter;
 
@@ -263,10 +263,19 @@ export class SandboxRenderer {
       return;
     }
 
+    if (sb.kind === 'beltLink') {
+      this._drawBeltLink(ctx, body, isSelected, isHoveredErase);
+      ctx.restore();
+      return;
+    }
+
     ctx.translate(body.position.x, body.position.y);
     ctx.rotate(body.angle);
 
     switch (sb.kind) {
+      case 'ropeLink':
+        this._drawRopeLink(ctx, sb);
+        break;
       case 'wood':
         this._drawWood(ctx, sb);
         break;
@@ -385,6 +394,49 @@ export class SandboxRenderer {
     }
 
     ctx.restore();
+  }
+
+  _drawRopeLink(ctx, sb) {
+    const { w, h } = sb;
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, h / 2);
+    ctx.fillStyle = sb.color || '#d4a359';
+    ctx.fill();
+    ctx.strokeStyle = sb.accent || '#7c4d1a';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Braided twist marks
+    ctx.strokeStyle = 'rgba(255, 243, 214, 0.42)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.25, -h * 0.3);
+    ctx.lineTo(-w * 0.05, h * 0.3);
+    ctx.moveTo(w * 0.08, -h * 0.3);
+    ctx.lineTo(w * 0.28, h * 0.3);
+    ctx.stroke();
+  }
+
+  _drawBeltLink(ctx, body, isSelected, isHoveredErase) {
+    const parts = body.parts.length > 1 ? body.parts.slice(1) : [body];
+    for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+      const verts = parts[pIdx].vertices;
+      const isLug = pIdx === 1;
+      ctx.beginPath();
+      ctx.moveTo(verts[0].x, verts[0].y);
+      for (let i = 1; i < verts.length; i++) ctx.lineTo(verts[i].x, verts[i].y);
+      ctx.closePath();
+      ctx.fillStyle = isLug ? '#475569' : '#1e293b';
+      ctx.fill();
+      ctx.strokeStyle = isHoveredErase
+        ? '#ff3b5c'
+        : isSelected
+        ? '#38bdf8'
+        : isLug
+        ? '#fbbf24'
+        : '#64748b';
+      ctx.lineWidth = isHoveredErase ? 2.2 : 1.3;
+      ctx.stroke();
+    }
   }
 
   _drawWood(ctx, sb) {
@@ -981,13 +1033,25 @@ export class SandboxRenderer {
 
   _drawConstraint(ctx, c) {
     const kind = c.sb?.kind;
-    if (!kind || kind === 'joint' || kind === 'suspension') return;
+    if (!kind || kind === 'joint' || kind === 'suspension' || kind === 'beltLink') return;
 
     const pA = this.constraintPointWorld(c, 'A');
     const pB = this.constraintPointWorld(c, 'B');
     if (!pA || !pB) return;
 
     ctx.save();
+    if (kind === 'chainLink') {
+      // Tiny brass connector knot on multi-segment physical rope joints
+      ctx.fillStyle = '#fde68a';
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc((pA.x + pB.x) * 0.5, (pA.y + pB.y) * 0.5, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
     if (kind === 'pin' || kind === 'motorPin') {
       const cx = pB.x;
       const cy = pB.y;
@@ -1170,12 +1234,46 @@ export class SandboxRenderer {
               : tool === 'metal'
               ? 'rgba(148, 163, 184, 0.28)'
               : 'rgba(216, 154, 91, 0.28)';
-          ctx.strokeStyle = '#38bdf8';
+          ctx.strokeStyle = uiState.shiftConstrained ? '#fbbf24' : '#38bdf8';
           ctx.lineWidth = 1.6;
           ctx.setLineDash([5, 4]);
           ctx.fillRect(rx, ry, rw, rh);
           ctx.strokeRect(rx, ry, rw, rh);
-          this._drawDimensionTag(ctx, rx + rw / 2, ry, `${Math.round(rw)} × ${Math.round(rh)}`);
+          const sqTag = uiState.shiftConstrained ? ' (正方形)' : '';
+          this._drawDimensionTag(ctx, rx + rw / 2, ry, `${Math.round(rw)} × ${Math.round(rh)}${sqTag}`);
+        }
+      } else if (tool === 'belt') {
+        const g1 = uiState.beltStartGear;
+        const g2 = uiState.beltEndGear;
+        const c1 = g1 ? g1.position : start;
+        const r1 = g1 ? (g1.sb.pitchRadius || g1.sb.radius * 0.85) + 10 : 34;
+        const c2 = g2 ? g2.position : end;
+        const r2 = g2 ? (g2.sb.pitchRadius || g2.sb.radius * 0.85) + 10 : 34;
+        const loop = computeBeltLoopPoints(c1, r1, c2, r2, 14);
+        if (loop && loop.pts.length > 2) {
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 5;
+          ctx.setLineDash([8, 4]);
+          ctx.beginPath();
+          ctx.moveTo(loop.pts[0].x, loop.pts[0].y);
+          for (let i = 1; i < loop.pts.length; i++) {
+            ctx.lineTo(loop.pts[i].x, loop.pts[i].y);
+          }
+          ctx.closePath();
+          ctx.stroke();
+          ctx.setLineDash([]);
+          // Highlight snapped gears
+          for (const g of [g1, g2]) {
+            if (!g) continue;
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(g.position.x, g.position.y, g.sb.radius + 5, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          const midX = (c1.x + c2.x) * 0.5;
+          const midY = Math.min(c1.y - r1, c2.y - r2);
+          this._drawDimensionTag(ctx, midX, midY, `ベルト ${loop.linkCount}節`);
         }
       } else if (tool === 'ball' || tool === 'metalBall') {
         const r = Math.hypot(end.x - start.x, end.y - start.y);
@@ -1254,7 +1352,8 @@ export class SandboxRenderer {
         ctx.strokeRect(-len / 2, -11, len, 22);
         ctx.restore();
         const deg = Math.round((angle * 180) / Math.PI);
-        this._drawDimensionTag(ctx, cx, cy - 12, `${Math.round(len)}px  ${deg}°`);
+        const snapTag = uiState.shiftConstrained ? ' (15°)' : '';
+        this._drawDimensionTag(ctx, cx, cy - 12, `${Math.round(len)}px  ${deg}°${snapTag}`);
       } else if (tool === 'laser' || tool === 'spawner') {
         const angle = Math.atan2(end.y - start.y, end.x - start.x);
         ctx.strokeStyle = tool === 'laser' ? 'rgba(255, 46, 99, 0.75)' : 'rgba(129, 140, 248, 0.85)';

@@ -15,7 +15,7 @@ import {
   createHeavyBall,
 } from './entities.js';
 
-const { Body, Composite, Events } = window.Matter;
+const { Body, Composite, Constraint, Events } = window.Matter;
 
 const MAX_DYNAMIC_BODIES = 220;
 const VEL_TO_60HZ = FIXED_HZ / 60; // 2.0 at 120Hz
@@ -317,9 +317,37 @@ export class SandboxSimulation {
   getDynamicBodyCount() {
     let count = 0;
     for (const b of Composite.allBodies(this.world)) {
-      if (!b.isStatic && !b.sb?.isBoundary) count++;
+      if (!b.isStatic && !b.sb?.isBoundary && b.sb?.kind !== 'ropeLink' && b.sb?.kind !== 'beltLink') {
+        count++;
+      }
     }
     return count;
+  }
+
+  _updateBreakableConstraints() {
+    const constraints = Composite.allConstraints(this.world);
+    for (let i = constraints.length - 1; i >= 0; i--) {
+      const c = constraints[i];
+      const sb = c.sb;
+      if (!sb || !sb.breakable) continue;
+      if (sb.graceSteps > 0) {
+        sb.graceSteps--;
+        continue;
+      }
+      const pA = Constraint.pointAWorld(c);
+      const pB = Constraint.pointBWorld(c);
+      if (!pA || !pB) continue;
+      const dist = Math.hypot(pB.x - pA.x, pB.y - pA.y);
+      const stretch = dist - (c.length || 0);
+      if (stretch > (sb.breakStretch ?? 16)) {
+        const midX = (pA.x + pB.x) * 0.5;
+        const midY = (pA.y + pB.y) * 0.5;
+        this.removeConstraintSafely(c);
+        this.sound.playSnap();
+        this.vfx.spawnImpactSparks(midX, midY, 0.75, '#fde047', 8);
+        this.vfx.spawnRing(midX, midY, '#fbbf24', 22);
+      }
+    }
   }
 
   // Called once per fixed 120Hz physics step
@@ -403,6 +431,9 @@ export class SandboxSimulation {
         this.removeBodySafely(body);
       }
     }
+
+    // Check tension-snapping on breakable ropes & timing belts
+    this._updateBreakableConstraints();
 
     // Update 2D SPH water particles deterministically at fixed 60Hz (every 2x 120Hz steps)
     if (this.water && this.water.count > 0) {
