@@ -27,6 +27,7 @@ import {
   createGear,
   createLaserEmitter,
   createSpawner,
+  createVoidBlock,
   createBlackHole,
   createRagdoll,
   createCar,
@@ -69,7 +70,8 @@ const TOOLS = [
   { id: 'gear', cat: 'gizmos', name: 'モーター歯車', hint: 'ドラッグで歯サイズ一定のまま歯数・半径を変更（大小の歯車が噛み合う）' },
   { id: 'conveyor', cat: 'gizmos', name: 'コンベア', hint: 'ドラッグで長さ・角度を指定して搬送ベルトを設置' },
   { id: 'bouncer', cat: 'gizmos', name: 'バウンサー', hint: 'ドラッグで幅・角度を指定して高反発ジャンプ台を設置' },
-  { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（水を選べば蛇口になる）' },
+  { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（水・ボール・TNT等の勢いや間隔を調整可）' },
+  { id: 'void', cat: 'gizmos', name: '消滅ブロック', hint: 'ドラッグで長さ・角度を指定 / 触れた水や物体を消去（排水口・処理機）' },
   { id: 'ragdoll', cat: 'gizmos', name: 'ラグドール', hint: 'クリックで配置・ドラッグで視点移動 / 複数関節の物理人形' },
   { id: 'car', cat: 'gizmos', name: '駆動車両', hint: 'クリックで配置・ドラッグで視点移動 / 前後輪モーター＆サス付き車両' },
 ];
@@ -95,6 +97,7 @@ const DRAG_TOOLS = new Set([
   'wall',
   'conveyor',
   'bouncer',
+  'void',
   'laser',
   'spawner',
 ]);
@@ -157,7 +160,8 @@ class KineticLabApp {
       boomPower: 1.2,
       mineArmDelay: 0.45,
       minePower: 1.0,
-      blackholeAccel: 850,
+      blackholeMode: 'attract', // 'attract' | 'repel'
+      blackholeStrength: 850,   // always positive (100..1500)
       // Materials
       materialStatic: false,
       materialRestitution: 0.15,
@@ -173,9 +177,10 @@ class KineticLabApp {
       gearTeeth: 12,
       conveyorSpeed: 5.0,
       bouncerStrength: 18,
+      voidFilterMode: 'all', // 'all' | 'water' | 'bodies'
       spawnerType: 'ball',
+      spawnerLaunchSpeed: 350, // unified launch speed for ALL spawner types (water + rigid bodies)
       spawnerInterval: 1.45,
-      spawnerWaterSpeed: 300,
       spawnerWaterAmount: 3,
       spawnerWaterInterval: 0.12,
       carDir: 1,
@@ -235,6 +240,7 @@ class KineticLabApp {
     document.getElementById('snap-icon').innerHTML = ICONS.snap;
     document.getElementById('btn-mute').innerHTML = ICONS.soundOn;
     document.getElementById('reload-icon').innerHTML = ICONS.reset;
+    document.getElementById('clear-water-icon').innerHTML = ICONS.clearWater;
     document.getElementById('clear-icon').innerHTML = ICONS.trash;
     document.getElementById('btn-cam-reset').innerHTML = ICONS.center;
     document.getElementById('insp-dup').innerHTML = ICONS.duplicate;
@@ -354,6 +360,15 @@ class KineticLabApp {
       this.sound.unlock();
       this.sound.playClick();
       this.loadStage(this.currentPreset, true);
+    });
+
+    // Clear water only
+    document.getElementById('btn-clear-water').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      const removed = this.water.count;
+      this.water.clear();
+      this.showToast(removed > 0 ? `水粒子を全消去しました（${removed}粒）` : '消去する水はありません');
     });
 
     // Clear all
@@ -663,6 +678,17 @@ class KineticLabApp {
       addRange('反発パワー', 8, 32, 1, this.toolOpts.bouncerStrength, (v) => `${v}`, (v) => {
         this.toolOpts.bouncerStrength = v;
       });
+    } else if (t === 'void') {
+      addChips(
+        '消去対象',
+        [
+          { val: 'all', label: 'すべて' },
+          { val: 'water', label: '水のみ（排水口）' },
+          { val: 'bodies', label: '物体のみ' },
+        ],
+        this.toolOpts.voidFilterMode,
+        (v) => (this.toolOpts.voidFilterMode = v)
+      );
     } else if (t === 'spawner') {
       addChips(
         '射出対象',
@@ -678,10 +704,11 @@ class KineticLabApp {
         this.toolOpts.spawnerType,
         (v) => (this.toolOpts.spawnerType = v)
       );
+      // Launch speed slider is shared across ALL spawner types (water AND rigid bodies!)
+      addRange('勢い', 0, 950, 25, this.toolOpts.spawnerLaunchSpeed, (v) => `${v}`, (v) => {
+        this.toolOpts.spawnerLaunchSpeed = v;
+      });
       if (this.toolOpts.spawnerType === 'water') {
-        addRange('勢い', 0, 950, 25, this.toolOpts.spawnerWaterSpeed, (v) => `${v}`, (v) => {
-          this.toolOpts.spawnerWaterSpeed = v;
-        });
         addRange('量', 1, 12, 1, this.toolOpts.spawnerWaterAmount, (v) => `${v}粒`, (v) => {
           this.toolOpts.spawnerWaterAmount = v;
         });
@@ -689,7 +716,7 @@ class KineticLabApp {
           this.toolOpts.spawnerWaterInterval = v;
         });
       } else {
-        addRange('間隔', 0.3, 4.0, 0.1, this.toolOpts.spawnerInterval, (v) => `${v.toFixed(1)}s`, (v) => {
+        addRange('間隔', 0.2, 4.0, 0.1, this.toolOpts.spawnerInterval, (v) => `${v.toFixed(1)}s`, (v) => {
           this.toolOpts.spawnerInterval = v;
         });
       }
@@ -707,18 +734,18 @@ class KineticLabApp {
         this.toolOpts.carSpeed = v;
       });
     } else if (t === 'blackhole') {
-      addRange('強度', -1200, 1500, 50, this.toolOpts.blackholeAccel, (v) => `${v}`, (v) => {
-        this.toolOpts.blackholeAccel = v;
-      });
       addChips(
-        '',
+        'モード',
         [
-          { val: 850, label: '吸引' },
-          { val: -850, label: '反発' },
+          { val: 'attract', label: '吸引' },
+          { val: 'repel', label: '反発' },
         ],
-        this.toolOpts.blackholeAccel,
-        (v) => (this.toolOpts.blackholeAccel = v)
+        this.toolOpts.blackholeMode,
+        (v) => (this.toolOpts.blackholeMode = v)
       );
+      addRange('強度', 100, 1500, 50, this.toolOpts.blackholeStrength, (v) => `${v}`, (v) => {
+        this.toolOpts.blackholeStrength = v;
+      });
     }
 
     box.classList.toggle('hidden', !hasControls);
@@ -904,6 +931,73 @@ class KineticLabApp {
       );
     }
 
+    if (sb.kind === 'void') {
+      const selRow = document.createElement('div');
+      selRow.className = 'insp-row-inline';
+      selRow.innerHTML = '<span class="insp-label">消去対象</span>';
+      const sel = document.createElement('select');
+      sel.className = 'insp-select';
+      for (const [k, label] of [
+        ['all', 'すべて'],
+        ['water', '水のみ（排水口）'],
+        ['bodies', '物体のみ'],
+      ]) {
+        const o = document.createElement('option');
+        o.value = k;
+        o.textContent = label;
+        sel.appendChild(o);
+      }
+      sel.value = sb.filterMode || 'all';
+      sel.addEventListener('change', () => {
+        sb.filterMode = sel.value;
+      });
+      selRow.appendChild(sel);
+      container.appendChild(selRow);
+    }
+
+    if (sb.kind === 'blackhole') {
+      const modeRow = document.createElement('div');
+      modeRow.className = 'insp-row-inline';
+      modeRow.innerHTML = '<span class="insp-label">モード</span>';
+      const modeBtns = document.createElement('div');
+      modeBtns.style.display = 'flex';
+      modeBtns.style.gap = '4px';
+      for (const [modeVal, label] of [
+        ['attract', '吸引'],
+        ['repel', '反発'],
+      ]) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `insp-toggle${(sb.gravityMode || 'attract') === modeVal ? ' on' : ''}`;
+        b.textContent = label;
+        b.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          sb.gravityMode = modeVal;
+          sb.label = modeVal === 'repel' ? '反発特異点' : '重力特異点';
+          sb.accent = modeVal === 'repel' ? '#38bdf8' : '#a855f7';
+          sb.pullAccel = (modeVal === 'repel' ? -1 : 1) * (sb.pullStrength ?? 850);
+          this._renderInspector();
+        });
+        modeBtns.appendChild(b);
+      }
+      modeRow.appendChild(modeBtns);
+      container.appendChild(modeRow);
+
+      addRangeRow(
+        '強度',
+        100,
+        1500,
+        50,
+        sb.pullStrength ?? Math.abs(sb.pullAccel ?? 850),
+        (v) => `${Math.round(v)}`,
+        (v) => {
+          sb.pullStrength = v;
+          sb.pullAccel = (sb.gravityMode === 'repel' ? -1 : 1) * v;
+        }
+      );
+    }
+
     if (sb.kind === 'spawner') {
       const selRow = document.createElement('div');
       selRow.className = 'insp-row-inline';
@@ -940,18 +1034,20 @@ class KineticLabApp {
       selRow.appendChild(sel);
       container.appendChild(selRow);
 
+      // Launch speed applies to EVERY spawner item type!
+      addRangeRow(
+        '射出の勢い',
+        0,
+        950,
+        25,
+        sb.launchSpeed ?? 350,
+        (v) => `${Math.round(v)}`,
+        (v) => {
+          sb.launchSpeed = v;
+        }
+      );
+
       if (sb.spawnType === 'water') {
-        addRangeRow(
-          '水の勢い',
-          0,
-          950,
-          25,
-          sb.waterSpeed ?? 300,
-          (v) => `${Math.round(v)}`,
-          (v) => {
-            sb.waterSpeed = v;
-          }
-        );
         addRangeRow(
           '水の量（1回）',
           1,
@@ -977,10 +1073,10 @@ class KineticLabApp {
       } else {
         addRangeRow(
           '射出間隔',
-          0.3,
+          0.2,
           4.0,
           0.1,
-          Math.max(0.3, sb.interval),
+          Math.max(0.2, sb.interval),
           (v) => `${v.toFixed(1)}s`,
           (v) => {
             sb.interval = v;
@@ -1647,6 +1743,19 @@ class KineticLabApp {
       return;
     }
 
+    if (tool === 'void') {
+      const len = dist > 24 ? dist : 130;
+      const cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
+      const cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
+      Composite.add(
+        this.engine.world,
+        createVoidBlock(cx, cy, len, 24, angle, this.toolOpts.voidFilterMode)
+      );
+      this.sound.playSpawn();
+      this.vfx.spawnRing(cx, cy, '#f43f5e', 34);
+      return;
+    }
+
     if (tool === 'laser') {
       Composite.add(this.engine.world, createLaserEmitter(start.x, start.y, angle));
       this.sound.playSpawn();
@@ -1661,7 +1770,7 @@ class KineticLabApp {
       Composite.add(
         this.engine.world,
         createSpawner(start.x, start.y, this.toolOpts.spawnerType, interval, dir, {
-          waterSpeed: this.toolOpts.spawnerWaterSpeed,
+          launchSpeed: this.toolOpts.spawnerLaunchSpeed,
           waterAmount: this.toolOpts.spawnerWaterAmount,
           waterRadius: this.toolOpts.waterRadius,
         })
@@ -1693,7 +1802,10 @@ class KineticLabApp {
         );
         break;
       case 'blackhole':
-        Composite.add(world, createBlackHole(pt.x, pt.y, 26, this.toolOpts.blackholeAccel));
+        Composite.add(
+          world,
+          createBlackHole(pt.x, pt.y, 26, this.toolOpts.blackholeMode, this.toolOpts.blackholeStrength)
+        );
         break;
       case 'ragdoll':
         createRagdoll(world, pt.x, pt.y, 0.95);

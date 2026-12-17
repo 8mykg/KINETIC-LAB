@@ -451,6 +451,7 @@ export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = 
     isSensor: true,
     angle,
   });
+  const defaultSpeed = spawnType === 'water' ? 300 : 450;
   return tagBody(body, {
     kind: 'spawner',
     label: 'スポナー',
@@ -459,7 +460,7 @@ export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = 
     h,
     spawnType,
     interval,
-    waterSpeed: opts.waterSpeed ?? 300,
+    launchSpeed: opts.launchSpeed ?? opts.waterSpeed ?? defaultSpeed,
     waterAmount: opts.waterAmount ?? 3,
     waterRadius: opts.waterRadius ?? 7,
     timer: Math.min(0.25, interval),
@@ -469,21 +470,47 @@ export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = 
   });
 }
 
-export function createBlackHole(x, y, radius = 26, pullAccel = 850) {
+export function createVoidBlock(x, y, w = 130, h = 24, angle = 0, filterMode = 'all') {
+  const cw = Math.max(28, w);
+  const ch = Math.max(14, h);
+  const body = Bodies.rectangle(x, y, cw, ch, {
+    isStatic: true,
+    angle,
+    friction: 0.5,
+    restitution: 0.05,
+  });
+  return tagBody(body, {
+    kind: 'void',
+    label: '消滅ブロック',
+    material: 'metal',
+    w: cw,
+    h: ch,
+    filterMode, // 'all' | 'water' | 'bodies'
+    pulse: 0,
+    color: '#1e1b2e',
+    accent: '#f43f5e',
+  });
+}
+
+export function createBlackHole(x, y, radius = 26, mode = 'attract', strength = 850) {
+  const mag = Math.max(50, Math.abs(strength));
+  const isRepel = mode === 'repel';
   const body = Bodies.circle(x, y, radius, {
     isStatic: true,
     isSensor: true,
   }, 24);
   return tagBody(body, {
     kind: 'blackhole',
-    label: pullAccel < 0 ? '反発特異点' : '重力特異点',
+    label: isRepel ? '反発特異点' : '重力特異点',
     material: 'metal',
     radius,
     pullRadius: 340,
-    pullAccel,
+    gravityMode: isRepel ? 'repel' : 'attract',
+    pullStrength: mag,
+    pullAccel: isRepel ? -mag : mag,
     spinPhase: 0,
     color: '#09090b',
-    accent: pullAccel < 0 ? '#38bdf8' : '#a855f7',
+    accent: isRepel ? '#38bdf8' : '#a855f7',
   });
 }
 
@@ -818,13 +845,16 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
       break;
     case 'spawner':
       created = createSpawner(x, y, sb.spawnType, sb.interval, body.angle, {
-        waterSpeed: sb.waterSpeed,
+        launchSpeed: sb.launchSpeed,
         waterAmount: sb.waterAmount,
         waterRadius: sb.waterRadius,
       });
       break;
+    case 'void':
+      created = createVoidBlock(x, y, sb.w, sb.h, body.angle, sb.filterMode);
+      break;
     case 'blackhole':
-      created = createBlackHole(x, y, sb.radius);
+      created = createBlackHole(x, y, sb.radius, sb.gravityMode, sb.pullStrength);
       break;
     case 'gear':
       return createGear(world, x, y, sb.radius, sb.teeth, sb.motorRadPerSec).body;

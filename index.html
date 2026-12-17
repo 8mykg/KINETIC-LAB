@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
-  <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./style.css?v=2" />
 </head>
 <body>
   <canvas id="sandbox-canvas"></canvas>
@@ -53,6 +53,10 @@
       <button id="btn-reload" class="ctrl-btn" title="現在のシーンをリセット (R)">
         <span id="reload-icon" class="icon-slot"></span>
         <span>リセット</span>
+      </button>
+      <button id="btn-clear-water" class="ctrl-btn" title="水粒子だけすべて消去">
+        <span id="clear-water-icon" class="icon-slot"></span>
+        <span>水を消去</span>
       </button>
       <button id="btn-clear" class="ctrl-btn danger" title="キャンバスを全消去">
         <span id="clear-icon" class="icon-slot"></span>
@@ -143,6 +147,20 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="./vendor/matter.min.js"></script>
-  <script type="module" src="./src/main.js"></script>
+  <script type="importmap">
+  {
+    "imports": {
+      "./src/audio.js": "./src/audio.js?v=2",
+      "./src/entities.js": "./src/entities.js?v=2",
+      "./src/icons.js": "./src/icons.js?v=2",
+      "./src/presets.js": "./src/presets.js?v=2",
+      "./src/renderer.js": "./src/renderer.js?v=2",
+      "./src/simulation.js": "./src/simulation.js?v=2",
+      "./src/vfx.js": "./src/vfx.js?v=2",
+      "./src/water.js": "./src/water.js?v=2"
+    }
+  }
+  </script>
+  <script type="module" src="./src/main.js?v=2"></script>
 </body>
 </html>

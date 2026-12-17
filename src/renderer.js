@@ -304,6 +304,9 @@ export class SandboxRenderer {
       case 'spawner':
         this._drawSpawner(ctx, sb);
         break;
+      case 'void':
+        this._drawVoidBlock(ctx, sb);
+        break;
       case 'ragdollPart':
         this._drawRagdollPart(ctx, sb);
         break;
@@ -771,14 +774,66 @@ export class SandboxRenderer {
     ctx.fillText(tagMap[sb.spawnType] || 'OBJ', -6, 1);
   }
 
+  _drawVoidBlock(ctx, sb) {
+    const { w, h, pulse, filterMode } = sb;
+    const accent =
+      filterMode === 'water' ? '#38bdf8' : filterMode === 'bodies' ? '#fb923c' : '#f43f5e';
+    const glow = 6 + (pulse || 0) * 18;
+
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = glow;
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 5);
+    ctx.fillStyle = '#141320';
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Clipped interior pattern: animated diagonal hazard stripes or drain grates
+    ctx.save();
+    ctx.shadowBlur = 0;
+    this._roundRect(ctx, -w / 2 + 2, -h / 2 + 2, w - 4, h - 4, 3);
+    ctx.clip();
+
+    const scroll = (this.time * 24) % 18;
+    ctx.strokeStyle =
+      filterMode === 'water'
+        ? 'rgba(56, 189, 248, 0.36)'
+        : filterMode === 'bodies'
+        ? 'rgba(251, 146, 60, 0.36)'
+        : 'rgba(244, 63, 94, 0.38)';
+    ctx.lineWidth = 4;
+    for (let x = -w / 2 - h - 18 + scroll; x <= w / 2 + h + 18; x += 18) {
+      ctx.beginPath();
+      ctx.moveTo(x, -h / 2 - 4);
+      ctx.lineTo(x + h, h / 2 + 4);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Subtle crisp mode label in center when wide enough
+    if (w >= 54) {
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '800 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const txt = filterMode === 'water' ? 'DRAIN' : filterMode === 'bodies' ? 'OBJ×' : 'VOID';
+      ctx.fillText(txt, 0, 0.5);
+    }
+  }
+
   _drawBlackHole(ctx, body, isSelected, isHoveredErase) {
     const { x, y } = body.position;
     const sb = body.sb;
     const r = sb.radius;
+    const isRepel = sb.gravityMode === 'repel';
+    const primary = isRepel ? '#38bdf8' : '#a855f7';
+    const ringRgba = isRepel ? 'rgba(56, 189, 248, 0.28)' : 'rgba(168, 85, 247, 0.24)';
 
     ctx.save();
     ctx.setLineDash([6, 8]);
-    ctx.strokeStyle = 'rgba(168, 85, 247, 0.24)';
+    ctx.strokeStyle = ringRgba;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.arc(x, y, sb.pullRadius, 0, Math.PI * 2);
@@ -786,17 +841,23 @@ export class SandboxRenderer {
     ctx.setLineDash([]);
 
     const grad = ctx.createRadialGradient(x, y, r * 0.7, x, y, r * 2.8);
-    grad.addColorStop(0, 'rgba(168, 85, 247, 0.9)');
-    grad.addColorStop(0.45, 'rgba(59, 130, 246, 0.35)');
-    grad.addColorStop(1, 'rgba(59, 130, 246, 0)');
+    if (isRepel) {
+      grad.addColorStop(0, 'rgba(56, 189, 248, 0.88)');
+      grad.addColorStop(0.45, 'rgba(129, 140, 248, 0.34)');
+      grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    } else {
+      grad.addColorStop(0, 'rgba(168, 85, 247, 0.9)');
+      grad.addColorStop(0.45, 'rgba(59, 130, 246, 0.35)');
+      grad.addColorStop(1, 'rgba(59, 130, 246, 0)');
+    }
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.arc(x, y, r * 2.8, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.translate(x, y);
-    ctx.rotate(sb.spinPhase);
-    ctx.strokeStyle = 'rgba(216, 180, 254, 0.75)';
+    ctx.rotate(isRepel ? -sb.spinPhase : sb.spinPhase);
+    ctx.strokeStyle = isRepel ? 'rgba(186, 230, 253, 0.8)' : 'rgba(216, 180, 254, 0.75)';
     ctx.lineWidth = 2.5;
     for (let i = 0; i < 3; i++) {
       ctx.beginPath();
@@ -804,11 +865,11 @@ export class SandboxRenderer {
       ctx.stroke();
     }
 
-    ctx.fillStyle = '#030712';
+    ctx.fillStyle = isRepel ? '#0c192c' : '#030712';
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = isHoveredErase ? '#ff3b5c' : isSelected ? '#38bdf8' : '#c084fc';
+    ctx.strokeStyle = isHoveredErase ? '#ff3b5c' : isSelected ? '#38bdf8' : primary;
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.restore();
@@ -1168,7 +1229,7 @@ export class SandboxRenderer {
             `${geom.teeth}枚  R=${Math.round(geom.outerRadius)}`
           );
         }
-      } else if (tool === 'wall' || tool === 'conveyor' || tool === 'bouncer') {
+      } else if (tool === 'wall' || tool === 'conveyor' || tool === 'bouncer' || tool === 'void') {
         const dx = end.x - start.x;
         const dy = end.y - start.y;
         const len = Math.max(40, Math.hypot(dx, dy));
@@ -1183,8 +1244,10 @@ export class SandboxRenderer {
             ? 'rgba(59, 130, 246, 0.35)'
             : tool === 'bouncer'
             ? 'rgba(16, 185, 129, 0.38)'
+            : tool === 'void'
+            ? 'rgba(244, 63, 94, 0.34)'
             : 'rgba(148, 163, 184, 0.32)';
-        ctx.strokeStyle = '#e2e8f0';
+        ctx.strokeStyle = tool === 'void' ? '#fda4af' : '#e2e8f0';
         ctx.lineWidth = 1.6;
         ctx.setLineDash([5, 4]);
         ctx.fillRect(-len / 2, -11, len, 22);

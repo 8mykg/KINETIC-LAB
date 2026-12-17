@@ -81,6 +81,16 @@ export class SandboxSimulation {
       y: (bodyA.position.y + bodyB.position.y) * 0.5,
     };
 
+    // Void / Drain block: cleanly erases touching dynamic bodies when filterMode allows
+    if (bodyA.sb.kind === 'void' && !bodyB.isStatic && bodyA.sb.filterMode !== 'water') {
+      this._consumeByVoid(bodyA, bodyB);
+      return;
+    }
+    if (bodyB.sb.kind === 'void' && !bodyA.isStatic && bodyB.sb.filterMode !== 'water') {
+      this._consumeByVoid(bodyB, bodyA);
+      return;
+    }
+
     // Bouncer pad launches dynamic objects along its local "up" vector
     if (bodyA.sb.kind === 'bouncer' && !bodyB.isStatic) {
       this._triggerBouncer(bodyA, bodyB, contact);
@@ -131,11 +141,29 @@ export class SandboxSimulation {
     const bodyB = this._getRootBody(pair.bodyB);
     if (!bodyA?.sb || !bodyB?.sb) return;
 
+    if (bodyA.sb.kind === 'void' && !bodyB.isStatic && bodyA.sb.filterMode !== 'water') {
+      this._consumeByVoid(bodyA, bodyB);
+      return;
+    }
+    if (bodyB.sb.kind === 'void' && !bodyA.isStatic && bodyB.sb.filterMode !== 'water') {
+      this._consumeByVoid(bodyB, bodyA);
+      return;
+    }
+
     if (bodyA.sb.kind === 'conveyor' && !bodyB.isStatic) {
       this._applyConveyor(bodyA, bodyB);
     } else if (bodyB.sb.kind === 'conveyor' && !bodyA.isStatic) {
       this._applyConveyor(bodyB, bodyA);
     }
+  }
+
+  _consumeByVoid(voidBlock, target) {
+    if (!target?.sb || target.sb._removed || target.sb.isBoundary) return;
+    const pos = target.position;
+    this.vfx.spawnImpactSparks(pos.x, pos.y, 0.55, '#fb7185', 5);
+    this.vfx.spawnRing(pos.x, pos.y, '#f43f5e', 26);
+    voidBlock.sb.pulse = 1.0;
+    this.removeBodySafely(target);
   }
 
   _triggerBouncer(bouncer, target, contact) {
@@ -308,7 +336,7 @@ export class SandboxSimulation {
         sb.armDelay = Math.max(0, sb.armDelay - dt);
       }
 
-      if (sb.kind === 'bouncer' && sb.pulse > 0) {
+      if ((sb.kind === 'bouncer' || sb.kind === 'void') && sb.pulse > 0) {
         sb.pulse = Math.max(0, sb.pulse - dt * 3.5);
       }
 
@@ -401,9 +429,9 @@ export class SandboxSimulation {
     const dirY = Math.sin(spawner.angle);
     const sx = spawner.position.x + dirX * 36;
     const sy = spawner.position.y + dirY * 36;
+    const launchPxPerSec = sb.launchSpeed ?? 350;
 
     if (sb.spawnType === 'water' && this.water) {
-      const speed = sb.waterSpeed ?? 300;
       const amount = Math.max(1, Math.round(sb.waterAmount ?? 3));
       const spread = 4 + amount * 1.4;
       this.water.spawnStream(
@@ -411,40 +439,47 @@ export class SandboxSimulation {
         sy,
         amount,
         spread,
-        dirX * speed,
-        dirY * speed,
+        dirX * launchPxPerSec,
+        dirY * launchPxPerSec,
         sb.waterRadius ?? 7
       );
       sb.pulse = 0.65;
       return;
     }
 
-    let spawned = null;
+    let spawnedBodies = [];
     if (sb.spawnType === 'ball') {
-      spawned = createSuperBall(sx, sy, 18);
-      Composite.add(this.world, spawned);
+      const b = createSuperBall(sx, sy, 18);
+      Composite.add(this.world, b);
+      spawnedBodies = [b];
     } else if (sb.spawnType === 'wood') {
-      spawned = createWoodBox(sx, sy, 38, 38);
-      Composite.add(this.world, spawned);
+      const b = createWoodBox(sx, sy, 38, 38);
+      Composite.add(this.world, b);
+      spawnedBodies = [b];
     } else if (sb.spawnType === 'tnt') {
-      spawned = createTNT(sx, sy, 38);
-      Composite.add(this.world, spawned);
+      const b = createTNT(sx, sy, 38);
+      Composite.add(this.world, b);
+      spawnedBodies = [b];
     } else if (sb.spawnType === 'glass') {
-      spawned = createGlassPane(sx, sy, 18, 56);
-      Composite.add(this.world, spawned);
+      const b = createGlassPane(sx, sy, 18, 56);
+      Composite.add(this.world, b);
+      spawnedBodies = [b];
     } else if (sb.spawnType === 'metalBall') {
-      spawned = createHeavyBall(sx, sy, 20);
-      Composite.add(this.world, spawned);
+      const b = createHeavyBall(sx, sy, 20);
+      Composite.add(this.world, b);
+      spawnedBodies = [b];
     } else if (sb.spawnType === 'ragdoll') {
       const rd = createRagdoll(this.world, sx, sy, 0.85);
-      spawned = rd.bodies[1];
+      spawnedBodies = rd.bodies;
     }
 
-    if (spawned) {
-      Body.setVelocity(spawned, {
-        x: dirX * 7.5 * STEP_SCALE,
-        y: dirY * 7.5 * STEP_SCALE,
-      });
+    if (spawnedBodies.length > 0) {
+      // Convert px/s launch speed into 120Hz Matter.js step velocity cleanly
+      const vx = dirX * (launchPxPerSec / 60) * STEP_SCALE;
+      const vy = dirY * (launchPxPerSec / 60) * STEP_SCALE;
+      for (const b of spawnedBodies) {
+        Body.setVelocity(b, { x: vx, y: vy });
+      }
       sb.pulse = 1;
       this.vfx.spawnRing(sx, sy, '#818cf8', 28);
       this.sound.playSpawn();
@@ -455,7 +490,10 @@ export class SandboxSimulation {
     const hx = hole.position.x;
     const hy = hole.position.y;
     const maxR = hole.sb.pullRadius;
-    const accel = hole.sb.pullAccel || 850;
+    const mag = hole.sb.pullStrength ?? Math.abs(hole.sb.pullAccel ?? 850);
+    const sign = hole.sb.gravityMode === 'repel' ? -1 : 1;
+    const accel = sign * mag;
+    hole.sb.pullAccel = accel;
 
     if (Math.random() < 0.25) {
       this.vfx.spawnVortexParticle(hx, hy, maxR * 0.72);

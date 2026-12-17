@@ -157,7 +157,7 @@ export class WaterSystem {
         const hy = b.position.y;
         const maxR = b.sb.pullRadius;
         const maxRSq = maxR * maxR;
-        const accel = (b.sb.pullAccel || 850) * 1.45;
+        const accel = ((b.sb.gravityMode === 'repel' ? -1 : 1) * (b.sb.pullStrength ?? Math.abs(b.sb.pullAccel ?? 850))) * 1.45;
         for (let i = 0; i < n; i++) {
           const p = particles[i];
           const dx = hx - p.x;
@@ -304,7 +304,7 @@ export class WaterSystem {
 
     // 7. Derive updated velocities & prune only particles far off the infinite map
     const invDt = 1 / dt;
-    for (let i = n - 1; i >= 0; i--) {
+    for (let i = particles.length - 1; i >= 0; i--) {
       const p = particles[i];
       let vx = (p.x - p.px) * invDt;
       let vy = (p.y - p.py) * invDt;
@@ -339,6 +339,7 @@ export class WaterSystem {
     }
 
     const contactCounts = new Map();
+    const toRemove = new Set();
 
     // Ground collision
     for (let i = 0; i < n; i++) {
@@ -368,6 +369,7 @@ export class WaterSystem {
       const bvy = body.velocity.y * FIXED_HZ;
 
       for (let i = 0; i < n; i++) {
+        if (toRemove.has(i)) continue;
         const p = particles[i];
         const r = p.r;
         if (
@@ -401,6 +403,13 @@ export class WaterSystem {
         if (!hit) continue;
 
         const { nx, ny, pen } = hit;
+
+        // Void / Drain block consumes touching water drops when filterMode allows
+        if (sb.kind === 'void' && sb.filterMode !== 'bodies') {
+          toRemove.add(i);
+          sb.pulse = Math.max(sb.pulse || 0, 0.55);
+          continue;
+        }
 
         if (sb.kind === 'bouncer') {
           const bnx = Math.sin(body.angle);
@@ -458,6 +467,15 @@ export class WaterSystem {
 
           p.px -= bvx * dt * 0.25;
           p.py -= bvy * dt * 0.25;
+        }
+      }
+    }
+
+    // Remove water particles consumed by Void / Drain blocks
+    if (toRemove.size > 0) {
+      for (let i = n - 1; i >= 0; i--) {
+        if (toRemove.has(i)) {
+          particles.splice(i, 1);
         }
       }
     }
