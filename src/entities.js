@@ -36,6 +36,11 @@ export function genId() {
   return nextEntityId++;
 }
 
+let nextGroupId = 1;
+export function genGroupId() {
+  return nextGroupId++;
+}
+
 function tagBody(body, meta) {
   const id = genId();
   const ignoreSet = new Set();
@@ -69,9 +74,9 @@ export function ignoreCollisionPair(bodyA, bodyB) {
 
 export function restoreCollisionPairIfUnpinned(world, bodyA, bodyB) {
   if (!bodyA?.sb || !bodyB?.sb || bodyA === bodyB) return;
-  // Keep ignoring if another pin constraint still links these two bodies
   for (const c of Composite.allConstraints(world)) {
-    if (c.sb?.kind !== 'pin') continue;
+    const k = c.sb?.kind;
+    if (k !== 'pin' && k !== 'bolt' && k !== 'boltAux') continue;
     if ((c.bodyA === bodyA && c.bodyB === bodyB) || (c.bodyA === bodyB && c.bodyB === bodyA)) {
       return;
     }
@@ -220,6 +225,7 @@ export function createHeavyBall(x, y, radius = 26, opts = {}) {
 export function createTNT(x, y, size = 46, opts = {}) {
   const s = Math.max(24, size);
   const power = opts.power ?? 1.05;
+  const blastRadius = opts.radius ?? Math.round(205 * Math.pow(power, 0.7));
   const body = Bodies.rectangle(x, y, s, s, {
     density: 0.0015,
     friction: 0.5,
@@ -236,7 +242,7 @@ export function createTNT(x, y, size = 46, opts = {}) {
     destructible: true,
     maxHp: 22,
     explosive: true,
-    blastRadius: Math.round(205 * Math.pow(power, 0.7)),
+    blastRadius,
     blastImpulse: 17 * power,
     blastPower: power,
     armed: false,
@@ -248,6 +254,7 @@ export function createTNT(x, y, size = 46, opts = {}) {
 
 export function createTimedBomb(x, y, radius = 22, delay = 2.6, opts = {}) {
   const power = opts.power ?? 1.35;
+  const blastRadius = opts.radius ?? Math.round(215 * Math.pow(power, 0.65));
   const d = Math.max(0.3, delay);
   const body = Bodies.circle(x, y, radius, {
     density: 0.0032,
@@ -262,7 +269,7 @@ export function createTimedBomb(x, y, radius = 22, delay = 2.6, opts = {}) {
     destructible: true,
     maxHp: 30,
     explosive: true,
-    blastRadius: Math.round(215 * Math.pow(power, 0.65)),
+    blastRadius,
     blastImpulse: 18 * power,
     blastPower: power,
     fuseTimer: d,
@@ -277,6 +284,7 @@ export function createMine(x, y, opts = {}) {
   const w = 44;
   const h = 18;
   const power = opts.power ?? 1.0;
+  const blastRadius = opts.radius ?? Math.round(200 * Math.pow(power, 0.7));
   const armDelay = opts.armDelay ?? 0.45;
   const body = Bodies.rectangle(x, y, w, h, {
     density: 0.004,
@@ -294,7 +302,7 @@ export function createMine(x, y, opts = {}) {
     explosive: true,
     isMine: true,
     armDelay,
-    blastRadius: Math.round(200 * Math.pow(power, 0.7)),
+    blastRadius,
     blastImpulse: 19 * power,
     blastPower: power,
     fuseTimer: -1,
@@ -604,6 +612,11 @@ export function createRagdoll(world, x, y, scale = 1.0) {
   ];
 
   const bodies = [head, torso, leftArm, rightArm, leftLeg, rightLeg];
+  const gid = genGroupId();
+  for (const b of bodies) {
+    b.sb.groupId = gid;
+    b.sb.groupName = 'ラグドール';
+  }
   Composite.add(world, [...bodies, ...constraints]);
   return { bodies, constraints };
 }
@@ -673,8 +686,14 @@ export function createCar(world, x, y, direction = 1, motorSpeed = 14) {
   });
   axelR.sb = { kind: 'suspension' };
 
-  Composite.add(world, [chassis, wheelL, wheelR, axelL, axelR]);
-  return { bodies: [chassis, wheelL, wheelR], constraints: [axelL, axelR] };
+  const carBodies = [chassis, wheelL, wheelR];
+  const gid = genGroupId();
+  for (const b of carBodies) {
+    b.sb.groupId = gid;
+    b.sb.groupName = '駆動車両';
+  }
+  Composite.add(world, [...carBodies, axelL, axelR]);
+  return { bodies: carBodies, constraints: [axelL, axelR] };
 }
 
 // Matter.js expects pointA/pointB to be world-axis offsets from body.position (worldPt - body.position)
@@ -686,18 +705,27 @@ export function toBodyWorldOffset(body, worldPt) {
   };
 }
 
-export function createSpringConstraint(world, bodyA, worldPtA, bodyB, worldPtB, stiffness = 0.045) {
+export function createSpringConstraint(world, bodyA, worldPtA, bodyB, worldPtB, stiffnessOrOpts = 0.045) {
+  const opts =
+    typeof stiffnessOrOpts === 'object' && stiffnessOrOpts !== null
+      ? stiffnessOrOpts
+      : { stiffness: stiffnessOrOpts };
   const dist = Math.hypot(worldPtB.x - worldPtA.x, worldPtB.y - worldPtA.y);
   const c = Constraint.create({
     bodyA: bodyA || undefined,
     pointA: toBodyWorldOffset(bodyA, worldPtA),
     bodyB: bodyB || undefined,
     pointB: toBodyWorldOffset(bodyB, worldPtB),
-    stiffness,
-    damping: 0.035,
-    length: Math.max(8, dist),
+    stiffness: opts.stiffness ?? 0.045,
+    damping: opts.damping ?? 0.035,
+    length: opts.length ?? Math.max(8, dist),
   });
-  c.sb = { kind: 'spring' };
+  c.sb = {
+    kind: 'spring',
+    breakable: Boolean(opts.breakable),
+    breakStretch: opts.breakStretch ?? 180,
+    graceSteps: 20,
+  };
   Composite.add(world, c);
   return c;
 }
@@ -812,6 +840,11 @@ export function createChainRope(world, bodyA, worldPtA, bodyB, worldPtB, opts = 
     constraints.push(makeJoint(links[linkCount - 1], worldPtB, bodyB || null, worldPtB));
   }
 
+  const gid = genGroupId();
+  for (const seg of links) {
+    seg.sb.groupId = gid;
+    seg.sb.groupName = '物理ロープ';
+  }
   Composite.add(world, [...links, ...constraints]);
   return { links, constraints };
 }
@@ -968,11 +1001,17 @@ export function createTimingBelt(world, c1, r1, c2, r2, opts = {}) {
     constraints.push(c);
   }
 
+  const gid = genGroupId();
+  const gName = toothed ? '歯付きベルト' : 'フラットベルト';
+  for (const link of links) {
+    link.sb.groupId = gid;
+    link.sb.groupName = gName;
+  }
   Composite.add(world, [...links, ...constraints]);
   return { links, constraints };
 }
 
-export function createPinConstraint(world, bodyA, worldPtA, bodyB = null, worldPtB = null) {
+export function createPinConstraint(world, bodyA, worldPtA, bodyB = null, worldPtB = null, opts = {}) {
   const ptB = worldPtB || worldPtA;
   const c = Constraint.create({
     bodyA: bodyA || undefined,
@@ -982,12 +1021,68 @@ export function createPinConstraint(world, bodyA, worldPtA, bodyB = null, worldP
     stiffness: 1,
     length: 0,
   });
-  c.sb = { kind: 'pin' };
+  c.sb = {
+    kind: 'pin',
+    breakable: Boolean(opts.breakable),
+    breakStretch: opts.breakStretch ?? 14,
+    graceSteps: 24,
+  };
   if (bodyA && bodyB) {
     ignoreCollisionPair(bodyA, bodyB);
   }
   Composite.add(world, c);
   return c;
+}
+
+// Rigid Weld Bolt (non-rotating counterpart to Axle Pin):
+// Uses paired +-20px dual anchors to lock translation AND relative rotation cleanly.
+export function createBoltConstraint(world, bodyA, worldPtA, bodyB = null, worldPtB = null, opts = {}) {
+  const center = worldPtA;
+  const offset = 20;
+  const p1 = { x: center.x - offset, y: center.y };
+  const p2 = { x: center.x + offset, y: center.y };
+
+  const c1 = Constraint.create({
+    bodyA: bodyA || undefined,
+    pointA: toBodyWorldOffset(bodyA, p1),
+    bodyB: bodyB || undefined,
+    pointB: toBodyWorldOffset(bodyB, p1),
+    stiffness: 1,
+    damping: 0.15,
+    length: 0,
+  });
+  const c2 = Constraint.create({
+    bodyA: bodyA || undefined,
+    pointA: toBodyWorldOffset(bodyA, p2),
+    bodyB: bodyB || undefined,
+    pointB: toBodyWorldOffset(bodyB, p2),
+    stiffness: 1,
+    damping: 0.15,
+    length: 0,
+  });
+
+  const breakable = Boolean(opts.breakable);
+  const breakStretch = opts.breakStretch ?? 14;
+  c1.sb = {
+    kind: 'bolt',
+    companion: c2,
+    breakable,
+    breakStretch,
+    graceSteps: 26,
+  };
+  c2.sb = {
+    kind: 'boltAux',
+    companion: c1,
+    breakable,
+    breakStretch,
+    graceSteps: 26,
+  };
+
+  if (bodyA && bodyB) {
+    ignoreCollisionPair(bodyA, bodyB);
+  }
+  Composite.add(world, [c1, c2]);
+  return c1;
 }
 
 export function createWall(x, y, w, h, angle = 0) {
@@ -1077,13 +1172,20 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
       created = createHeavyBall(x, y, sb.radius, commonOpts);
       break;
     case 'tnt':
-      created = createTNT(x, y, sb.w, commonOpts);
+      created = createTNT(x, y, sb.w, { ...commonOpts, power: sb.blastPower, radius: sb.blastRadius });
       break;
     case 'bomb':
-      created = createTimedBomb(x, y, sb.radius, sb.maxFuse || 2.6);
+      created = createTimedBomb(x, y, sb.radius, sb.maxFuse || 2.6, {
+        power: sb.blastPower,
+        radius: sb.blastRadius,
+      });
       break;
     case 'mine':
-      created = createMine(x, y);
+      created = createMine(x, y, {
+        armDelay: sb.armDelay,
+        power: sb.blastPower,
+        radius: sb.blastRadius,
+      });
       break;
     case 'wall':
       created = createWall(x, y, sb.w, sb.h, body.angle);

@@ -286,13 +286,20 @@ export class SandboxSimulation {
   }
 
   removeConstraintSafely(c) {
-    if (!c) return;
+    if (!c || c._sbRemoved) return;
+    c._sbRemoved = true;
     const { bodyA, bodyB, sb } = c;
     Composite.remove(this.world, c);
-    if (sb?.kind === 'pin' && bodyA && bodyB) {
+
+    // If this is part of a paired rigid bolt weld, remove its companion constraint together
+    if (sb?.companion && !sb.companion._sbRemoved) {
+      this.removeConstraintSafely(sb.companion);
+    }
+
+    if ((sb?.kind === 'pin' || sb?.kind === 'bolt' || sb?.kind === 'boltAux') && bodyA && bodyB) {
       restoreCollisionPairIfUnpinned(this.world, bodyA, bodyB);
     }
-    // Clear motor drive on any body that no longer has an axle/pin attached!
+    // Clear motor drive on any body that no longer has an axle/pin attached
     for (const b of [bodyA, bodyB]) {
       if (b?.sb && b.sb.motorRadPerSec && !this.hasActiveAxleConstraint(b)) {
         b.sb.motorRadPerSec = 0;
@@ -329,7 +336,7 @@ export class SandboxSimulation {
     for (let i = constraints.length - 1; i >= 0; i--) {
       const c = constraints[i];
       const sb = c.sb;
-      if (!sb || !sb.breakable) continue;
+      if (!sb || !sb.breakable || c._sbRemoved) continue;
       if (sb.graceSteps > 0) {
         sb.graceSteps--;
         continue;
@@ -338,14 +345,14 @@ export class SandboxSimulation {
       const pB = Constraint.pointBWorld(c);
       if (!pA || !pB) continue;
       const dist = Math.hypot(pB.x - pA.x, pB.y - pA.y);
-      const stretch = dist - (c.length || 0);
+      const stretch = Math.abs(dist - (c.length || 0));
       if (stretch > (sb.breakStretch ?? 16)) {
         const midX = (pA.x + pB.x) * 0.5;
         const midY = (pA.y + pB.y) * 0.5;
         this.removeConstraintSafely(c);
         this.sound.playSnap();
-        this.vfx.spawnImpactSparks(midX, midY, 0.75, '#fde047', 8);
-        this.vfx.spawnRing(midX, midY, '#fbbf24', 22);
+        this.vfx.spawnImpactSparks(midX, midY, 0.8, '#fde047', 9);
+        this.vfx.spawnRing(midX, midY, '#fbbf24', 24);
       }
     }
   }

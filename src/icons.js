@@ -28,6 +28,7 @@ export const ICONS = {
   grab: svg('<path d="M5 3l14 9-6.5 1.5L10 20 5 3z"/>'),
   boom: svg('<polygon points="12 2 14.8 8.2 21.5 7 16.8 12 21.5 17 14.8 15.8 12 22 9.2 15.8 2.5 17 7.2 12 2.5 7 9.2 8.2 12 2"/>'),
   pin: svg('<circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/>'),
+  bolt: svg('<polygon points="12 3 19.8 7.5 19.8 16.5 12 21 4.2 16.5 4.2 7.5"/><circle cx="12" cy="12" r="3.2"/><line x1="9.8" y1="9.8" x2="14.2" y2="14.2"/>'),
   spring: svg('<circle cx="4" cy="12" r="2"/><circle cx="20" cy="12" r="2"/><polyline points="6 12 8 6 10.5 18 13.5 6 16 18 18 12"/>'),
   rope: svg('<circle cx="5" cy="6" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M6.5 7.5C9 13 15 11 17.5 16.5"/>'),
   erase: svg('<path d="M19 20H8.5l-5-5a2 2 0 0 1 0-2.8l8.8-8.8a2 2 0 0 1 2.8 0l5.5 5.5a2 2 0 0 1 0 2.8L13.5 19"/><line x1="10" y1="7" x2="17" y2="14"/>'),

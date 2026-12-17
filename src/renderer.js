@@ -102,10 +102,10 @@ export class SandboxRenderer {
       this.sim.water.draw(ctx, viewBounds);
     }
 
-    // Constraints (springs, ropes, pins, axles)
+    // Constraints (springs, ropes, pins, bolts, axles)
     const constraints = Composite.allConstraints(this.engine.world);
     for (const c of constraints) {
-      this._drawConstraint(ctx, c);
+      this._drawConstraint(ctx, c, uiState);
     }
 
     // Foreground VFX
@@ -1035,17 +1035,20 @@ export class SandboxRenderer {
     ctx.stroke();
   }
 
-  _drawConstraint(ctx, c) {
+  _drawConstraint(ctx, c, uiState) {
     const kind = c.sb?.kind;
-    if (!kind || kind === 'joint' || kind === 'suspension' || kind === 'beltLink') return;
+    if (!kind || kind === 'joint' || kind === 'suspension' || kind === 'beltLink' || kind === 'boltAux') {
+      return;
+    }
 
     const pA = this.constraintPointWorld(c, 'A');
     const pB = this.constraintPointWorld(c, 'B');
     if (!pA || !pB) return;
 
+    const isSelected = uiState?.selectedConstraint === c;
+
     ctx.save();
     if (kind === 'chainLink') {
-      // Tiny brass connector knot on multi-segment physical rope joints
       ctx.fillStyle = '#fde68a';
       ctx.strokeStyle = '#78350f';
       ctx.lineWidth = 1;
@@ -1056,19 +1059,73 @@ export class SandboxRenderer {
       ctx.restore();
       return;
     }
+
+    if (kind === 'bolt') {
+      const comp = c.sb.companion;
+      const p1 = pB;
+      const p2 = comp ? this.constraintPointWorld(comp, 'B') : pB;
+      const cx = (p1.x + p2.x) * 0.5;
+      const cy = (p1.y + p2.y) * 0.5;
+      const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+
+      ctx.translate(cx, cy);
+      if (isSelected) {
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 12, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.rotate(ang);
+      const r = 7;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI) / 3;
+        const hx = Math.cos(a) * r;
+        const hy = Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(hx, hy);
+        else ctx.lineTo(hx, hy);
+      }
+      ctx.closePath();
+      ctx.fillStyle = c.sb.breakable ? '#f97316' : '#94a3b8';
+      ctx.fill();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-3.2, 0);
+      ctx.lineTo(3.2, 0);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
     if (kind === 'pin' || kind === 'motorPin') {
       const cx = pB.x;
       const cy = pB.y;
       const motor = c.bodyB?.sb?.motorRadPerSec || c.bodyA?.sb?.motorRadPerSec || 0;
       const isMotor = kind === 'motorPin' || Math.abs(motor) > 0.01;
-      ctx.fillStyle = isMotor ? (motor >= 0 ? '#fbbf24' : '#22d3ee') : '#e2e8f0';
+      if (isSelected) {
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 11.5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.fillStyle = isMotor ? (motor >= 0 ? '#fbbf24' : '#22d3ee') : c.sb.breakable ? '#fb923c' : '#e2e8f0';
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(cx, cy, isMotor ? 5.5 : 5, 0, Math.PI * 2);
+      ctx.arc(cx, cy, isMotor ? 5.5 : 5.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      // Subtle center axle bore for joined hinges
       if (c.bodyA && c.bodyB) {
         ctx.fillStyle = '#0f172a';
         ctx.beginPath();
@@ -1080,10 +1137,18 @@ export class SandboxRenderer {
     }
 
     if (kind === 'spring') {
-      this._drawSpringCoil(ctx, pA, pB, '#38bdf8');
+      if (isSelected) {
+        ctx.shadowColor = '#38bdf8';
+        ctx.shadowBlur = 12;
+      }
+      this._drawSpringCoil(ctx, pA, pB, isSelected ? '#7dd3fc' : '#38bdf8');
     } else if (kind === 'rope') {
-      ctx.strokeStyle = '#eab308';
-      ctx.lineWidth = 2.8;
+      if (isSelected) {
+        ctx.shadowColor = '#38bdf8';
+        ctx.shadowBlur = 12;
+      }
+      ctx.strokeStyle = isSelected ? '#7dd3fc' : '#eab308';
+      ctx.lineWidth = isSelected ? 3.8 : 2.8;
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(pA.x, pA.y);
@@ -1434,18 +1499,20 @@ export class SandboxRenderer {
       ctx.restore();
     }
 
-    // Explosion tool cursor reticle
+    // Explosion tool cursor reticle (reflects actual configured blast radius!)
     if (uiState.tool === 'boom' && uiState.mouseWorld) {
       const m = uiState.mouseWorld;
+      const r = uiState.boomRadius || 230;
       ctx.save();
-      ctx.strokeStyle = 'rgba(251, 146, 60, 0.65)';
-      ctx.lineWidth = 1.6;
-      ctx.setLineDash([6, 5]);
+      ctx.strokeStyle = 'rgba(251, 146, 60, 0.45)';
+      ctx.lineWidth = 1.5 / this.camera.zoom;
+      ctx.setLineDash([8 / this.camera.zoom, 6 / this.camera.zoom]);
       ctx.beginPath();
-      ctx.arc(m.x, m.y, 56, 0, Math.PI * 2);
+      ctx.arc(m.x, m.y, r, 0, Math.PI * 2);
       ctx.stroke();
+      ctx.setLineDash([]);
       ctx.beginPath();
-      ctx.arc(m.x, m.y, 4.5, 0, Math.PI * 2);
+      ctx.arc(m.x, m.y, 4.5 / this.camera.zoom, 0, Math.PI * 2);
       ctx.fillStyle = '#fb923c';
       ctx.fill();
       ctx.restore();

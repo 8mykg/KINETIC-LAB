@@ -11,6 +11,7 @@ import { PRESETS, loadPreset } from './presets.js';
 import {
   FIXED_DT,
   FIXED_MS,
+  genGroupId,
   toBodyWorldOffset,
   createArenaBoundaries,
   createWoodBox,
@@ -37,6 +38,7 @@ import {
   createChainRope,
   createTimingBelt,
   createPinConstraint,
+  createBoltConstraint,
   duplicateBody,
 } from './entities.js';
 
@@ -46,7 +48,8 @@ const TOOLS = [
   // Interact & Constraints
   { id: 'grab', cat: 'interact', name: '選択 / 掴む', hint: 'クリック選択・空白ドラッグ視点移動・Shift+ドラッグで範囲複数選択' },
   { id: 'boom', cat: 'interact', name: 'クリック爆破', hint: 'クリック位置に衝撃波と爆風を発生' },
-  { id: 'pin', cat: 'interact', name: '軸ピン', hint: '物体を背景に回転軸で固定 / 重なった2物体を蝶番結合' },
+  { id: 'pin', cat: 'interact', name: '軸ピン', hint: '回転軸で固定 / 2物体を蝶番結合（負荷破損設定可・ドラッグで視点移動）' },
+  { id: 'bolt', cat: 'interact', name: 'ボルト', hint: '回転しないようガッチリ溶接固定（回らない版軸ピン・ドラッグで視点移動）' },
   { id: 'spring', cat: 'interact', name: 'バネ', hint: '2点間をドラッグして正確な固定位置に伸縮バネを接続' },
   { id: 'rope', cat: 'interact', name: 'ロープ', hint: '2点間をドラッグして物理ロープを張る（強張力や右クリックで千切れる）' },
   { id: 'erase', cat: 'interact', name: '消しゴム', hint: 'クリックまたはドラッグで物体・制約を削除（右クリックでも削除可）' },
@@ -114,6 +117,7 @@ const MAX_FAVORITES = 6;
 const PAN_ON_DRAG_TOOLS = new Set([
   'boom',
   'pin',
+  'bolt',
   'domino',
   'tnt',
   'bomb',
@@ -160,14 +164,18 @@ class KineticLabApp {
 
     // Pre-spawn configurable properties for each tool
     this.toolOpts = {
-      // Explosives
+      // Explosives (independent power & blast radius!)
       bombTimer: 2.5,
       bombPower: 1.35,
+      bombRadius: 260,
       tntPower: 1.05,
+      tntRadius: 215,
       tntSize: 48,
       boomPower: 1.2,
+      boomRadius: 230,
       mineArmDelay: 0.45,
       minePower: 1.0,
+      mineRadius: 200,
       blackholeMode: 'attract', // 'attract' | 'repel'
       blackholeStrength: 850,   // always positive (100..1500)
       // Materials
@@ -177,10 +185,17 @@ class KineticLabApp {
       metalBallRestitution: 0.22,
       glassOrient: 'vertical',
       // Water
-      waterRate: 4, // drops per tick
+      waterRate: 4,
       waterRadius: 7,
       // Constraints & Gizmos
       springStiffness: 0.045,
+      springDamping: 0.035,
+      springBreakable: false,
+      springBreakStretch: 180,
+      pinBreakable: false,
+      pinBreakStrength: 14,
+      boltBreakable: false,
+      boltBreakStrength: 14,
       ropeStyle: 'chain', // 'chain' (draping multi-link) | 'wire' (straight tension line)
       ropeBreakable: true,
       ropeStrength: 'normal', // 'weak' | 'normal' | 'strong'
@@ -227,6 +242,8 @@ class KineticLabApp {
     this.hoveredBody = null;
     this.selectedBodies = new Set();
     this.selectedBody = null;
+    this.selectedConstraint = null;
+    this.drillDownCandidate = null;
     this.favDrag = null;
     this.shiftDown = false;
     this.toastTimer = null;
@@ -758,12 +775,18 @@ class KineticLabApp {
         this.toolOpts.bombTimer,
         (v) => (this.toolOpts.bombTimer = v)
       );
-      addRange('威力', 0.6, 2.2, 0.1, this.toolOpts.bombPower, (v) => `${v.toFixed(1)}x`, (v) => {
+      addRange('威力', 0.4, 3.0, 0.1, this.toolOpts.bombPower, (v) => `${v.toFixed(1)}x`, (v) => {
         this.toolOpts.bombPower = v;
       });
+      addRange('範囲', 80, 600, 10, this.toolOpts.bombRadius, (v) => `${Math.round(v)}px`, (v) => {
+        this.toolOpts.bombRadius = v;
+      });
     } else if (t === 'tnt') {
-      addRange('爆発威力', 0.6, 2.2, 0.1, this.toolOpts.tntPower, (v) => `${v.toFixed(1)}x`, (v) => {
+      addRange('威力', 0.4, 3.0, 0.1, this.toolOpts.tntPower, (v) => `${v.toFixed(1)}x`, (v) => {
         this.toolOpts.tntPower = v;
+      });
+      addRange('範囲', 80, 600, 10, this.toolOpts.tntRadius, (v) => `${Math.round(v)}px`, (v) => {
+        this.toolOpts.tntRadius = v;
       });
       addChips(
         'サイズ',
@@ -776,15 +799,21 @@ class KineticLabApp {
         (v) => (this.toolOpts.tntSize = v)
       );
     } else if (t === 'boom') {
-      addRange('爆風威力', 0.6, 2.4, 0.1, this.toolOpts.boomPower, (v) => `${v.toFixed(1)}x`, (v) => {
+      addRange('威力', 0.4, 3.0, 0.1, this.toolOpts.boomPower, (v) => `${v.toFixed(1)}x`, (v) => {
         this.toolOpts.boomPower = v;
+      });
+      addRange('範囲', 80, 600, 10, this.toolOpts.boomRadius, (v) => `${Math.round(v)}px`, (v) => {
+        this.toolOpts.boomRadius = v;
       });
     } else if (t === 'mine') {
       addRange('起動遅延', 0.2, 2.0, 0.1, this.toolOpts.mineArmDelay, (v) => `${v.toFixed(1)}s`, (v) => {
         this.toolOpts.mineArmDelay = v;
       });
-      addRange('威力', 0.6, 2.0, 0.1, this.toolOpts.minePower, (v) => `${v.toFixed(1)}x`, (v) => {
+      addRange('威力', 0.4, 3.0, 0.1, this.toolOpts.minePower, (v) => `${v.toFixed(1)}x`, (v) => {
         this.toolOpts.minePower = v;
+      });
+      addRange('範囲', 80, 600, 10, this.toolOpts.mineRadius, (v) => `${Math.round(v)}px`, (v) => {
+        this.toolOpts.mineRadius = v;
       });
     } else if (t === 'water') {
       addChips(
@@ -833,17 +862,34 @@ class KineticLabApp {
       addRange('反発係数', 0, 1.0, 0.05, this.toolOpts.metalBallRestitution, (v) => v.toFixed(2), (v) => {
         this.toolOpts.metalBallRestitution = v;
       });
+    } else if (t === 'pin') {
+      addToggle('負荷で壊れる', this.toolOpts.pinBreakable, (v) => {
+        this.toolOpts.pinBreakable = v;
+      });
+      if (this.toolOpts.pinBreakable) {
+        addRange('壊れる強さ', 4, 40, 1, this.toolOpts.pinBreakStrength, (v) => `${Math.round(v)}`, (v) => {
+          this.toolOpts.pinBreakStrength = v;
+        });
+      }
+    } else if (t === 'bolt') {
+      addToggle('負荷で壊れる', this.toolOpts.boltBreakable, (v) => {
+        this.toolOpts.boltBreakable = v;
+      });
+      if (this.toolOpts.boltBreakable) {
+        addRange('壊れる強さ', 4, 40, 1, this.toolOpts.boltBreakStrength, (v) => `${Math.round(v)}`, (v) => {
+          this.toolOpts.boltBreakStrength = v;
+        });
+      }
     } else if (t === 'spring') {
-      addChips(
-        'バネ硬さ',
-        [
-          { val: 0.018, label: '柔らか' },
-          { val: 0.045, label: '標準' },
-          { val: 0.12, label: '硬め' },
-        ],
-        this.toolOpts.springStiffness,
-        (v) => (this.toolOpts.springStiffness = v)
-      );
+      addRange('強さ', 0.005, 0.25, 0.005, this.toolOpts.springStiffness, (v) => v.toFixed(3), (v) => {
+        this.toolOpts.springStiffness = v;
+      });
+      addRange('減衰', 0.0, 0.3, 0.01, this.toolOpts.springDamping, (v) => v.toFixed(2), (v) => {
+        this.toolOpts.springDamping = v;
+      });
+      addToggle('張力で千切れる', this.toolOpts.springBreakable, (v) => {
+        this.toolOpts.springBreakable = v;
+      });
     } else if (t === 'rope') {
       addChips(
         'タイプ',
@@ -1004,6 +1050,7 @@ class KineticLabApp {
 
   selectBody(body) {
     if (body?.sb?.isBoundary) body = null;
+    this.selectedConstraint = null;
     this.selectedBodies.clear();
     if (body && !body.sb?._removed) {
       this.selectedBodies.add(body);
@@ -1015,6 +1062,7 @@ class KineticLabApp {
   }
 
   selectBodies(bodies) {
+    this.selectedConstraint = null;
     this.selectedBodies.clear();
     for (const b of bodies) {
       if (b?.sb && !b.sb.isBoundary && !b.sb._removed) {
@@ -1025,7 +1073,51 @@ class KineticLabApp {
     this._renderInspector();
   }
 
+  selectConstraint(constraint) {
+    this.selectedBodies.clear();
+    this.selectedBody = null;
+    this.selectedConstraint = constraint && !constraint._sbRemoved ? constraint : null;
+    this._renderInspector();
+  }
+
+  _getGroupMembers(groupId) {
+    if (!groupId) return [];
+    const members = [];
+    for (const b of Composite.allBodies(this.engine.world)) {
+      if (b.sb && !b.sb._removed && b.sb.groupId === groupId) {
+        members.push(b);
+      }
+    }
+    return members;
+  }
+
+  groupSelectedBodies() {
+    if (this.selectedBodies.size < 2) return;
+    const gid = genGroupId();
+    for (const b of this.selectedBodies) {
+      b.sb.groupId = gid;
+      b.sb.groupName = 'カスタムグループ';
+    }
+    this.showToast(`${this.selectedBodies.size}個の物体をグループ化しました`);
+    this._renderInspector();
+  }
+
+  ungroupSelectedBodies() {
+    if (this.selectedBodies.size === 0) return;
+    for (const b of this.selectedBodies) {
+      b.sb.groupId = null;
+      b.sb.groupName = null;
+    }
+    this.showToast('グループ化を解除しました');
+    this._renderInspector();
+  }
+
   _pruneSelectedBodies() {
+    if (this.selectedConstraint && this.selectedConstraint._sbRemoved) {
+      this.selectedConstraint = null;
+      this._renderInspector();
+      return;
+    }
     let changed = false;
     for (const b of this.selectedBodies) {
       if (!b?.sb || b.sb._removed) {
@@ -1039,8 +1131,177 @@ class KineticLabApp {
     }
   }
 
+  _renderConstraintInspector(c) {
+    const panel = document.getElementById('inspector');
+    const sb = c.sb || {};
+    const kind = sb.kind;
+    panel.classList.remove('hidden');
+
+    const titleMap = {
+      spring: 'バネ',
+      rope: '直線ワイヤー',
+      pin: '軸ピン',
+      motorPin: 'モーター軸ピン',
+      bolt: '固定ボルト',
+    };
+    document.getElementById('insp-title').textContent = titleMap[kind] || '接続制約';
+    document.getElementById('insp-subtitle').textContent = 'Delete で削除 · 設定を編集可';
+
+    const container = document.getElementById('insp-body');
+    container.innerHTML = '';
+
+    const addToggleRow = (label, value, onToggle) => {
+      const row = document.createElement('div');
+      row.className = 'insp-row-inline';
+      row.innerHTML = `<span class="insp-label">${label}</span>`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `insp-toggle${value ? ' on' : ''}`;
+      btn.textContent = value ? 'ON' : 'OFF';
+      btn.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        onToggle(!value);
+        this._renderInspector();
+      });
+      row.appendChild(btn);
+      container.appendChild(row);
+    };
+
+    const addRangeRow = (label, min, max, step, value, fmt, onChange) => {
+      const row = document.createElement('div');
+      row.className = 'insp-row';
+      const head = document.createElement('div');
+      head.className = 'insp-label';
+      const valSpan = document.createElement('span');
+      valSpan.className = 'insp-num';
+      valSpan.textContent = fmt(value);
+      head.innerHTML = `<span>${label}</span>`;
+      head.appendChild(valSpan);
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.className = 'insp-range';
+      input.min = min;
+      input.max = max;
+      input.step = step;
+      input.value = value;
+      input.addEventListener('input', () => {
+        const v = parseFloat(input.value);
+        valSpan.textContent = fmt(v);
+        onChange(v);
+      });
+      row.appendChild(head);
+      row.appendChild(input);
+      container.appendChild(row);
+    };
+
+    if (kind === 'spring') {
+      addRangeRow('強さ (バネ定数)', 0.005, 0.25, 0.005, c.stiffness, (v) => v.toFixed(3), (v) => {
+        c.stiffness = v;
+      });
+      addRangeRow('減衰 (ダンピング)', 0.0, 0.3, 0.01, c.damping || 0, (v) => v.toFixed(2), (v) => {
+        c.damping = v;
+      });
+      addRangeRow('自然長', 10, 500, 2, c.length, (v) => `${Math.round(v)}px`, (v) => {
+        c.length = v;
+      });
+      const fitRow = document.createElement('div');
+      fitRow.className = 'insp-row-inline';
+      fitRow.innerHTML = '<span class="insp-label">現在の長さに揃える</span>';
+      const fitBtn = document.createElement('button');
+      fitBtn.type = 'button';
+      fitBtn.className = 'insp-toggle';
+      fitBtn.textContent = '現在距離';
+      fitBtn.addEventListener('click', () => {
+        const pA = this.renderer.constraintPointWorld(c, 'A');
+        const pB = this.renderer.constraintPointWorld(c, 'B');
+        if (pA && pB) {
+          c.length = Math.max(10, Math.round(Math.hypot(pB.x - pA.x, pB.y - pA.y)));
+          this._renderInspector();
+        }
+      });
+      fitRow.appendChild(fitBtn);
+      container.appendChild(fitRow);
+
+      addToggleRow('張力で千切れる', Boolean(sb.breakable), (next) => {
+        sb.breakable = next;
+      });
+      if (sb.breakable) {
+        addRangeRow('破断伸び強度', 20, 400, 10, sb.breakStretch ?? 180, (v) => `${Math.round(v)}px`, (v) => {
+          sb.breakStretch = v;
+        });
+      }
+      return;
+    }
+
+    if (kind === 'rope') {
+      addRangeRow('長さ', 10, 600, 2, c.length, (v) => `${Math.round(v)}px`, (v) => {
+        c.length = v;
+      });
+      addToggleRow('張力で千切れる', Boolean(sb.breakable), (next) => {
+        sb.breakable = next;
+      });
+      if (sb.breakable) {
+        addRangeRow('破断強度', 6, 60, 2, sb.breakStretch ?? 18, (v) => `${Math.round(v)}`, (v) => {
+          sb.breakStretch = v;
+        });
+      }
+      return;
+    }
+
+    if (kind === 'pin' || kind === 'motorPin') {
+      const targetBody =
+        (c.bodyB && !c.bodyB.isStatic && c.bodyB) || (c.bodyA && !c.bodyA.isStatic && c.bodyA) || null;
+      if (targetBody?.sb) {
+        addRangeRow(
+          '軸モーター速度',
+          -16,
+          16,
+          0.5,
+          targetBody.sb.motorRadPerSec || 0,
+          (v) => `${v.toFixed(1)} rad/s`,
+          (v) => {
+            targetBody.sb.motorRadPerSec = v;
+          }
+        );
+      }
+      addToggleRow('負荷で壊れる', Boolean(sb.breakable), (next) => {
+        sb.breakable = next;
+      });
+      if (sb.breakable) {
+        addRangeRow('壊れる強さ', 4, 40, 1, sb.breakStretch ?? 14, (v) => `${Math.round(v)}`, (v) => {
+          sb.breakStretch = v;
+        });
+      }
+      return;
+    }
+
+    if (kind === 'bolt') {
+      addToggleRow('負荷で壊れる', Boolean(sb.breakable), (next) => {
+        sb.breakable = next;
+        if (sb.companion?.sb) sb.companion.sb.breakable = next;
+      });
+      if (sb.breakable) {
+        addRangeRow('壊れる強さ', 4, 40, 1, sb.breakStretch ?? 14, (v) => `${Math.round(v)}`, (v) => {
+          sb.breakStretch = v;
+          if (sb.companion?.sb) sb.companion.sb.breakStretch = v;
+        });
+      }
+    }
+  }
+
   _renderInspector() {
     const panel = document.getElementById('inspector');
+    if (this.selectedConstraint) {
+      if (this.selectedConstraint._sbRemoved) {
+        this.selectedConstraint = null;
+        panel.classList.add('hidden');
+        return;
+      }
+      this._renderConstraintInspector(this.selectedConstraint);
+      return;
+    }
+
     for (const b of this.selectedBodies) {
       if (!b?.sb || b.sb._removed) this.selectedBodies.delete(b);
     }
@@ -1054,9 +1315,17 @@ class KineticLabApp {
     if (this.selectedBodies.size > 1) {
       this.selectedBody = null;
       const list = [...this.selectedBodies];
+      const firstGid = list[0]?.sb?.groupId;
+      const isSingleGroup = Boolean(firstGid) && list.every((b) => b.sb.groupId === firstGid);
+      const groupTitle = isSingleGroup
+        ? `グループ: ${list[0].sb.groupName || 'カスタム'} (${list.length}個)`
+        : `複数選択 (${list.length}個)`;
+
       panel.classList.remove('hidden');
-      document.getElementById('insp-title').textContent = `複数選択 (${list.length}個)`;
-      document.getElementById('insp-subtitle').textContent = '一括操作 · D 複製 / Delete 削除';
+      document.getElementById('insp-title').textContent = groupTitle;
+      document.getElementById('insp-subtitle').textContent = isSingleGroup
+        ? 'パーツ再クリックで個別編集 · Delete 全削除'
+        : '一括操作 · D 複製 / Delete 削除';
 
       const container = document.getElementById('insp-body');
       container.innerHTML = '';
@@ -1068,10 +1337,10 @@ class KineticLabApp {
         const grp = document.createElement('div');
         grp.style.display = 'flex';
         grp.style.gap = '4px';
-        for (const [text, onClick] of buttons) {
+        for (const [text, onClick, isActive] of buttons) {
           const b = document.createElement('button');
           b.type = 'button';
-          b.className = 'insp-toggle';
+          b.className = `insp-toggle${isActive ? ' on' : ''}`;
           b.textContent = text;
           b.addEventListener('click', () => {
             this.sound.unlock();
@@ -1084,6 +1353,13 @@ class KineticLabApp {
         row.appendChild(grp);
         container.appendChild(row);
       };
+
+      // Group / Ungroup controls
+      if (isSingleGroup) {
+        addBatchButtons('グループ', [['グループ解除', () => this.ungroupSelectedBodies(), true]]);
+      } else {
+        addBatchButtons('グループ', [['グループ化', () => this.groupSelectedBodies(), false]]);
+      }
 
       const addBatchRange = (label, min, max, step, initVal, fmt, onChange) => {
         const row = document.createElement('div');
@@ -1226,6 +1502,26 @@ class KineticLabApp {
       container.appendChild(row);
     };
 
+    if (sb.groupId) {
+      const members = this._getGroupMembers(sb.groupId);
+      if (members.length > 1) {
+        const gRow = document.createElement('div');
+        gRow.className = 'insp-row-inline';
+        gRow.innerHTML = `<span class="insp-label">所属グループ</span>`;
+        const gBtn = document.createElement('button');
+        gBtn.type = 'button';
+        gBtn.className = 'insp-toggle on';
+        gBtn.textContent = `全体を選択 (${members.length})`;
+        gBtn.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          this.selectBodies(members);
+        });
+        gRow.appendChild(gBtn);
+        container.appendChild(gRow);
+      }
+    }
+
     // Static / Dynamic lock (skip gears since gears use center axle)
     if (sb.kind !== 'gear' && sb.kind !== 'blackhole' && sb.kind !== 'spawner') {
       addToggleRow('空間に固定 (Static)', body.isStatic, (next) => {
@@ -1320,6 +1616,32 @@ class KineticLabApp {
       addToggleRow('レーザー照射', sb.laserActive, (next) => {
         sb.laserActive = next;
       });
+    }
+
+    if (sb.explosive) {
+      addRangeRow(
+        '爆発威力',
+        0.4,
+        3.0,
+        0.1,
+        sb.blastPower ?? 1.0,
+        (v) => `${v.toFixed(1)}x`,
+        (v) => {
+          sb.blastPower = v;
+          sb.blastImpulse = (sb.kind === 'bomb' ? 18 : sb.kind === 'mine' ? 19 : 17) * v;
+        }
+      );
+      addRangeRow(
+        '爆風範囲',
+        80,
+        600,
+        10,
+        sb.blastRadius ?? 210,
+        (v) => `${Math.round(v)}px`,
+        (v) => {
+          sb.blastRadius = v;
+        }
+      );
     }
 
     if (sb.kind === 'bomb') {
@@ -1514,6 +1836,15 @@ class KineticLabApp {
   }
 
   deleteSelected() {
+    if (this.selectedConstraint) {
+      const c = this.selectedConstraint;
+      this.selectedConstraint = null;
+      this.sim.removeConstraintSafely(c);
+      this.sound.playSnap();
+      this._renderInspector();
+      this.showToast('制約を削除しました');
+      return;
+    }
     if (this.selectedBodies.size === 0) return;
     const list = [...this.selectedBodies];
     this.selectBody(null);
@@ -1733,7 +2064,7 @@ class KineticLabApp {
         this.sound.unlock();
         this.duplicateSelected();
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (this.selectedBodies.size > 0) {
+        if (this.selectedConstraint || this.selectedBodies.size > 0) {
           e.preventDefault();
           this.deleteSelected();
         }
@@ -1817,8 +2148,15 @@ class KineticLabApp {
 
       if (e.button !== 0) return;
 
-      // In Select/Grab tool: dragging on empty space pans the camera; clicking empty space deselects
+      // In Select/Grab tool: check clickable constraints (pins/bolts/springs/wires) FIRST, then bodies;
+      // dragging on empty space pans the camera; clicking empty space deselects.
       if (this.activeTool === 'grab') {
+        const hitConstraint = this._queryConstraintAt(worldPt);
+        if (hitConstraint) {
+          this.selectConstraint(hitConstraint);
+          this.sound.playClick();
+          return;
+        }
         const target = this._queryBodyAt(worldPt, true);
         if (!target) {
           this._startPan(sx, sy, true);
@@ -1973,6 +2311,16 @@ class KineticLabApp {
         }
       }
       if (this.isPointerDown) {
+        if (this.drillDownCandidate) {
+          const d = Math.hypot(
+            this.mouseWorld.x - this.drillDownCandidate.startWorld.x,
+            this.mouseWorld.y - this.drillDownCandidate.startWorld.y
+          );
+          if (d < 4 / Math.max(0.4, this.renderer.camera.zoom)) {
+            this.selectBody(this.drillDownCandidate.target);
+          }
+          this.drillDownCandidate = null;
+        }
         this._onPrimaryUp(this.mouseWorld);
         this.isPointerDown = false;
       }
@@ -2040,9 +2388,72 @@ class KineticLabApp {
     return null;
   }
 
+  _distPointToSegment(pt, a, b) {
+    const vx = b.x - a.x;
+    const vy = b.y - a.y;
+    const lenSq = vx * vx + vy * vy;
+    if (lenSq < 1e-6) return Math.hypot(pt.x - a.x, pt.y - a.y);
+    const t = Math.max(0, Math.min(1, ((pt.x - a.x) * vx + (pt.y - a.y) * vy) / lenSq));
+    return Math.hypot(pt.x - (a.x + vx * t), pt.y - (a.y + vy * t));
+  }
+
+  _constraintAnchorCenter(c) {
+    const kind = c.sb?.kind;
+    if (kind === 'bolt') {
+      const p1 = this.renderer.constraintPointWorld(c, 'B');
+      const p2 = c.sb.companion ? this.renderer.constraintPointWorld(c.sb.companion, 'B') : p1;
+      if (!p1 || !p2) return null;
+      return { x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5 };
+    }
+    return this.renderer.constraintPointWorld(c, 'B') || this.renderer.constraintPointWorld(c, 'A');
+  }
+
+  // Click-select pins, bolts, springs, and straight wire ropes directly!
+  _queryConstraintAt(worldPt) {
+    const constraints = Composite.allConstraints(this.engine.world);
+    const pinHitR = 13 / Math.max(0.4, this.renderer.camera.zoom);
+    const lineHitR = 10 / Math.max(0.4, this.renderer.camera.zoom);
+
+    // Priority 1: Pin / MotorPin / Bolt heads (always selectable even on top of bodies)
+    for (let i = constraints.length - 1; i >= 0; i--) {
+      const c = constraints[i];
+      const kind = c.sb?.kind;
+      if (kind !== 'pin' && kind !== 'motorPin' && kind !== 'bolt') continue;
+      const center = this._constraintAnchorCenter(c);
+      if (center && Math.hypot(worldPt.x - center.x, worldPt.y - center.y) <= pinHitR) {
+        return c;
+      }
+    }
+
+    // Priority 2: Springs & straight wire ropes (segment distance)
+    for (let i = constraints.length - 1; i >= 0; i--) {
+      const c = constraints[i];
+      const kind = c.sb?.kind;
+      if (kind !== 'spring' && kind !== 'rope') continue;
+      const pA = this.renderer.constraintPointWorld(c, 'A');
+      const pB = this.renderer.constraintPointWorld(c, 'B');
+      if (!pA || !pB) continue;
+      if (this._distPointToSegment(worldPt, pA, pB) <= lineHitR) {
+        return c;
+      }
+    }
+    return null;
+  }
+
   _eraseAt(worldPt) {
     // Also erase water particles inside eraser radius
     const erasedDrops = this.water.eraseAt(worldPt.x, worldPt.y, 40);
+
+    // Allow right-clicking directly on pins/bolts/springs/wires to cut them cleanly first
+    const hitC = this._queryConstraintAt(worldPt);
+    if (hitC) {
+      if (this.selectedConstraint === hitC) this.selectConstraint(null);
+      const ctr = this._constraintAnchorCenter(hitC) || worldPt;
+      this.sim.removeConstraintSafely(hitC);
+      this.vfx.spawnRing(ctr.x, ctr.y, '#fbbf24', 22);
+      this.sound.playSnap();
+      return;
+    }
 
     const target = this._queryBodyAt(worldPt, true);
     if (target && !target.sb?.isBoundary) {
@@ -2063,26 +2474,6 @@ class KineticLabApp {
       return;
     }
 
-    const constraints = Composite.allConstraints(this.engine.world);
-    for (let i = constraints.length - 1; i >= 0; i--) {
-      const c = constraints[i];
-      if (!c.sb) continue;
-      const pA = this.renderer.constraintPointWorld(c, 'A');
-      const pB = this.renderer.constraintPointWorld(c, 'B');
-      if (!pA || !pB) continue;
-      const midX = (pA.x + pB.x) * 0.5;
-      const midY = (pA.y + pB.y) * 0.5;
-      if (
-        Math.hypot(worldPt.x - midX, worldPt.y - midY) < 26 ||
-        Math.hypot(worldPt.x - pA.x, worldPt.y - pA.y) < 18 ||
-        Math.hypot(worldPt.x - pB.x, worldPt.y - pB.y) < 18
-      ) {
-        this.sim.removeConstraintSafely(c);
-        this.sound.playClick();
-        return;
-      }
-    }
-
     if (erasedDrops > 0) {
       this.vfx.spawnRing(worldPt.x, worldPt.y, '#38bdf8', 24);
     }
@@ -2091,34 +2482,54 @@ class KineticLabApp {
   _executeClickTool(tool, pt) {
     if (tool === 'boom') {
       const pwr = this.toolOpts.boomPower;
-      this.sim.detonate(pt.x, pt.y, Math.round(210 * Math.pow(pwr, 0.7)), 19 * pwr, pwr);
+      this.sim.detonate(pt.x, pt.y, this.toolOpts.boomRadius, 19 * pwr, pwr);
       return;
     }
 
-    if (tool === 'pin') {
+    if (tool === 'pin' || tool === 'bolt') {
       let p = this._snapPt(pt);
       const all = Composite.allBodies(this.engine.world).filter((b) => !b.sb?.isBoundary);
       const hits = Query.point(all, p).map((h) => h.sbParent || h.parent || h);
       const unique = [...new Set(hits)];
 
-      // Auto-center axle pins onto circular bodies (wheels/balls/gears) when clicked near center
-      const circleHit = unique.find(
-        (b) => b.sb?.radius && Math.hypot(p.x - b.position.x, p.y - b.position.y) < b.sb.radius * 0.45
-      );
-      if (circleHit) {
-        p = { x: circleHit.position.x, y: circleHit.position.y };
-      }
-
-      if (unique.length >= 2) {
-        createPinConstraint(this.engine.world, unique[0], p, unique[1], p);
-        this.sound.playAttach();
-        this.vfx.spawnRing(p.x, p.y, '#e2e8f0', 28);
-        this.showToast('2物体を軸ピンで結合（干渉回避 ON）');
-      } else if (unique.length === 1 && !unique[0].isStatic) {
-        createPinConstraint(this.engine.world, null, p, unique[0], p);
-        this.sound.playAttach();
-        this.vfx.spawnRing(p.x, p.y, '#e2e8f0', 28);
-        this.showToast('軸ピンで固定（インスペクタからモーター駆動可）');
+      if (tool === 'pin') {
+        const circleHit = unique.find(
+          (b) => b.sb?.radius && Math.hypot(p.x - b.position.x, p.y - b.position.y) < b.sb.radius * 0.45
+        );
+        if (circleHit) {
+          p = { x: circleHit.position.x, y: circleHit.position.y };
+        }
+        const pinOpts = {
+          breakable: this.toolOpts.pinBreakable,
+          breakStretch: this.toolOpts.pinBreakStrength,
+        };
+        if (unique.length >= 2) {
+          createPinConstraint(this.engine.world, unique[0], p, unique[1], p, pinOpts);
+          this.sound.playAttach();
+          this.vfx.spawnRing(p.x, p.y, '#e2e8f0', 28);
+          this.showToast('2物体を軸ピンで結合（干渉回避 ON）');
+        } else if (unique.length === 1 && !unique[0].isStatic) {
+          createPinConstraint(this.engine.world, null, p, unique[0], p, pinOpts);
+          this.sound.playAttach();
+          this.vfx.spawnRing(p.x, p.y, '#e2e8f0', 28);
+          this.showToast('軸ピンで固定（ピン選択または物体選択で編集可）');
+        }
+      } else {
+        const boltOpts = {
+          breakable: this.toolOpts.boltBreakable,
+          breakStretch: this.toolOpts.boltBreakStrength,
+        };
+        if (unique.length >= 2) {
+          createBoltConstraint(this.engine.world, unique[0], p, unique[1], p, boltOpts);
+          this.sound.playAttach();
+          this.vfx.spawnRing(p.x, p.y, '#94a3b8', 28);
+          this.showToast('2物体を固定ボルトで剛結（回転ロック）');
+        } else if (unique.length === 1 && !unique[0].isStatic) {
+          createBoltConstraint(this.engine.world, null, p, unique[0], p, boltOpts);
+          this.sound.playAttach();
+          this.vfx.spawnRing(p.x, p.y, '#94a3b8', 28);
+          this.showToast('固定ボルトで空間に剛結（回転ロック）');
+        }
       }
       return;
     }
@@ -2135,8 +2546,21 @@ class KineticLabApp {
         this.selectBody(null);
         return;
       }
+
+      const gid = target.sb?.groupId;
       const inExistingMulti = this.selectedBodies.size > 1 && this.selectedBodies.has(target);
-      if (!inExistingMulti) {
+      this.drillDownCandidate = null;
+      if (gid && !inExistingMulti) {
+        const members = this._getGroupMembers(gid);
+        if (members.length > 1) {
+          this.selectBodies(members);
+        } else {
+          this.selectBody(target);
+        }
+      } else if (inExistingMulti) {
+        // Clicking an already-selected group member without dragging drills down to edit that single part!
+        this.drillDownCandidate = { target, startWorld: { x: pt.x, y: pt.y } };
+      } else {
         this.selectBody(target);
       }
 
@@ -2146,7 +2570,7 @@ class KineticLabApp {
           x: pt.x - target.position.x,
           y: pt.y - target.position.y,
         };
-        if (inExistingMulti) {
+        if (this.selectedBodies.size > 1 && this.selectedBodies.has(target)) {
           this.pausedGrabGroup = [...this.selectedBodies];
         }
       } else {
@@ -2207,14 +2631,12 @@ class KineticLabApp {
       if (this.dragStartBody && this.dragStartBody === endBody) return;
 
       if (tool === 'spring') {
-        createSpringConstraint(
-          this.engine.world,
-          this.dragStartBody,
-          start,
-          endBody,
-          endPt,
-          this.toolOpts.springStiffness
-        );
+        createSpringConstraint(this.engine.world, this.dragStartBody, start, endBody, endPt, {
+          stiffness: this.toolOpts.springStiffness,
+          damping: this.toolOpts.springDamping,
+          breakable: this.toolOpts.springBreakable,
+          breakStretch: this.toolOpts.springBreakStretch,
+        });
       } else if (this.toolOpts.ropeStyle === 'wire') {
         if (!this.dragStartBody && !endBody) return;
         const breakStretch =
@@ -2404,18 +2826,31 @@ class KineticLabApp {
         Composite.add(world, createDomino(pt.x, pt.y));
         break;
       case 'tnt':
-        Composite.add(world, createTNT(pt.x, pt.y, this.toolOpts.tntSize, { power: this.toolOpts.tntPower }));
+        Composite.add(
+          world,
+          createTNT(pt.x, pt.y, this.toolOpts.tntSize, {
+            power: this.toolOpts.tntPower,
+            radius: this.toolOpts.tntRadius,
+          })
+        );
         break;
       case 'bomb':
         Composite.add(
           world,
-          createTimedBomb(pt.x, pt.y, 22, this.toolOpts.bombTimer, { power: this.toolOpts.bombPower })
+          createTimedBomb(pt.x, pt.y, 22, this.toolOpts.bombTimer, {
+            power: this.toolOpts.bombPower,
+            radius: this.toolOpts.bombRadius,
+          })
         );
         break;
       case 'mine':
         Composite.add(
           world,
-          createMine(pt.x, pt.y, { armDelay: this.toolOpts.mineArmDelay, power: this.toolOpts.minePower })
+          createMine(pt.x, pt.y, {
+            armDelay: this.toolOpts.mineArmDelay,
+            power: this.toolOpts.minePower,
+            radius: this.toolOpts.mineRadius,
+          })
         );
         break;
       case 'blackhole':
@@ -2448,7 +2883,7 @@ class KineticLabApp {
       this.fpsFrames = 0;
       this.fpsAccum = 0;
       this._updateHUD();
-      if (this.selectedBodies.size > 0) {
+      if (this.selectedConstraint || this.selectedBodies.size > 0) {
         this._pruneSelectedBodies();
       }
     }
@@ -2515,6 +2950,8 @@ class KineticLabApp {
       hoveredBody: this.hoveredBody,
       selectedBody: this.selectedBody,
       selectedBodies: this.selectedBodies,
+      selectedConstraint: this.selectedConstraint,
+      boomRadius: this.toolOpts.boomRadius,
       isRightErasing: this.isRightErasing,
       boxSelect: this.boxSelectStart
         ? {
