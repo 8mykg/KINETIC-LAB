@@ -616,6 +616,19 @@ html, body {
   gap: 5px;
 }
 
+.fav-list .tool-btn {
+  cursor: grab;
+}
+
+.fav-list .tool-btn.fav-dragging {
+  cursor: grabbing;
+  border-color: #fbbf24;
+  background: rgba(251, 191, 36, 0.22);
+  box-shadow: 0 0 16px rgba(251, 191, 36, 0.38);
+  transform: scale(1.06);
+  z-index: 5;
+}
+
 .fav-empty {
   font-size: 10px;
   color: var(--text-muted);

@@ -242,7 +242,7 @@ export class SandboxRenderer {
   _drawBody(ctx, body, uiState) {
     const sb = body.sb;
     const isHoveredErase = uiState?.tool === 'erase' && uiState.hoveredBody === body;
-    const isSelected = uiState?.selectedBody === body;
+    const isSelected = Boolean(uiState?.selectedBodies?.has(body));
 
     ctx.save();
 
@@ -417,6 +417,8 @@ export class SandboxRenderer {
   }
 
   _drawBeltLink(ctx, body, isSelected, isHoveredErase) {
+    const sb = body.sb;
+    const toothed = sb.toothed !== false;
     const parts = body.parts.length > 1 ? body.parts.slice(1) : [body];
     for (let pIdx = 0; pIdx < parts.length; pIdx++) {
       const verts = parts[pIdx].vertices;
@@ -425,7 +427,7 @@ export class SandboxRenderer {
       ctx.moveTo(verts[0].x, verts[0].y);
       for (let i = 1; i < verts.length; i++) ctx.lineTo(verts[i].x, verts[i].y);
       ctx.closePath();
-      ctx.fillStyle = isLug ? '#475569' : '#1e293b';
+      ctx.fillStyle = isLug ? '#475569' : toothed ? '#1e293b' : '#2b394e';
       ctx.fill();
       ctx.strokeStyle = isHoveredErase
         ? '#ff3b5c'
@@ -433,8 +435,10 @@ export class SandboxRenderer {
         ? '#38bdf8'
         : isLug
         ? '#fbbf24'
-        : '#64748b';
-      ctx.lineWidth = isHoveredErase ? 2.2 : 1.3;
+        : toothed
+        ? '#64748b'
+        : '#38bdf8';
+      ctx.lineWidth = isHoveredErase ? 2.2 : isSelected ? 2 : 1.3;
       ctx.stroke();
     }
   }
@@ -1245,15 +1249,21 @@ export class SandboxRenderer {
       } else if (tool === 'belt') {
         const g1 = uiState.beltStartGear;
         const g2 = uiState.beltEndGear;
+        const toothed = uiState.beltToothed !== false;
+        const pulleyRad = (b) => {
+          if (!b) return 34;
+          if (b.sb.kind === 'gear') return (b.sb.pitchRadius || b.sb.radius * 0.85) + (toothed ? 10 : 12);
+          return (b.sb.radius || 28) + 6;
+        };
         const c1 = g1 ? g1.position : start;
-        const r1 = g1 ? (g1.sb.pitchRadius || g1.sb.radius * 0.85) + 10 : 34;
+        const r1 = pulleyRad(g1);
         const c2 = g2 ? g2.position : end;
-        const r2 = g2 ? (g2.sb.pitchRadius || g2.sb.radius * 0.85) + 10 : 34;
+        const r2 = pulleyRad(g2);
         const loop = computeBeltLoopPoints(c1, r1, c2, r2, 14);
         if (loop && loop.pts.length > 2) {
-          ctx.strokeStyle = '#fbbf24';
+          ctx.strokeStyle = toothed ? '#fbbf24' : '#38bdf8';
           ctx.lineWidth = 5;
-          ctx.setLineDash([8, 4]);
+          ctx.setLineDash(toothed ? [8, 4] : []);
           ctx.beginPath();
           ctx.moveTo(loop.pts[0].x, loop.pts[0].y);
           for (let i = 1; i < loop.pts.length; i++) {
@@ -1262,7 +1272,6 @@ export class SandboxRenderer {
           ctx.closePath();
           ctx.stroke();
           ctx.setLineDash([]);
-          // Highlight snapped gears
           for (const g of [g1, g2]) {
             if (!g) continue;
             ctx.strokeStyle = '#38bdf8';
@@ -1273,7 +1282,8 @@ export class SandboxRenderer {
           }
           const midX = (c1.x + c2.x) * 0.5;
           const midY = Math.min(c1.y - r1, c2.y - r2);
-          this._drawDimensionTag(ctx, midX, midY, `ベルト ${loop.linkCount}節`);
+          const lbl = toothed ? '歯付きベルト' : 'フラットベルト';
+          this._drawDimensionTag(ctx, midX, midY, `${lbl} ${loop.linkCount}節`);
         }
       } else if (tool === 'ball' || tool === 'metalBall') {
         const r = Math.hypot(end.x - start.x, end.y - start.y);
@@ -1371,6 +1381,41 @@ export class SandboxRenderer {
         const deg = Math.round((angle * 180) / Math.PI);
         this._drawDimensionTag(ctx, start.x, start.y - 12, `${deg}°`);
       }
+      ctx.restore();
+    }
+
+    // Shift + Drag box selection marquee (Select / Grab tool)
+    if (uiState.boxSelect) {
+      const { start, end, count } = uiState.boxSelect;
+      const rx = Math.min(start.x, end.x);
+      const ry = Math.min(start.y, end.y);
+      const rw = Math.abs(end.x - start.x);
+      const rh = Math.abs(end.y - start.y);
+      ctx.save();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.6 / this.camera.zoom;
+      ctx.setLineDash([6 / this.camera.zoom, 4 / this.camera.zoom]);
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.setLineDash([]);
+      if (rw > 14 || rh > 14) {
+        this._drawDimensionTag(ctx, rx + rw / 2, ry, `範囲選択: ${count}個`);
+      }
+      ctx.restore();
+    }
+
+    // Active right-click drag eraser reticle
+    if (uiState.isRightErasing && uiState.mouseWorld) {
+      const m = uiState.mouseWorld;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(244, 63, 94, 0.85)';
+      ctx.fillStyle = 'rgba(244, 63, 94, 0.16)';
+      ctx.lineWidth = 1.8 / this.camera.zoom;
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
       ctx.restore();
     }
 

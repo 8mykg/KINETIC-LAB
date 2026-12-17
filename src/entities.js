@@ -877,12 +877,15 @@ export function computeBeltLoopPoints(c1, r1, c2, r2, targetPitch = 14) {
   return { pts, linkCount, linkLen, perim };
 }
 
-// Closed-loop physical timing belt with inner meshing lugs at 28px pitch (matches GEAR_TOOTH_PITCH!)
+// Closed-loop physical belt:
+// - toothed: true  -> timing belt with inner meshing lugs at 28px pitch (matches GEAR_TOOTH_PITCH)
+// - toothed: false -> smooth flat belt / closed rope loop for friction pulley drives
 export function createTimingBelt(world, c1, r1, c2, r2, opts = {}) {
   const loop = computeBeltLoopPoints(c1, r1, c2, r2, 14);
   if (!loop) return null;
 
   const { pts, linkCount, linkLen } = loop;
+  const toothed = opts.toothed !== false;
   const breakable = opts.breakable !== false;
   const strength = opts.strength || 'normal';
   const breakStretch = strength === 'weak' ? 10 : strength === 'strong' ? 30 : 18;
@@ -896,12 +899,15 @@ export function createTimingBelt(world, c1, r1, c2, r2, opts = {}) {
     const mx = (p1.x + p2.x) * 0.5;
     const my = (p1.y + p2.y) * 0.5;
     const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
-    const band = Bodies.rectangle(mx, my, linkLen + 3, 7, { angle: ang, chamfer: { radius: 2 } });
+    const band = Bodies.rectangle(mx, my, linkLen + 3, toothed ? 7 : 6.5, {
+      angle: ang,
+      chamfer: { radius: 2 },
+    });
 
     let link;
-    const hasLug = i % 2 === 0;
+    const hasLug = toothed && i % 2 === 0;
     if (hasLug) {
-      // Loop winds CW in screen space (Y-down), so right-hand normal (-sin, cos) always points INWARD toward gears
+      // Loop winds CW in screen space (Y-down), so right-hand normal (-sin, cos) always points INWARD
       const inx = -Math.sin(ang);
       const iny = Math.cos(ang);
       const lug = Bodies.rectangle(mx + inx * 5.5, my + iny * 5.5, 9, 8, { angle: ang });
@@ -915,8 +921,8 @@ export function createTimingBelt(world, c1, r1, c2, r2, opts = {}) {
     } else {
       link = Body.create({
         parts: [band],
-        density: 0.0022,
-        friction: 0.9,
+        density: toothed ? 0.0022 : 0.0018,
+        friction: toothed ? 0.9 : 0.98,
         frictionAir: 0.005,
         restitution: 0.05,
       });
@@ -924,14 +930,15 @@ export function createTimingBelt(world, c1, r1, c2, r2, opts = {}) {
 
     tagBody(link, {
       kind: 'beltLink',
-      label: '駆動ベルト節',
+      label: toothed ? '歯付きベルト節' : 'フラットベルト節',
       material: 'rubber',
+      toothed,
       hasLug,
       linkLen: linkLen + 3,
       destructible: true,
       maxHp: strength === 'weak' ? 16 : strength === 'strong' ? 65 : 32,
-      color: '#1e293b',
-      accent: hasLug ? '#fbbf24' : '#38bdf8',
+      color: toothed ? '#1e293b' : '#334155',
+      accent: hasLug ? '#fbbf24' : toothed ? '#64748b' : '#38bdf8',
     });
     links.push(link);
   }

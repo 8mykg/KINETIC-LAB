@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
-  <link rel="stylesheet" href="./style.css?v=3" />
+  <link rel="stylesheet" href="./style.css?v=4" />
 </head>
 <body>
   <canvas id="sandbox-canvas"></canvas>
@@ -144,12 +144,11 @@
 
   <!-- Controls Help Pill (Bottom Right) -->
   <div class="help-pill glass-panel">
-    <span><kbd>V</kbd> 選択 / 掴む</span>
-    <span><kbd>1-6</kbd> お気に入り切替</span>
-    <span><kbd>Space</kbd> 停止 / 再生</span>
-    <span><kbd>G</kbd> スナップ　<kbd>.</kbd> コマ送り</span>
-    <span><kbd>ドラッグ中Shift</kbd> 正方形 / 15°</span>
-    <span><kbd>右クリック</kbd> 削除 / 切断</span>
+    <span><kbd>V</kbd> 選択 / 掴む　<kbd>1-6</kbd> お気に入り</span>
+    <span><kbd>選択+Shiftドラッグ</kbd> 範囲選択</span>
+    <span><kbd>作図中Shift</kbd> 正方形 / 15°</span>
+    <span><kbd>右クリック長押し</kbd> 連続消去 / 切断</span>
+    <span><kbd>Space</kbd> 停止　<kbd>G</kbd> スナップ　<kbd>.</kbd> コマ送り</span>
   </div>
 
   <!-- Toast feedback -->
@@ -159,17 +158,17 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/audio.js": "./src/audio.js?v=3",
-      "./src/entities.js": "./src/entities.js?v=3",
-      "./src/icons.js": "./src/icons.js?v=3",
-      "./src/presets.js": "./src/presets.js?v=3",
-      "./src/renderer.js": "./src/renderer.js?v=3",
-      "./src/simulation.js": "./src/simulation.js?v=3",
-      "./src/vfx.js": "./src/vfx.js?v=3",
-      "./src/water.js": "./src/water.js?v=3"
+      "./src/audio.js": "./src/audio.js?v=4",
+      "./src/entities.js": "./src/entities.js?v=4",
+      "./src/icons.js": "./src/icons.js?v=4",
+      "./src/presets.js": "./src/presets.js?v=4",
+      "./src/renderer.js": "./src/renderer.js?v=4",
+      "./src/simulation.js": "./src/simulation.js?v=4",
+      "./src/vfx.js": "./src/vfx.js?v=4",
+      "./src/water.js": "./src/water.js?v=4"
     }
   }
   </script>
-  <script type="module" src="./src/main.js?v=3"></script>
+  <script type="module" src="./src/main.js?v=4"></script>
 </body>
 </html>
