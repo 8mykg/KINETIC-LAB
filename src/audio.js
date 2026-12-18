@@ -9,6 +9,8 @@ export class SoundEngine {
     this.lastImpactTime = 0;
     this.lastLaserTime = 0;
     this.lastThrusterTime = 0;
+    this.lastSizzleTime = 0;
+    this.lastFireTime = 0;
     this.activeVoices = 0;
     this.maxVoices = 24;
   }
@@ -393,6 +395,52 @@ export class SoundEngine {
     oGain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.1);
+  }
+
+  playSizzle(intensity = 0.6) {
+    if (!this._canPlay() || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastSizzleTime < 0.08) return;
+    this.lastSizzleTime = now;
+    this._trackVoice(0.16);
+
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(2600 + Math.random() * 1400, now);
+    const gain = this.ctx.createGain();
+    const vol = Math.min(0.24, 0.08 + intensity * 0.14);
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    noise.connect(hp);
+    hp.connect(gain);
+    gain.connect(this.masterGain);
+    noise.start(now);
+    noise.stop(now + 0.15);
+  }
+
+  playFireTick(isCooler = false) {
+    if (!this._canPlay() || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastFireTime < 0.075) return;
+    this.lastFireTime = now;
+    this._trackVoice(0.11);
+
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(isCooler ? 2200 + Math.random() * 700 : 380 + Math.random() * 260, now);
+    bp.Q.value = isCooler ? 1.8 : 0.9;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(isCooler ? 0.09 : 0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+    noise.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.masterGain);
+    noise.start(now);
+    noise.stop(now + 0.1);
   }
 
   playClick() {

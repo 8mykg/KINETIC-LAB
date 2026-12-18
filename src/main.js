@@ -14,9 +14,12 @@ import {
   FIXED_MS,
   genGroupId,
   setBodyLayerMask,
+  setBodyStaticSafe,
+  mountBodyWithBolt,
   toBodyWorldOffset,
   createArenaBoundaries,
   createWoodBox,
+  createIceBlock,
   createMetalBlock,
   createGlassPane,
   createDomino,
@@ -29,6 +32,7 @@ import {
   createConveyor,
   createGear,
   createLaserEmitter,
+  createThermalEmitter,
   createSpawner,
   createThruster,
   createVoidBlock,
@@ -66,12 +70,14 @@ const TOOLS = [
   { id: 'metalBall', cat: 'materials', name: '鉄球', hint: 'ドラッグで半径指定 / 破壊力の高い重量球（水に沈む）' },
   { id: 'wall', cat: 'materials', name: '固定壁', hint: 'ドラッグで任意の長さ・角度の固定スロープや水槽壁を作図' },
   { id: 'water', cat: 'materials', name: '水', hint: 'ドラッグで水を注ぐ（容器に溜まり、木箱は浮き、歯車を水車のように回す）' },
+  { id: 'ice', cat: 'materials', name: '氷ブロック', hint: 'ドラッグで自由サイズ作図（超低摩擦・水に浮く・温めると水に融解）' },
 
   // Explosives & Destruction
   { id: 'tnt', cat: 'explosives', name: 'TNT', hint: 'クリックで配置・ドラッグで視点移動 / 衝撃・爆風・レーザーで連鎖起爆' },
   { id: 'bomb', cat: 'explosives', name: '時限爆弾', hint: 'クリックで配置・ドラッグで視点移動 / 事前バーでタイマー＆威力設定可' },
   { id: 'mine', cat: 'explosives', name: '感圧地雷', hint: 'クリックで配置・ドラッグで視点移動 / 接触を検知して即起爆' },
-  { id: 'laser', cat: 'explosives', name: 'レーザー砲', hint: 'ドラッグで照射角度を指定（木・ガラス焼灼＆TNT起爆）' },
+  { id: 'laser', cat: 'explosives', name: 'レーザー砲', hint: 'ドラッグで照射角度を指定（物体上からドラッグで自動溶接取付・Shiftで15°）' },
+  { id: 'thermal', cat: 'explosives', name: '熱源 / 冷却', hint: 'ドラッグで噴射方向を指定（バーナー加熱/延焼・冷却消火/氷結・物体上ドラッグで溶接取付）' },
   { id: 'blackhole', cat: 'explosives', name: '重力特異点', hint: 'クリックで配置・ドラッグで視点移動 / 吸引または反発する重力場' },
 
   // Gizmos
@@ -79,7 +85,7 @@ const TOOLS = [
   { id: 'belt', cat: 'gizmos', name: '駆動ベルト', hint: '2つの歯車や丸プーリー間をドラッグしてベルトを巻く（歯付き/歯なし切替可）' },
   { id: 'conveyor', cat: 'gizmos', name: 'コンベア', hint: 'ドラッグで長さ・角度を指定して搬送ベルトを設置' },
   { id: 'bouncer', cat: 'gizmos', name: 'バウンサー', hint: 'ドラッグで幅・角度を指定して高反発ジャンプ台を設置' },
-  { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（水・ボール・TNT等の勢いや間隔・発射キーを調整可）' },
+  { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（物体上からドラッグで自動溶接取付・発射キー設定可）' },
   { id: 'thruster', cat: 'gizmos', name: 'スラスター', hint: 'ドラッグで推進方向を指定（物体上からドラッグで自動溶接取付・Shiftで15°固定）' },
   { id: 'void', cat: 'gizmos', name: '消滅ブロック', hint: 'ドラッグで長さ・角度を指定 / 触れた水や物体を消去（排水口・処理機）' },
   { id: 'ragdoll', cat: 'gizmos', name: 'ラグドール', hint: 'クリックで配置・ドラッグで視点移動 / 複数関節の物理人形' },
@@ -99,6 +105,7 @@ const DRAG_TOOLS = new Set([
   'spring',
   'rope',
   'wood',
+  'ice',
   'metal',
   'glass',
   'ball',
@@ -110,6 +117,7 @@ const DRAG_TOOLS = new Set([
   'bouncer',
   'void',
   'laser',
+  'thermal',
   'spawner',
   'thruster',
 ]);
@@ -180,7 +188,7 @@ class KineticLabApp {
       positionIterations: 10,
       velocityIterations: 8,
     });
-    this.water = new WaterSystem(this.engine, this.vfx);
+    this.water = new WaterSystem(this.engine, this.vfx, this.sound);
     this.sim = new SandboxSimulation(this.engine, this.vfx, this.sound, this.water);
     this.renderer = new SandboxRenderer(this.canvas, this.engine, this.sim, this.vfx);
     this.vfx.setViewportProvider(() => ({
@@ -196,6 +204,7 @@ class KineticLabApp {
     this.accumulator = 0;
     this.gravityPopoverOpen = false;
     this.snapEnabled = false;
+    this.thermography = false;
     this.currentPreset = 'empty'; // Start with a clean empty workspace!
     this.activeCategory = 'interact';
     this.activeTool = 'grab';
@@ -211,6 +220,9 @@ class KineticLabApp {
       tntSize: 48,
       tntKey: '',
       laserKey: '',
+      thermalMode: 'burner', // 'burner' | 'cooler'
+      thermalPower: 1.3,
+      thermalKey: '',
       boomPower: 1.2,
       boomRadius: 230,
       mineArmDelay: 0.45,
@@ -221,8 +233,10 @@ class KineticLabApp {
       // Materials
       materialStatic: false,
       materialRestitution: 0.15,
+      iceTemp: -18,
       ballRestitution: 0.94,
       metalBallRestitution: 0.22,
+      metalBallTemp: 20,
       glassOrient: 'vertical',
       // Water
       waterRate: 4,
@@ -277,7 +291,7 @@ class KineticLabApp {
     this.waterPourAccum = 0;
     this.dragStartWorld = null;
     this.dragStartBody = null;
-    this.thrusterHostBody = null;
+    this.mountHostBody = null;
     this.beltStartGear = null;
     this.boxSelectStart = null;
     this.boxSelectEnd = null;
@@ -326,6 +340,7 @@ class KineticLabApp {
     document.getElementById('btn-step').innerHTML = ICONS.step;
     document.getElementById('gravity-icon').innerHTML = ICONS.gravityDown;
     document.getElementById('snap-icon').innerHTML = ICONS.snap;
+    document.getElementById('thermo-icon').innerHTML = ICONS.thermo;
     document.getElementById('btn-mute').innerHTML = ICONS.soundOn;
     document.getElementById('reload-icon').innerHTML = ICONS.reset;
     document.getElementById('clear-water-icon').innerHTML = ICONS.clearWater;
@@ -440,6 +455,13 @@ class KineticLabApp {
     btnSnap.addEventListener('click', () => {
       this.sound.unlock();
       this.toggleSnap();
+    });
+
+    // Thermography view toggle
+    const btnThermo = document.getElementById('btn-thermo');
+    btnThermo.addEventListener('click', () => {
+      this.sound.unlock();
+      this.toggleThermography();
     });
 
     // Mute toggle
@@ -974,6 +996,23 @@ class KineticLabApp {
         this.toolOpts.laserKey = v;
         this._renderSubOptions();
       });
+    } else if (t === 'thermal') {
+      addChips(
+        'モード',
+        [
+          { val: 'burner', label: 'バーナー (加熱)' },
+          { val: 'cooler', label: '冷却器 (冷凍)' },
+        ],
+        this.toolOpts.thermalMode,
+        (v) => (this.toolOpts.thermalMode = v)
+      );
+      addRange('出力', 0.4, 2.5, 0.1, this.toolOpts.thermalPower, (v) => `${v.toFixed(1)}x`, (v) => {
+        this.toolOpts.thermalPower = v;
+      });
+      addKey('作動キー', this.toolOpts.thermalKey, (v) => {
+        this.toolOpts.thermalKey = v;
+        this._renderSubOptions();
+      });
     } else if (t === 'boom') {
       addRange('威力', 0.4, 3.0, 0.1, this.toolOpts.boomPower, (v) => `${v.toFixed(1)}x`, (v) => {
         this.toolOpts.boomPower = v;
@@ -1012,13 +1051,25 @@ class KineticLabApp {
         this.toolOpts.waterRadius,
         (v) => (this.toolOpts.waterRadius = v)
       );
-    } else if (t === 'wood' || t === 'metal' || t === 'glass') {
+    } else if (t === 'wood' || t === 'ice' || t === 'metal' || t === 'glass') {
       addToggle('固定 (Static)', this.toolOpts.materialStatic, (v) => {
         this.toolOpts.materialStatic = v;
       });
-      addRange('反発係数', 0, 1, 0.05, this.toolOpts.materialRestitution, (v) => v.toFixed(2), (v) => {
-        this.toolOpts.materialRestitution = v;
-      });
+      if (t === 'ice') {
+        addChips(
+          '初期温度',
+          [
+            { val: -18, label: '-18℃' },
+            { val: -80, label: '-80℃ (極冷)' },
+          ],
+          this.toolOpts.iceTemp,
+          (v) => (this.toolOpts.iceTemp = v)
+        );
+      } else {
+        addRange('反発係数', 0, 1, 0.05, this.toolOpts.materialRestitution, (v) => v.toFixed(2), (v) => {
+          this.toolOpts.materialRestitution = v;
+        });
+      }
       if (t === 'glass') {
         addChips(
           'クリック向き',
@@ -1038,6 +1089,15 @@ class KineticLabApp {
       addRange('反発係数', 0, 1.0, 0.05, this.toolOpts.metalBallRestitution, (v) => v.toFixed(2), (v) => {
         this.toolOpts.metalBallRestitution = v;
       });
+      addChips(
+        '初期温度',
+        [
+          { val: 20, label: '常温 20℃' },
+          { val: 1000, label: '赤熱 1000℃' },
+        ],
+        this.toolOpts.metalBallTemp,
+        (v) => (this.toolOpts.metalBallTemp = v)
+      );
     } else if (t === 'pin') {
       addToggle('負荷で壊れる', this.toolOpts.pinBreakable, (v) => {
         this.toolOpts.pinBreakable = v;
@@ -1169,6 +1229,7 @@ class KineticLabApp {
           { val: 'water', label: '水 (H2O)' },
           { val: 'ball', label: 'ボール' },
           { val: 'wood', label: '木箱' },
+          { val: 'ice', label: '氷' },
           { val: 'tnt', label: 'TNT' },
           { val: 'glass', label: 'ガラス' },
           { val: 'metalBall', label: '鉄球' },
@@ -1620,7 +1681,7 @@ class KineticLabApp {
           '全固定',
           () => {
             for (const b of list) {
-              if (!['gear', 'blackhole', 'spawner'].includes(b.sb.kind)) Body.setStatic(b, true);
+              if (!['gear', 'blackhole'].includes(b.sb.kind)) setBodyStaticSafe(b, true);
             }
           },
         ],
@@ -1628,8 +1689,8 @@ class KineticLabApp {
           '全解除',
           () => {
             for (const b of list) {
-              if (!['gear', 'blackhole', 'spawner', 'wall', 'conveyor', 'bouncer', 'void', 'laser'].includes(b.sb.kind)) {
-                Body.setStatic(b, false);
+              if (!['gear', 'blackhole', 'wall', 'conveyor', 'bouncer', 'void'].includes(b.sb.kind)) {
+                setBodyStaticSafe(b, false);
               }
             }
           },
@@ -1641,7 +1702,7 @@ class KineticLabApp {
           '全ON',
           () => {
             for (const b of list) {
-              if (['wood', 'metal', 'glass', 'domino', 'tnt'].includes(b.sb.kind)) {
+              if (['wood', 'ice', 'metal', 'glass', 'domino', 'tnt'].includes(b.sb.kind)) {
                 b.sb.destructible = true;
                 if (!Number.isFinite(b.sb.maxHp)) {
                   b.sb.maxHp = 80;
@@ -1655,7 +1716,7 @@ class KineticLabApp {
           '全OFF',
           () => {
             for (const b of list) {
-              if (['wood', 'metal', 'glass', 'domino', 'tnt'].includes(b.sb.kind)) {
+              if (['wood', 'ice', 'metal', 'glass', 'domino', 'tnt'].includes(b.sb.kind)) {
                 b.sb.destructible = false;
               }
             }
@@ -1846,18 +1907,15 @@ class KineticLabApp {
       }
     }
 
-    // Static / Dynamic lock (skip gears & blackholes; spawners can be unfrozen for vehicle cannons!)
+    // Static / Dynamic lock (skip gears & blackholes; safe mass/inertia rebuild on unfreeze!)
     if (sb.kind !== 'gear' && sb.kind !== 'blackhole') {
       addToggleRow('空間に固定 (Static)', body.isStatic, (next) => {
-        Body.setStatic(body, next);
-        if (sb.kind === 'spawner') {
-          body.isSensor = next;
-        }
+        setBodyStaticSafe(body, next);
       });
     }
 
     // Destructible toggle & HP bar for destructible-capable shapes
-    if (['wood', 'metal', 'glass', 'domino', 'tnt'].includes(sb.kind)) {
+    if (['wood', 'ice', 'metal', 'glass', 'domino', 'tnt'].includes(sb.kind)) {
       addToggleRow('破壊可能', sb.destructible, (next) => {
         sb.destructible = next;
         if (next && !Number.isFinite(sb.maxHp)) {
@@ -1980,6 +2038,73 @@ class KineticLabApp {
       container.appendChild(velWrap);
     }
 
+    // Live Temperature Editor for all physical bodies (heat metal to 1000°C, freeze wood, extinguish fire!)
+    if (!['blackhole', 'void', 'thermal'].includes(sb.kind)) {
+      addSection('熱 / 温度');
+      const tRow = document.createElement('div');
+      tRow.className = 'insp-row';
+      const tHead = document.createElement('div');
+      tHead.className = 'insp-label';
+      const tVal = document.createElement('span');
+      tVal.className = 'insp-num';
+      tVal.dataset.tempReadout = '1';
+      const fmtTemp = (v) => `${Math.round(v)}°C${sb.burning ? ' (燃焼中)' : ''}`;
+      tVal.textContent = fmtTemp(sb.temp ?? 20);
+      tHead.innerHTML = '<span>温度</span>';
+      tHead.appendChild(tVal);
+
+      const tInput = document.createElement('input');
+      tInput.type = 'range';
+      tInput.className = 'insp-range';
+      tInput.dataset.tempSlider = '1';
+      tInput.min = -200;
+      tInput.max = 1400;
+      tInput.step = 10;
+      tInput.value = Math.round(sb.temp ?? 20);
+      tInput.addEventListener('input', () => {
+        const v = parseFloat(tInput.value);
+        sb.temp = v;
+        if (v < 130 && sb.burning) sb.burning = false;
+        tVal.textContent = fmtTemp(v);
+      });
+      tRow.appendChild(tHead);
+      tRow.appendChild(tInput);
+      container.appendChild(tRow);
+
+      const qRow = document.createElement('div');
+      qRow.className = 'insp-row-inline';
+      qRow.innerHTML = '<span class="insp-label">温度プリセット</span>';
+      const qBtns = document.createElement('div');
+      qBtns.style.display = 'flex';
+      qBtns.style.gap = '4px';
+      const presets = sb.burning
+        ? [
+            ['消火', () => { sb.burning = false; sb.temp = 20; }],
+            ['-80℃', () => { sb.burning = false; sb.temp = -80; }],
+            ['1000℃', () => { sb.temp = 1000; }],
+          ]
+        : [
+            ['-80℃', () => { sb.temp = -80; }],
+            ['20℃', () => { sb.temp = 20; }],
+            ['1000℃', () => { sb.temp = 1000; }],
+          ];
+      for (const [lbl, fn] of presets) {
+        const qb = document.createElement('button');
+        qb.type = 'button';
+        qb.className = 'insp-toggle';
+        qb.textContent = lbl;
+        qb.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          fn();
+          this._renderInspector();
+        });
+        qBtns.appendChild(qb);
+      }
+      qRow.appendChild(qBtns);
+      container.appendChild(qRow);
+    }
+
     // Gizmo-specific parameters (motor speed & brake available on any dynamic body mounted on an axle pin)
     const hasAxlePin =
       !body.isStatic &&
@@ -2081,6 +2206,49 @@ class KineticLabApp {
       }
       addSection('キー操作');
       addKeyRow('照射キー', sb.keyActivate, (code) => {
+        sb.keyActivate = code;
+      });
+    }
+
+    if (sb.kind === 'thermal') {
+      const mRow = document.createElement('div');
+      mRow.className = 'insp-row-inline';
+      mRow.innerHTML = '<span class="insp-label">モード</span>';
+      const mBtns = document.createElement('div');
+      mBtns.style.display = 'flex';
+      mBtns.style.gap = '4px';
+      for (const [mVal, mLbl] of [
+        ['burner', 'バーナー'],
+        ['cooler', '冷却器'],
+      ]) {
+        const mb = document.createElement('button');
+        mb.type = 'button';
+        mb.className = `insp-toggle${(sb.thermalMode || 'burner') === mVal ? ' on' : ''}`;
+        mb.textContent = mLbl;
+        mb.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          sb.thermalMode = mVal;
+          sb.label = mVal === 'cooler' ? '冷却器' : 'バーナー';
+          sb.accent = mVal === 'cooler' ? '#38bdf8' : '#f97316';
+          this._renderInspector();
+          this._renderControlsHUD();
+        });
+        mBtns.appendChild(mb);
+      }
+      mRow.appendChild(mBtns);
+      container.appendChild(mRow);
+
+      addRangeRow('出力', 0.4, 2.5, 0.1, sb.thermalPower ?? 1.0, (v) => `${v.toFixed(1)}x`, (v) => {
+        sb.thermalPower = v;
+      });
+      if (!sb.keyActivate) {
+        addToggleRow('常時作動', Boolean(sb.active), (next) => {
+          sb.active = next;
+        });
+      }
+      addSection('キー操作');
+      addKeyRow('作動キー', sb.keyActivate, (code) => {
         sb.keyActivate = code;
       });
     }
@@ -2212,6 +2380,7 @@ class KineticLabApp {
         ['water', '水 (H2O)'],
         ['ball', '弾性ボール'],
         ['wood', '木ブロック'],
+        ['ice', '氷ブロック'],
         ['tnt', 'TNT'],
         ['glass', 'ガラス板'],
         ['metalBall', '鉄球'],
@@ -2420,6 +2589,13 @@ class KineticLabApp {
     this.showToast(this.snapEnabled ? `グリッドスナップ: ON (${GRID_STEP}px)` : 'グリッドスナップ: OFF');
   }
 
+  toggleThermography() {
+    this.thermography = !this.thermography;
+    document.getElementById('btn-thermo').classList.toggle('active', this.thermography);
+    this.sound.playClick();
+    this.showToast(this.thermography ? 'サーモグラフィ温度表示: ON' : 'サーモグラフィ温度表示: OFF');
+  }
+
   togglePause() {
     this.paused = !this.paused;
     if (this.paused) {
@@ -2585,6 +2761,9 @@ class KineticLabApp {
       } else if (e.key === 'g' || e.key === 'G') {
         this.sound.unlock();
         this.toggleSnap();
+      } else if (e.key === 't' || e.key === 'T') {
+        this.sound.unlock();
+        this.toggleThermography();
       } else if (e.key === 'd' || e.key === 'D') {
         this.sound.unlock();
         this.duplicateSelected();
@@ -2856,7 +3035,7 @@ class KineticLabApp {
       this._releaseGrab();
       this.dragStartWorld = null;
       this.dragStartBody = null;
-      this.thrusterHostBody = null;
+      this.mountHostBody = null;
       this.beltStartGear = null;
     };
 
@@ -2883,7 +3062,7 @@ class KineticLabApp {
     const dy = rawEnd.y - start.y;
 
     // Holding Shift AFTER starting a box drag locks to a perfect 1:1 square!
-    if (tool === 'wood' || tool === 'metal' || tool === 'glass') {
+    if (tool === 'wood' || tool === 'ice' || tool === 'metal' || tool === 'glass') {
       const side = Math.max(Math.abs(dx), Math.abs(dy));
       const sx = dx < 0 ? -1 : 1;
       const sy = dy < 0 ? -1 : 1;
@@ -2894,7 +3073,7 @@ class KineticLabApp {
     }
 
     // Holding Shift while dragging beams/gizmos snaps angle cleanly to 15-degree increments!
-    if (['wall', 'conveyor', 'bouncer', 'void', 'laser', 'spawner', 'thruster'].includes(tool)) {
+    if (['wall', 'conveyor', 'bouncer', 'void', 'laser', 'thermal', 'spawner', 'thruster'].includes(tool)) {
       const dist = Math.hypot(dx, dy);
       if (dist < 4) return { pt: rawEnd, constrained: false };
       const step = Math.PI / 12; // 15 degrees
@@ -3051,10 +3230,30 @@ class KineticLabApp {
           breakStretch: this.toolOpts.boltBreakStrength,
         };
         if (unique.length >= 2) {
-          createBoltConstraint(this.engine.world, unique[0], p, unique[1], p, boltOpts);
+          const [b0, b1] = unique;
+          const isMountable = (b) => b.sb?.kind === 'spawner' || b.sb?.kind === 'laser' || b.sb?.kind === 'thermal';
+          let autoUnfroze = null;
+          if (b0.isStatic && isMountable(b0) && !b1.isStatic) {
+            setBodyStaticSafe(b0, false);
+            autoUnfroze = b0;
+          } else if (b1.isStatic && isMountable(b1) && !b0.isStatic) {
+            setBodyStaticSafe(b1, false);
+            autoUnfroze = b1;
+          }
+          // Share negative collision group (e.g. car chassis) so bolted weapons never clip wheels
+          if (b0.collisionFilter?.group < 0 && (!b1.collisionFilter?.group || b1.collisionFilter.group === 0)) {
+            b1.collisionFilter.group = b0.collisionFilter.group;
+          } else if (b1.collisionFilter?.group < 0 && (!b0.collisionFilter?.group || b0.collisionFilter.group === 0)) {
+            b0.collisionFilter.group = b1.collisionFilter.group;
+          }
+          createBoltConstraint(this.engine.world, b0, p, b1, p, boltOpts);
           this.sound.playAttach();
           this.vfx.spawnRing(p.x, p.y, '#94a3b8', 28);
-          this.showToast('2物体を固定ボルトで剛結（回転ロック）');
+          this.showToast(
+            autoUnfroze
+              ? `${autoUnfroze.sb.label}の空間固定を自動解除してボルト剛結しました`
+              : '2物体を固定ボルトで剛結（回転ロック）'
+          );
         } else if (unique.length === 1 && !unique[0].isStatic) {
           createBoltConstraint(this.engine.world, null, p, unique[0], p, boltOpts);
           this.sound.playAttach();
@@ -3138,9 +3337,9 @@ class KineticLabApp {
         this.dragStartBody = g;
         return;
       }
-      if (tool === 'thruster') {
+      if (tool === 'thruster' || tool === 'spawner' || tool === 'laser' || tool === 'thermal') {
         const host = this._queryBodyAt(pt, false);
-        this.thrusterHostBody = host;
+        this.mountHostBody = host;
         this.dragStartWorld = host ? { x: pt.x, y: pt.y } : this._snapPt(pt);
         this.dragStartBody = host;
         return;
@@ -3234,7 +3433,7 @@ class KineticLabApp {
     const dist = Math.hypot(dx, dy);
     const angle = dist > 10 ? Math.atan2(dy, dx) : 0;
 
-    if (tool === 'wood' || tool === 'metal' || tool === 'glass') {
+    if (tool === 'wood' || tool === 'ice' || tool === 'metal' || tool === 'glass') {
       const isDrag = Math.abs(dx) > 14 || Math.abs(dy) > 14;
       const cx = isDrag ? (start.x + pt.x) / 2 : start.x;
       const cy = isDrag ? (start.y + pt.y) / 2 : start.y;
@@ -3245,6 +3444,11 @@ class KineticLabApp {
       let created;
       if (tool === 'wood') {
         created = createWoodBox(cx, cy, isDrag ? Math.abs(dx) : 52, isDrag ? Math.abs(dy) : 52, matOpts);
+      } else if (tool === 'ice') {
+        created = createIceBlock(cx, cy, isDrag ? Math.abs(dx) : 64, isDrag ? Math.abs(dy) : 52, {
+          isStatic: this.toolOpts.materialStatic,
+          temp: this.toolOpts.iceTemp,
+        });
       } else if (tool === 'metal') {
         created = createMetalBlock(cx, cy, isDrag ? Math.abs(dx) : 64, isDrag ? Math.abs(dy) : 44, matOpts);
       } else {
@@ -3270,7 +3474,10 @@ class KineticLabApp {
         const r = isDrag ? Math.max(10, Math.min(400, dist)) : 26;
         Composite.add(
           this.engine.world,
-          createHeavyBall(start.x, start.y, r, { restitution: this.toolOpts.metalBallRestitution })
+          createHeavyBall(start.x, start.y, r, {
+            restitution: this.toolOpts.metalBallRestitution,
+            temp: this.toolOpts.metalBallTemp,
+          })
         );
       } else {
         // Constant-module gear up to 100 teeth (~R=455px)!
@@ -3334,21 +3541,49 @@ class KineticLabApp {
     }
 
     if (tool === 'laser') {
-      Composite.add(
-        this.engine.world,
-        createLaserEmitter(start.x, start.y, angle, {
-          keyActivate: this.toolOpts.laserKey,
-        })
-      );
-      this.sound.playSpawn();
+      const host = this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
+      const created = createLaserEmitter(start.x, start.y, angle, {
+        isStatic: !host,
+        keyActivate: this.toolOpts.laserKey,
+      });
+      Composite.add(this.engine.world, created);
+      if (host) {
+        mountBodyWithBolt(this.engine.world, host, created, start.x, start.y);
+        this.sound.playAttach();
+        this.showToast(`レーザー砲を ${host.sb?.label || '物体'} に溶接取付しました`);
+      } else {
+        this.sound.playSpawn();
+      }
       this.vfx.spawnRing(start.x, start.y, '#ff2e63', 34);
+      this._renderControlsHUD();
+      return;
+    }
+
+    if (tool === 'thermal') {
+      const host = this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
+      const mode = this.toolOpts.thermalMode;
+      const created = createThermalEmitter(start.x, start.y, angle, {
+        isStatic: !host,
+        mode,
+        power: this.toolOpts.thermalPower,
+        keyActivate: this.toolOpts.thermalKey,
+      });
+      Composite.add(this.engine.world, created);
+      if (host) {
+        mountBodyWithBolt(this.engine.world, host, created, start.x, start.y);
+        this.sound.playAttach();
+        this.showToast(`${created.sb.label}を ${host.sb?.label || '物体'} に溶接取付しました`);
+      } else {
+        this.sound.playSpawn();
+      }
+      this.vfx.spawnRing(start.x, start.y, mode === 'cooler' ? '#38bdf8' : '#f97316', 34);
       this._renderControlsHUD();
       return;
     }
 
     if (tool === 'thruster') {
       const dir = dist > 10 ? angle : -Math.PI / 2;
-      const host = this.thrusterHostBody && !this.thrusterHostBody.sb?._removed ? this.thrusterHostBody : null;
+      const host = this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
       createThruster(this.engine.world, start.x, start.y, dir, {
         hostBody: host,
         thrust: this.toolOpts.thrusterThrust,
@@ -3370,16 +3605,22 @@ class KineticLabApp {
       const dir = dist > 10 ? angle : Math.PI / 2;
       const isWater = this.toolOpts.spawnerType === 'water';
       const interval = isWater ? this.toolOpts.spawnerWaterInterval : this.toolOpts.spawnerInterval;
-      Composite.add(
-        this.engine.world,
-        createSpawner(start.x, start.y, this.toolOpts.spawnerType, interval, dir, {
-          launchSpeed: this.toolOpts.spawnerLaunchSpeed,
-          waterAmount: this.toolOpts.spawnerWaterAmount,
-          waterRadius: this.toolOpts.waterRadius,
-          keyActivate: this.toolOpts.spawnerKey,
-        })
-      );
-      this.sound.playSpawn();
+      const host = this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
+      const created = createSpawner(start.x, start.y, this.toolOpts.spawnerType, interval, dir, {
+        isStatic: !host,
+        launchSpeed: this.toolOpts.spawnerLaunchSpeed,
+        waterAmount: this.toolOpts.spawnerWaterAmount,
+        waterRadius: this.toolOpts.waterRadius,
+        keyActivate: this.toolOpts.spawnerKey,
+      });
+      Composite.add(this.engine.world, created);
+      if (host) {
+        mountBodyWithBolt(this.engine.world, host, created, start.x, start.y);
+        this.sound.playAttach();
+        this.showToast(`スポナーを ${host.sb?.label || '物体'} に溶接取付しました`);
+      } else {
+        this.sound.playSpawn();
+      }
       this.vfx.spawnRing(start.x, start.y, '#818cf8', 34);
       this._renderControlsHUD();
     }
@@ -3523,6 +3764,8 @@ class KineticLabApp {
       mouseWorld: this.mouseWorld,
       snappedWorld: this._snapPt(this.mouseWorld),
       snapEnabled: this.snapEnabled,
+      thermography: this.thermography,
+      thermalMode: this.toolOpts.thermalMode,
       waterSpread: 12 + this.toolOpts.waterRate * 2,
       grabConstraint: this.grabConstraint,
       hoveredBody: this.hoveredBody,
@@ -3542,7 +3785,14 @@ class KineticLabApp {
       beltStartGear: this.beltStartGear,
       beltEndGear,
       beltToothed: this.toolOpts.beltToothed,
-      thrusterHostBody: this.isPointerDown && this.activeTool === 'thruster' ? this.thrusterHostBody : null,
+      mountHostBody:
+        this.isPointerDown &&
+        (this.activeTool === 'thruster' ||
+          this.activeTool === 'spawner' ||
+          this.activeTool === 'laser' ||
+          this.activeTool === 'thermal')
+          ? this.mountHostBody
+          : null,
       dragPreview:
         this.isPointerDown && this.dragStartWorld
           ? { start: this.dragStartWorld, end: constrainedRes.pt, tool: this.activeTool }
@@ -3555,13 +3805,23 @@ class KineticLabApp {
 
   _syncLiveVelocityReadout() {
     const b = this.selectedBody;
-    if (!b || b.isStatic || b.isSensor || b.sb?._removed) return;
-    const vxEl = document.querySelector('#insp-body input[data-vel-key="vx"]');
-    const vyEl = document.querySelector('#insp-body input[data-vel-key="vy"]');
-    const omEl = document.querySelector('#insp-body input[data-vel-key="omega"]');
-    if (vxEl && document.activeElement !== vxEl) vxEl.value = Math.round(b.velocity.x * FIXED_HZ);
-    if (vyEl && document.activeElement !== vyEl) vyEl.value = Math.round(b.velocity.y * FIXED_HZ);
-    if (omEl && document.activeElement !== omEl) omEl.value = (b.angularVelocity * FIXED_HZ).toFixed(1);
+    if (!b || b.sb?._removed) return;
+    if (!b.isStatic && !b.isSensor) {
+      const vxEl = document.querySelector('#insp-body input[data-vel-key="vx"]');
+      const vyEl = document.querySelector('#insp-body input[data-vel-key="vy"]');
+      const omEl = document.querySelector('#insp-body input[data-vel-key="omega"]');
+      if (vxEl && document.activeElement !== vxEl) vxEl.value = Math.round(b.velocity.x * FIXED_HZ);
+      if (vyEl && document.activeElement !== vyEl) vyEl.value = Math.round(b.velocity.y * FIXED_HZ);
+      if (omEl && document.activeElement !== omEl) omEl.value = (b.angularVelocity * FIXED_HZ).toFixed(1);
+    }
+    const tReadout = document.querySelector('#insp-body span[data-temp-readout="1"]');
+    const tSlider = document.querySelector('#insp-body input[data-temp-slider="1"]');
+    if (tReadout && b.sb?.temp !== undefined) {
+      tReadout.textContent = `${Math.round(b.sb.temp)}°C${b.sb.burning ? ' (燃焼中)' : ''}`;
+    }
+    if (tSlider && document.activeElement !== tSlider && b.sb?.temp !== undefined) {
+      tSlider.value = Math.round(b.sb.temp);
+    }
   }
 
   _updateHUD() {

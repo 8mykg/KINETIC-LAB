@@ -26,9 +26,10 @@ const MAX_NEIGHBORS_PER_DROP = 64;
 const HARD_SAFETY_CAP = 6000; // Prevents tab freeze while never deleting existing water
 
 export class WaterSystem {
-  constructor(engine, vfx) {
+  constructor(engine, vfx, sound = null) {
     this.engine = engine;
     this.vfx = vfx;
+    this.sound = sound;
     this.particles = [];
     this.maxParticles = HARD_SAFETY_CAP;
 
@@ -440,6 +441,29 @@ export class WaterSystem {
         p.x += nx * pen;
         p.y += ny * pen;
 
+        // Thermal water interaction: extinguish fire, quench red-hot metal with steam, gently warm ice
+        if (sb.burning) {
+          sb.burning = false;
+          sb.temp = Math.max(35, (sb.temp || 200) - 90);
+          this.vfx?.spawnSteam(p.x, p.y, 1.0);
+          this.sound?.playSizzle(0.8);
+        } else if (sb.temp > 95) {
+          const excess = sb.temp - 20;
+          sb.temp = Math.max(20, sb.temp - excess * 0.011);
+          if (sb.temp > 150 && Math.random() < 0.085) {
+            this.vfx?.spawnSteam(p.x, p.y, Math.min(1.4, excess / 450));
+            this.sound?.playSizzle(Math.min(1, excess / 600));
+          }
+          // Flash-boil a fraction of drops touching incandescent metal (>460°C)
+          if (sb.temp > 460 && Math.random() < 0.025) {
+            toRemove.add(i);
+            this.vfx?.spawnSteam(p.x, p.y, 1.3);
+            continue;
+          }
+        } else if (sb.kind === 'ice' && sb.temp < 5) {
+          sb.temp += 0.02;
+        }
+
         if (!body.isStatic) {
           contactCounts.set(body, (contactCounts.get(body) || 0) + 1);
 
@@ -500,7 +524,7 @@ export class WaterSystem {
   }
 
   // Viewport-culled 3-pass liquid renderer (fast even with thousands of drops in the world!)
-  draw(ctx, viewBounds = null) {
+  draw(ctx, viewBounds = null, thermography = false) {
     const particles = this.particles;
     const n = particles.length;
     if (n === 0) return;
@@ -513,7 +537,7 @@ export class WaterSystem {
     ctx.save();
 
     // Pass 1: Soft merged liquid envelope
-    ctx.fillStyle = 'rgba(14, 165, 233, 0.34)';
+    ctx.fillStyle = thermography ? 'rgba(6, 182, 212, 0.38)' : 'rgba(14, 165, 233, 0.34)';
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const p = particles[i];
@@ -525,7 +549,7 @@ export class WaterSystem {
     ctx.fill();
 
     // Pass 2: Rich translucent fluid body
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.72)';
+    ctx.fillStyle = thermography ? 'rgba(34, 211, 238, 0.78)' : 'rgba(56, 189, 248, 0.72)';
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const p = particles[i];

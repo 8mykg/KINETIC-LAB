@@ -299,6 +299,93 @@ export class VFXSystem {
     }
   }
 
+  spawnFire(x, y, intensity = 1.0) {
+    const colors = ['#fef08a', '#fb923c', '#f97316', '#ef4444'];
+    this._pushParticle({
+      x: x + (Math.random() - 0.5) * 14,
+      y: y + (Math.random() - 0.5) * 10,
+      vx: (Math.random() - 0.5) * 38,
+      vy: -55 - Math.random() * 75 * intensity,
+      size: (5 + Math.random() * 6.5) * Math.min(1.5, 0.7 + intensity * 0.4),
+      color: colors[Math.floor(Math.random() * colors.length)],
+      life: 0.22 + Math.random() * 0.24,
+      maxLife: 0.46,
+      gravity: -120,
+      drag: 0.93,
+      shape: 'circle',
+      glow: true,
+    });
+    if (Math.random() < 0.28) {
+      this._pushParticle({
+        x: x + (Math.random() - 0.5) * 12,
+        y: y - 10,
+        vx: (Math.random() - 0.5) * 26,
+        vy: -50 - Math.random() * 45,
+        size: 7 + Math.random() * 9,
+        color: '#334155',
+        life: 0.45 + Math.random() * 0.45,
+        maxLife: 0.9,
+        gravity: -65,
+        drag: 0.94,
+        shape: 'smoke',
+        glow: false,
+      });
+    }
+  }
+
+  spawnSteam(x, y, intensity = 0.8) {
+    const n = intensity > 1.1 ? 2 : 1;
+    for (let i = 0; i < n; i++) {
+      this._pushParticle({
+        x: x + (Math.random() - 0.5) * 14,
+        y: y + (Math.random() - 0.5) * 10,
+        vx: (Math.random() - 0.5) * 44,
+        vy: -60 - Math.random() * 70,
+        size: (8 + Math.random() * 11) * Math.min(1.4, 0.7 + intensity * 0.35),
+        color: Math.random() > 0.35 ? '#e2e8f0' : '#cbd5e1',
+        life: 0.42 + Math.random() * 0.4,
+        maxLife: 0.82,
+        gravity: -75,
+        drag: 0.94,
+        shape: 'smoke',
+        glow: false,
+      });
+    }
+  }
+
+  spawnThermalJet(x, y, dirX, dirY, mode = 'burner', power = 1.0) {
+    const isCooler = mode === 'cooler';
+    const spd = (220 + Math.random() * 190) * Math.min(1.6, 0.65 + power * 0.4);
+    const spread = (Math.random() - 0.5) * (isCooler ? 0.42 : 0.34);
+    const cos = Math.cos(spread);
+    const sin = Math.sin(spread);
+    const vx = (dirX * cos - dirY * sin) * spd;
+    const vy = (dirX * sin + dirY * cos) * spd;
+
+    this._pushParticle({
+      x: x + (Math.random() - 0.5) * 5,
+      y: y + (Math.random() - 0.5) * 5,
+      vx,
+      vy,
+      size: (5 + Math.random() * 6.5) * Math.min(1.5, 0.7 + power * 0.35),
+      color: isCooler
+        ? Math.random() > 0.45
+          ? '#67e8f9'
+          : '#e0f2fe'
+        : Math.random() > 0.72
+        ? '#60a5fa'
+        : Math.random() > 0.35
+        ? '#fb923c'
+        : '#fde047',
+      life: 0.24 + Math.random() * 0.16,
+      maxLife: 0.4,
+      gravity: isCooler ? 15 : -65,
+      drag: 0.93,
+      shape: 'circle',
+      glow: true,
+    });
+  }
+
   spawnVortexParticle(cx, cy, radius) {
     const ang = Math.random() * Math.PI * 2;
     const dist = radius * (0.45 + Math.random() * 0.55);

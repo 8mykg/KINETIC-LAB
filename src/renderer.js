@@ -5,6 +5,42 @@ import { computeGearGeometry, computeBeltLoopPoints } from './entities.js';
 
 const { Composite, Constraint } = window.Matter;
 
+const THERMO_STOPS = [
+  [-120, 30, 27, 90],
+  [-20, 2, 132, 199],
+  [20, 15, 118, 110],
+  [120, 234, 179, 8],
+  [320, 249, 115, 22],
+  [650, 239, 68, 68],
+  [980, 253, 224, 71],
+  [1300, 255, 255, 255],
+];
+
+function tempToThermoColor(temp, alpha = 1) {
+  const t = Number.isFinite(temp) ? temp : 20;
+  let r = 15;
+  let g = 118;
+  let b = 110;
+  if (t <= THERMO_STOPS[0][0]) {
+    [, r, g, b] = THERMO_STOPS[0];
+  } else if (t >= THERMO_STOPS[THERMO_STOPS.length - 1][0]) {
+    [, r, g, b] = THERMO_STOPS[THERMO_STOPS.length - 1];
+  } else {
+    for (let i = 0; i < THERMO_STOPS.length - 1; i++) {
+      const s0 = THERMO_STOPS[i];
+      const s1 = THERMO_STOPS[i + 1];
+      if (t >= s0[0] && t <= s1[0]) {
+        const f = (t - s0[0]) / (s1[0] - s0[0]);
+        r = Math.round(s0[1] + (s1[1] - s0[1]) * f);
+        g = Math.round(s0[2] + (s1[2] - s0[2]) * f);
+        b = Math.round(s0[3] + (s1[3] - s0[3]) * f);
+        break;
+      }
+    }
+  }
+  return alpha < 1 ? `rgba(${r}, ${g}, ${b}, ${alpha})` : `rgb(${r}, ${g}, ${b})`;
+}
+
 export class SandboxRenderer {
   constructor(canvas, engine, sim, vfx) {
     this.canvas = canvas;
@@ -61,10 +97,16 @@ export class SandboxRenderer {
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Background fill
+    // Background fill (shifts to deep thermal-camera dark indigo in Thermography mode)
+    const isThermo = Boolean(uiState?.thermography);
     const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
-    bgGrad.addColorStop(0, '#0a0f1c');
-    bgGrad.addColorStop(1, '#101827');
+    if (isThermo) {
+      bgGrad.addColorStop(0, '#050714');
+      bgGrad.addColorStop(1, '#0b1024');
+    } else {
+      bgGrad.addColorStop(0, '#0a0f1c');
+      bgGrad.addColorStop(1, '#101827');
+    }
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, width, height);
 
@@ -99,7 +141,7 @@ export class SandboxRenderer {
         top: this.camera.y - height / (2 * z),
         bottom: this.camera.y + height / (2 * z),
       };
-      this.sim.water.draw(ctx, viewBounds);
+      this.sim.water.draw(ctx, viewBounds, isThermo);
     }
 
     // Constraints (springs, ropes, pins, bolts, axles)
@@ -111,12 +153,22 @@ export class SandboxRenderer {
     // Foreground VFX
     this.vfx.drawForeground(ctx);
 
+    // Thermography floating temperature badges (world-space)
+    if (isThermo) {
+      this._drawThermographyLabels(ctx, bodies, uiState);
+    }
+
     // Interactive tool previews, snap reticle, selection frame
     if (uiState) {
       this._drawToolOverlay(ctx, uiState);
     }
 
     ctx.restore();
+
+    // Thermography scale bar legend (screen-space, top-right below HUD)
+    if (isThermo) {
+      this._drawThermographyLegend(ctx, width);
+    }
 
     // Explosion screen flash
     this.vfx.drawScreenFlash(ctx, width, height);
@@ -259,6 +311,9 @@ export class SandboxRenderer {
 
     if (sb.kind === 'gear') {
       this._drawGear(ctx, body, isSelected, isHoveredErase);
+      if (uiState?.thermography || (sb.temp ?? 20) > 280) {
+        this._drawWorldPolyThermalOverlay(ctx, body, Boolean(uiState?.thermography));
+      }
       ctx.restore();
       return;
     }
@@ -278,6 +333,9 @@ export class SandboxRenderer {
         break;
       case 'wood':
         this._drawWood(ctx, sb);
+        break;
+      case 'ice':
+        this._drawIce(ctx, sb);
         break;
       case 'metal':
         this._drawMetal(ctx, sb);
@@ -310,6 +368,9 @@ export class SandboxRenderer {
       case 'laser':
         this._drawLaserEmitter(ctx, sb);
         break;
+      case 'thermal':
+        this._drawThermalEmitter(ctx, sb);
+        break;
       case 'spawner':
         this._drawSpawner(ctx, sb);
         break;
@@ -337,10 +398,13 @@ export class SandboxRenderer {
         return;
     }
 
+    // Thermal surface visuals: charring, blackbody metal glow, frost rim, or full Thermography mode
+    this._drawLocalThermalEffects(ctx, sb, Boolean(uiState?.thermography));
+
     // Subtle static-lock indicator for normally dynamic shapes pinned static via inspector
     if (
       body.isStatic &&
-      ['wood', 'metal', 'glass', 'ball', 'metalBall', 'tnt'].includes(sb.kind)
+      ['wood', 'ice', 'metal', 'glass', 'ball', 'metalBall', 'tnt'].includes(sb.kind)
     ) {
       ctx.strokeStyle = 'rgba(226, 232, 240, 0.7)';
       ctx.lineWidth = 1.4;
@@ -467,6 +531,222 @@ export class SandboxRenderer {
       ctx.lineTo(w / 2 - 5, h / 2 - 5);
       ctx.stroke();
     }
+  }
+
+  _drawIce(ctx, sb) {
+    const { w, h } = sb;
+    const melt = Math.min(1, sb.meltProgress || 0);
+    const grad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
+    grad.addColorStop(0, 'rgba(224, 247, 255, 0.88)');
+    grad.addColorStop(0.5, 'rgba(125, 211, 252, 0.72)');
+    grad.addColorStop(1, 'rgba(56, 189, 248, 0.62)');
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 3);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.strokeStyle = sb.temp > 0 ? '#e0f2fe' : '#bae6fd';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Crystalline internal facets
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.52)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.34, -h * 0.2);
+    ctx.lineTo(w * 0.08, -h * 0.42);
+    ctx.moveTo(-w * 0.14, h * 0.34);
+    ctx.lineTo(w * 0.34, -h * 0.08);
+    ctx.stroke();
+
+    // Wet melt sheen when actively melting
+    if (sb.temp > 0 || melt > 0.05) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.fillRect(-w / 2 + 2, h / 2 - 4, w - 4, 3);
+    }
+  }
+
+  _drawLocalThermalEffects(ctx, sb, isThermo) {
+    const temp = sb.temp ?? 20;
+    const isCircle = Boolean(sb.radius);
+    const w = sb.w || (sb.radius ? sb.radius * 2 : 0);
+    const h = sb.h || (sb.radius ? sb.radius * 2 : 0);
+    if (!isCircle && (!w || !h)) return;
+
+    const traceShape = (pad = 0) => {
+      if (isCircle) {
+        ctx.beginPath();
+        ctx.arc(0, 0, sb.radius + pad, 0, Math.PI * 2);
+      } else {
+        this._roundRect(ctx, -w / 2 - pad, -h / 2 - pad, w + pad * 2, h + pad * 2, 3);
+      }
+    };
+
+    if (isThermo) {
+      ctx.save();
+      traceShape(0);
+      ctx.fillStyle = tempToThermoColor(temp, 0.84);
+      ctx.fill();
+      ctx.strokeStyle = temp > 350 ? '#ffffff' : 'rgba(226, 232, 240, 0.65)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    // 1. Charred darkening & glowing embers on burning wood
+    if (sb.flammable && (sb.burnFuel ?? 1) < 0.99) {
+      const charAmt = Math.min(0.84, (1 - (sb.burnFuel ?? 1)) * 0.95);
+      ctx.save();
+      traceShape(0);
+      ctx.fillStyle = `rgba(18, 12, 10, ${charAmt.toFixed(2)})`;
+      ctx.fill();
+      ctx.restore();
+    }
+    if (sb.burning) {
+      const pulse = 0.65 + Math.sin(this.time * 28 + sb.id) * 0.25;
+      ctx.save();
+      ctx.shadowColor = '#f97316';
+      ctx.shadowBlur = 14 * pulse;
+      traceShape(0.5);
+      ctx.strokeStyle = `rgba(251, 146, 60, ${(0.75 * pulse).toFixed(2)})`;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. Incandescent blackbody glow on hot objects (>260°C — 1000°C steel ball glows bright orange-white!)
+    if (temp > 260 && sb.kind !== 'thermal') {
+      const heat = Math.min(1, (temp - 260) / 920);
+      const r = 255;
+      const g = Math.round(45 + heat * 205);
+      const b = Math.round(Math.max(0, (heat - 0.52) / 0.48) * 235);
+      const fillAlpha = Math.min(0.86, 0.14 + heat * 0.72);
+      ctx.save();
+      ctx.shadowColor = `rgb(${r}, ${Math.min(255, g + 20)}, ${b})`;
+      ctx.shadowBlur = 10 + heat * 26;
+      traceShape(0);
+      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${fillAlpha.toFixed(2)})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(255, ${Math.min(255, g + 45)}, ${Math.min(255, b + 50)}, ${Math.min(0.95, 0.35 + heat * 0.6).toFixed(2)})`;
+      ctx.lineWidth = 1.6 + heat * 1.4;
+      ctx.stroke();
+      ctx.restore();
+    } else if (temp < -8 && sb.kind !== 'ice' && sb.kind !== 'thermal') {
+      // 3. Sub-zero frost rim on frozen non-ice materials
+      const cold = Math.min(1, (-temp - 8) / 110);
+      ctx.save();
+      traceShape(0.5);
+      ctx.fillStyle = `rgba(125, 211, 252, ${(cold * 0.26).toFixed(2)})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(186, 230, 253, ${(0.35 + cold * 0.55).toFixed(2)})`;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  _drawWorldPolyThermalOverlay(ctx, body, isThermo) {
+    const temp = body.sb?.temp ?? 20;
+    const parts = body.parts.length > 1 ? body.parts.slice(1) : [body];
+    ctx.save();
+    let fill;
+    if (isThermo) {
+      fill = tempToThermoColor(temp, 0.8);
+    } else {
+      const heat = Math.min(1, (temp - 280) / 880);
+      fill = `rgba(255, ${Math.round(60 + heat * 185)}, ${Math.round(Math.max(0, heat - 0.5) * 400)}, ${(0.2 + heat * 0.65).toFixed(2)})`;
+    }
+    ctx.fillStyle = fill;
+    for (const part of parts) {
+      const v = part.vertices;
+      ctx.beginPath();
+      ctx.moveTo(v[0].x, v[0].y);
+      for (let i = 1; i < v.length; i++) ctx.lineTo(v[i].x, v[i].y);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  _drawThermographyLabels(ctx, bodies, uiState) {
+    const z = this.camera.zoom;
+    const fontSize = Math.max(9.5, Math.min(12.5, 11 / Math.sqrt(z)));
+    ctx.save();
+    ctx.font = `700 ${fontSize.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (const body of bodies) {
+      const sb = body.sb;
+      if (!sb || sb._removed || sb.isBoundary || sb.kind === 'ropeLink' || sb.kind === 'beltLink') continue;
+      const temp = sb.temp ?? 20;
+      const isSelected = Boolean(uiState?.selectedBodies?.has(body));
+      if (!isSelected && Math.abs(temp - 20) < 12 && sb.kind !== 'ice' && sb.kind !== 'thermal') continue;
+
+      const label = `${Math.round(temp)}°C`;
+      const tw = ctx.measureText(label).width + 10;
+      const th = fontSize + 6;
+      const topY = body.bounds.min.y - th * 0.65 - 4 / z;
+      const cx = body.position.x;
+
+      ctx.fillStyle = 'rgba(5, 8, 22, 0.82)';
+      this._roundRect(ctx, cx - tw / 2, topY - th / 2, tw, th, 4);
+      ctx.fill();
+      ctx.strokeStyle = tempToThermoColor(temp, 0.9);
+      ctx.lineWidth = 1.2 / z;
+      ctx.stroke();
+
+      ctx.fillStyle = temp > 700 ? '#ffffff' : tempToThermoColor(temp, 1);
+      ctx.fillText(label, cx, topY + 0.5);
+    }
+    ctx.restore();
+  }
+
+  _drawThermographyLegend(ctx, viewW) {
+    const barW = 190;
+    const barH = 10;
+    const padX = 10;
+    const boxW = barW + padX * 2;
+    const boxH = 42;
+    const x = viewW - boxW - 14;
+    const y = 66;
+
+    ctx.save();
+    this._roundRect(ctx, x, y, boxW, boxH, 9);
+    ctx.fillStyle = 'rgba(10, 15, 30, 0.86)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('THERMOGRAPHY (°C)', x + padX, y + 12);
+
+    const gx = x + padX;
+    const gy = y + 17;
+    const grad = ctx.createLinearGradient(gx, gy, gx + barW, gy);
+    grad.addColorStop(0.0, tempToThermoColor(-120));
+    grad.addColorStop(0.18, tempToThermoColor(-10));
+    grad.addColorStop(0.32, tempToThermoColor(20));
+    grad.addColorStop(0.52, tempToThermoColor(220));
+    grad.addColorStop(0.74, tempToThermoColor(650));
+    grad.addColorStop(0.9, tempToThermoColor(1000));
+    grad.addColorStop(1.0, '#ffffff');
+    this._roundRect(ctx, gx, gy, barW, barH, 4);
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '600 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('-100', gx, y + 36);
+    ctx.textAlign = 'center';
+    ctx.fillText('20', gx + barW * 0.32, y + 36);
+    ctx.fillText('500', gx + barW * 0.68, y + 36);
+    ctx.textAlign = 'right';
+    ctx.fillText('1200+', gx + barW, y + 36);
+    ctx.restore();
   }
 
   _drawMetal(ctx, sb) {
@@ -798,6 +1078,72 @@ export class SandboxRenderer {
     ctx.fillRect(-w / 2 + 8, -3, w * 0.45, 6);
   }
 
+  _drawThermalEmitter(ctx, sb) {
+    const { w, h, thermalMode, isFiring } = sb;
+    const isCooler = thermalMode === 'cooler';
+    const power = sb.thermalPower ?? 1.0;
+
+    // Active flame jet or cryo frost cone pointing forward (+x)
+    if (isFiring) {
+      const flicker = 0.88 + Math.sin(this.time * 54 + sb.id) * 0.14;
+      const len = (95 + power * 72) * flicker;
+      const spread = (isCooler ? 38 : 30) * (0.7 + power * 0.3);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const grad = ctx.createLinearGradient(w / 2 + 4, 0, w / 2 + 4 + len, 0);
+      if (isCooler) {
+        grad.addColorStop(0, 'rgba(224, 247, 255, 0.9)');
+        grad.addColorStop(0.4, 'rgba(56, 189, 248, 0.55)');
+        grad.addColorStop(1, 'rgba(14, 165, 233, 0)');
+      } else {
+        grad.addColorStop(0, 'rgba(147, 197, 253, 0.95)');
+        grad.addColorStop(0.22, 'rgba(253, 224, 71, 0.9)');
+        grad.addColorStop(0.55, 'rgba(249, 115, 22, 0.72)');
+        grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+      }
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(w / 2 + 4, -h * 0.25);
+      ctx.lineTo(w / 2 + 4 + len, -spread);
+      ctx.lineTo(w / 2 + 4 + len * 1.08, 0);
+      ctx.lineTo(w / 2 + 4 + len, spread);
+      ctx.lineTo(w / 2 + 4, h * 0.25);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Emitter casing
+    this._roundRect(ctx, -w / 2, -h / 2, w - 4, h, 5);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    ctx.strokeStyle = isFiring ? (isCooler ? '#38bdf8' : '#fb923c') : '#64748b';
+    ctx.lineWidth = 1.7;
+    ctx.stroke();
+
+    // Nozzle shroud (+x)
+    ctx.fillStyle = '#334155';
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(w / 2 - 5, -h * 0.34);
+    ctx.lineTo(w / 2 + 5, -h * 0.44);
+    ctx.lineTo(w / 2 + 5, h * 0.44);
+    ctx.lineTo(w / 2 - 5, h * 0.34);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Status indicator strip
+    ctx.fillStyle = isCooler ? '#38bdf8' : '#f97316';
+    ctx.fillRect(-w / 2 + 6, -h / 2 + 3, 6, h - 6);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '800 9px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(isCooler ? 'ICE' : 'HOT', -2, 0.5);
+  }
+
   _drawThruster(ctx, sb) {
     const { w, h, isFiring } = sb;
 
@@ -899,6 +1245,7 @@ export class SandboxRenderer {
     const tagMap = {
       ball: 'BAL',
       wood: 'BOX',
+      ice: 'ICE',
       tnt: 'TNT',
       glass: 'GLS',
       metalBall: 'MTL',
@@ -1385,7 +1732,7 @@ export class SandboxRenderer {
         ctx.stroke();
         const dist = Math.round(Math.hypot(end.x - start.x, end.y - start.y));
         this._drawDimensionTag(ctx, (start.x + end.x) / 2, (start.y + end.y) / 2, `L=${dist}`);
-      } else if (tool === 'wood' || tool === 'metal' || tool === 'glass') {
+      } else if (tool === 'wood' || tool === 'ice' || tool === 'metal' || tool === 'glass') {
         const w = Math.abs(end.x - start.x);
         const h = Math.abs(end.y - start.y);
         if (w > 12 || h > 12) {
@@ -1394,7 +1741,9 @@ export class SandboxRenderer {
           const rw = Math.max(14, w);
           const rh = Math.max(14, h);
           ctx.fillStyle =
-            tool === 'glass'
+            tool === 'ice'
+              ? 'rgba(165, 243, 252, 0.34)'
+              : tool === 'glass'
               ? 'rgba(125, 211, 252, 0.25)'
               : tool === 'metal'
               ? 'rgba(148, 163, 184, 0.28)'
@@ -1525,20 +1874,25 @@ export class SandboxRenderer {
         const deg = Math.round((angle * 180) / Math.PI);
         const snapTag = uiState.shiftConstrained ? ' (15°)' : '';
         this._drawDimensionTag(ctx, cx, cy - 12, `${Math.round(len)}px  ${deg}°${snapTag}`);
-      } else if (tool === 'laser' || tool === 'spawner' || tool === 'thruster') {
+      } else if (tool === 'laser' || tool === 'spawner' || tool === 'thruster' || tool === 'thermal') {
         const angle = Math.atan2(end.y - start.y, end.x - start.x);
+        const isCoolerPreview = tool === 'thermal' && uiState.thermalMode === 'cooler';
         const col =
           tool === 'laser'
             ? 'rgba(255, 46, 99, 0.75)'
             : tool === 'thruster'
             ? 'rgba(251, 146, 60, 0.9)'
+            : tool === 'thermal'
+            ? isCoolerPreview
+              ? 'rgba(56, 189, 248, 0.9)'
+              : 'rgba(249, 115, 22, 0.9)'
             : 'rgba(129, 140, 248, 0.85)';
         ctx.strokeStyle = col;
         ctx.lineWidth = 2.4;
         ctx.setLineDash([8, 6]);
         ctx.beginPath();
         ctx.moveTo(start.x, start.y);
-        const rayLen = tool === 'thruster' ? 120 : 260;
+        const rayLen = tool === 'thruster' ? 120 : tool === 'thermal' ? 210 : 260;
         ctx.lineTo(start.x + Math.cos(angle) * rayLen, start.y + Math.sin(angle) * rayLen);
         ctx.stroke();
         ctx.setLineDash([]);
@@ -1558,30 +1912,39 @@ export class SandboxRenderer {
           ctx.closePath();
           ctx.fill();
           ctx.restore();
-
-          // Highlight host body that will be welded
-          if (uiState.thrusterHostBody) {
-            const hb = uiState.thrusterHostBody;
-            ctx.strokeStyle = '#38bdf8';
-            ctx.lineWidth = 2;
-            ctx.setLineDash([5, 4]);
-            ctx.strokeRect(
-              hb.bounds.min.x - 3,
-              hb.bounds.min.y - 3,
-              hb.bounds.max.x - hb.bounds.min.x + 6,
-              hb.bounds.max.y - hb.bounds.min.y + 6
-            );
-            ctx.setLineDash([]);
-          }
         }
 
-        ctx.fillStyle = tool === 'laser' ? '#ff2e63' : tool === 'thruster' ? '#fb923c' : '#818cf8';
+        // Highlight host body that will be bolt-welded (thruster / spawner / laser / thermal!)
+        const mountHost = uiState.mountHostBody;
+        if (mountHost) {
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 4]);
+          ctx.strokeRect(
+            mountHost.bounds.min.x - 3,
+            mountHost.bounds.min.y - 3,
+            mountHost.bounds.max.x - mountHost.bounds.min.x + 6,
+            mountHost.bounds.max.y - mountHost.bounds.min.y + 6
+          );
+          ctx.setLineDash([]);
+        }
+
+        ctx.fillStyle =
+          tool === 'laser'
+            ? '#ff2e63'
+            : tool === 'thruster'
+            ? '#fb923c'
+            : tool === 'thermal'
+            ? isCoolerPreview
+              ? '#38bdf8'
+              : '#f97316'
+            : '#818cf8';
         ctx.beginPath();
         ctx.arc(start.x, start.y, 9, 0, Math.PI * 2);
         ctx.fill();
         const deg = Math.round((angle * 180) / Math.PI);
         const snapTag = uiState.shiftConstrained ? ' (15°)' : '';
-        const hostTag = tool === 'thruster' && uiState.thrusterHostBody ? ' · 溶接取付' : '';
+        const hostTag = mountHost ? ' · 溶接取付' : '';
         this._drawDimensionTag(ctx, start.x, start.y - 14, `${deg}°${snapTag}${hostTag}`);
       }
       ctx.restore();

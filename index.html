@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
-  <link rel="stylesheet" href="./style.css?v=9" />
+  <link rel="stylesheet" href="./style.css?v=12" />
 </head>
 <body>
   <canvas id="sandbox-canvas"></canvas>
@@ -39,6 +39,11 @@
       <button id="btn-snap" class="ctrl-btn" title="グリッドスナップ ON/OFF (G)">
         <span id="snap-icon" class="icon-slot"></span>
         <span>スナップ</span>
+      </button>
+
+      <button id="btn-thermo" class="ctrl-btn" title="サーモグラフィ温度表示 ON/OFF (T)">
+        <span id="thermo-icon" class="icon-slot"></span>
+        <span>サーモ</span>
       </button>
 
       <button id="btn-mute" class="ctrl-btn icon-only" title="効果音 ON/OFF"></button>
@@ -152,7 +157,7 @@
     <span><kbd>選択+Shiftドラッグ</kbd> 範囲選択</span>
     <span><kbd>作図中Shift</kbd> 正方形 / 15°</span>
     <span><kbd>右クリック長押し</kbd> 連続消去 / 切断</span>
-    <span><kbd>Space</kbd> 停止　<kbd>G</kbd> スナップ　<kbd>.</kbd> コマ送り</span>
+    <span><kbd>Space</kbd> 停止　<kbd>G</kbd> スナップ　<kbd>T</kbd> サーモ</span>
   </div>
 
   <!-- Toast feedback -->
@@ -162,17 +167,17 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/audio.js": "./src/audio.js?v=9",
-      "./src/entities.js": "./src/entities.js?v=9",
-      "./src/icons.js": "./src/icons.js?v=9",
-      "./src/presets.js": "./src/presets.js?v=9",
-      "./src/renderer.js": "./src/renderer.js?v=9",
-      "./src/simulation.js": "./src/simulation.js?v=9",
-      "./src/vfx.js": "./src/vfx.js?v=9",
-      "./src/water.js": "./src/water.js?v=9"
+      "./src/audio.js": "./src/audio.js?v=12",
+      "./src/entities.js": "./src/entities.js?v=12",
+      "./src/icons.js": "./src/icons.js?v=12",
+      "./src/presets.js": "./src/presets.js?v=12",
+      "./src/renderer.js": "./src/renderer.js?v=12",
+      "./src/simulation.js": "./src/simulation.js?v=12",
+      "./src/vfx.js": "./src/vfx.js?v=12",
+      "./src/water.js": "./src/water.js?v=12"
     }
   }
   </script>
-  <script type="module" src="./src/main.js?v=9"></script>
+  <script type="module" src="./src/main.js?v=12"></script>
 </body>
 </html>

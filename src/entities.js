@@ -2,7 +2,7 @@
 // All Matter.js constraint points use Matter's native world-axis offset from body.position
 // so attachment positions never drift regardless of body angle or rotation.
 
-const { Bodies, Body, Composite, Constraint, Detector, Collision, Pair } = window.Matter;
+const { Bodies, Body, Composite, Constraint, Detector, Collision, Pair, Vertices } = window.Matter;
 
 // Install per-pair collision exclusion hook once so pin-joined overlapping bodies
 // (e.g., wheel + chassis) rotate smoothly without collision-vs-constraint fighting.
@@ -200,6 +200,17 @@ export const FIXED_HZ = 120;
 export const FIXED_DT = 1 / FIXED_HZ;
 export const FIXED_MS = 1000 / FIXED_HZ;
 export const STEP_SCALE = 60 / FIXED_HZ; // 0.5 at 120Hz: converts 60Hz-calibrated velocities/angles
+export const AMBIENT_TEMP = 20;
+
+const MATERIAL_THERMAL = {
+  wood: { conductivity: 0.18, heatCapacity: 0.85, flammable: true, ignitionTemp: 250 },
+  metal: { conductivity: 0.78, heatCapacity: 2.4, flammable: false, ignitionTemp: Infinity },
+  gear: { conductivity: 0.72, heatCapacity: 1.35, flammable: false, ignitionTemp: Infinity },
+  glass: { conductivity: 0.28, heatCapacity: 0.9, flammable: false, ignitionTemp: Infinity },
+  ice: { conductivity: 0.36, heatCapacity: 1.15, flammable: false, ignitionTemp: Infinity, meltTemp: 0 },
+  stone: { conductivity: 0.24, heatCapacity: 1.5, flammable: false, ignitionTemp: Infinity },
+  rubber: { conductivity: 0.12, heatCapacity: 0.9, flammable: false, ignitionTemp: Infinity },
+};
 
 let nextEntityId = 1;
 export function genId() {
@@ -215,18 +226,31 @@ function tagBody(body, meta) {
   const id = genId();
   const ignoreSet = new Set();
   const layerMask = meta.layerMask ?? (meta.isBoundary ? 0b1111 : 0b0001);
+  const matKey = meta.material || 'wood';
+  const th = MATERIAL_THERMAL[matKey] || MATERIAL_THERMAL.wood;
+  const initTemp = meta.temp ?? (meta.kind === 'ice' ? -18 : AMBIENT_TEMP);
   body.sb = {
     id,
     hp: meta.maxHp ?? Infinity,
     maxHp: meta.maxHp ?? Infinity,
     destructible: Boolean(meta.destructible),
-    material: meta.material || 'wood',
+    material: matKey,
     kind: meta.kind || 'block',
     label: meta.label || 'オブジェクト',
     layerMask,
     motorBrake: Boolean(meta.motorBrake),
+    temp: initTemp,
+    conductivity: th.conductivity,
+    heatCapacity: th.heatCapacity,
+    flammable: meta.explosive ? false : Boolean(th.flammable),
+    ignitionTemp: meta.explosive ? 210 : th.ignitionTemp,
+    burning: false,
+    burnFuel: 1.0,
+    meltTemp: th.meltTemp ?? Infinity,
+    meltProgress: 0,
     ...meta,
   };
+  if (meta.temp !== undefined) body.sb.temp = meta.temp;
   body.collisionFilter.sbBodyId = id;
   body.collisionFilter.sbIgnore = ignoreSet;
   body.collisionFilter.sbLayerMask = layerMask;
@@ -251,6 +275,84 @@ export function setBodyLayerMask(body, mask) {
       body.parts[i].collisionFilter.sbLayerMask = m;
     }
   }
+}
+
+const DEFAULT_DENSITY_BY_KIND = {
+  wood: 0.0018,
+  metal: 0.0055,
+  glass: 0.0022,
+  ice: 0.0012,
+  domino: 0.0022,
+  ball: 0.0018,
+  metalBall: 0.0075,
+  wall: 0.004,
+  conveyor: 0.003,
+  bouncer: 0.003,
+  void: 0.003,
+  laser: 0.002,
+  thermal: 0.002,
+  spawner: 0.0018,
+  thruster: 0.0014,
+};
+
+// Safe Static <-> Dynamic switcher: Matter.js leaves mass/inertia=Infinity when unfreezing
+// bodies that were originally constructed with isStatic:true, breaking physics & constraints!
+export function setBodyStaticSafe(body, isStatic) {
+  if (!body) return;
+  if (isStatic) {
+    Body.setStatic(body, true);
+    if (body.sb?.kind === 'spawner') body.isSensor = true;
+    return;
+  }
+
+  const orig = body._original;
+  const needsInit =
+    !Number.isFinite(body.mass) ||
+    !Number.isFinite(body.inertia) ||
+    !orig ||
+    !Number.isFinite(orig.mass) ||
+    !Number.isFinite(orig.inertia);
+
+  if (needsInit) {
+    const density =
+      (Number.isFinite(body.sb?.baseDensity) && body.sb.baseDensity > 0 ? body.sb.baseDensity : null) ||
+      DEFAULT_DENSITY_BY_KIND[body.sb?.kind] ||
+      0.002;
+    const area = Math.max(100, body.area || (body.sb?.w && body.sb?.h ? body.sb.w * body.sb.h : 1600));
+    const mass = Math.max(0.2, area * density);
+    const localVerts = body.vertices.map((v) => ({
+      x: v.x - body.position.x,
+      y: v.y - body.position.y,
+    }));
+    const inertia = Math.max(20, Vertices.inertia(localVerts, mass) * 4);
+    body._original = {
+      restitution: body.restitution,
+      friction: body.friction,
+      mass,
+      inertia,
+      density,
+      inverseMass: 1 / mass,
+      inverseInertia: 1 / inertia,
+    };
+  }
+
+  Body.setStatic(body, false);
+  Body.setVelocity(body, { x: 0, y: 0 });
+  Body.setAngularVelocity(body, 0);
+  if (body.sb?.kind === 'spawner') body.isSensor = false;
+}
+
+// Rigidly weld a mountable gizmo (thruster / spawner / laser) onto a dynamic host body!
+export function mountBodyWithBolt(world, hostBody, body, x, y, opts = {}) {
+  if (!hostBody || !body || hostBody === body || hostBody.sb?.isBoundary) return null;
+  if (body.isStatic) setBodyStaticSafe(body, false);
+  if (hostBody.collisionFilter?.group < 0) {
+    body.collisionFilter.group = hostBody.collisionFilter.group;
+  }
+  return createBoltConstraint(world, hostBody, { x, y }, body, { x, y }, {
+    breakable: Boolean(opts.breakable),
+    breakStretch: opts.breakStretch,
+  });
 }
 
 // Analytic circle collisions are exact regardless of vertex count, so 28 sides keeps AABBs & raycasts light!
@@ -296,8 +398,39 @@ export function createWoodBox(x, y, w = 52, h = 52, opts = {}) {
     h: ch,
     destructible: opts.destructible ?? !opts.isStatic,
     maxHp: areaHp,
+    temp: opts.temp ?? AMBIENT_TEMP,
     color: '#c88a4b',
     accent: '#9b622d',
+    ...opts.meta,
+  });
+}
+
+export function createIceBlock(x, y, w = 56, h = 56, opts = {}) {
+  const cw = Math.max(14, w);
+  const ch = Math.max(14, h);
+  const body = Bodies.rectangle(x, y, cw, ch, {
+    density: opts.density ?? 0.0011,
+    friction: opts.friction ?? 0.025,
+    frictionStatic: 0.03,
+    restitution: opts.restitution ?? 0.08,
+    angle: opts.angle || 0,
+    isStatic: Boolean(opts.isStatic),
+  });
+  const areaHp = Math.max(36, Math.min(220, cw * ch * 0.024));
+  return tagBody(body, {
+    kind: 'ice',
+    label: '氷ブロック',
+    material: 'ice',
+    w: cw,
+    h: ch,
+    initW: cw,
+    initH: ch,
+    meltDropAccum: 0,
+    destructible: opts.destructible ?? !opts.isStatic,
+    maxHp: areaHp,
+    temp: opts.temp ?? -18,
+    color: '#a5f3fc',
+    accent: '#ecfeff',
     ...opts.meta,
   });
 }
@@ -320,6 +453,7 @@ export function createMetalBlock(x, y, w = 64, h = 44, opts = {}) {
     h: ch,
     destructible: Boolean(opts.destructible),
     maxHp: 320,
+    temp: opts.temp ?? AMBIENT_TEMP,
     color: '#738296',
     accent: '#4a5568',
     ...opts.meta,
@@ -344,6 +478,7 @@ export function createGlassPane(x, y, w = 20, h = 92, opts = {}) {
     h: ch,
     destructible: opts.destructible ?? true,
     maxHp: 18,
+    temp: opts.temp ?? AMBIENT_TEMP,
     color: '#7dd3fc',
     accent: '#e0f2fe',
     ...opts.meta,
@@ -409,6 +544,7 @@ export function createHeavyBall(x, y, radius = 26, opts = {}) {
     material: 'metal',
     radius: r,
     destructible: false,
+    temp: opts.temp ?? AMBIENT_TEMP,
     color: '#475569',
     accent: '#94a3b8',
   });
@@ -646,6 +782,34 @@ export function createLaserEmitter(x, y, angle = 0, opts = {}) {
   });
 }
 
+// Dual-mode Thermal Emitter: Burner (intense flame heating) or Cryo Cooler (deep freeze & extinguish)
+export function createThermalEmitter(x, y, angle = 0, opts = {}) {
+  const w = 48;
+  const h = 28;
+  const mode = opts.mode === 'cooler' ? 'cooler' : 'burner';
+  const body = Bodies.rectangle(x, y, w, h, {
+    isStatic: opts.isStatic ?? true,
+    angle,
+    density: 0.002,
+  });
+  return tagBody(body, {
+    kind: 'thermal',
+    label: mode === 'cooler' ? '冷却器' : 'バーナー',
+    material: 'metal',
+    w,
+    h,
+    thermalMode: mode, // 'burner' | 'cooler'
+    thermalPower: opts.power ?? 1.0, // 0.4..2.5
+    thermalRange: opts.range ?? 240,
+    active: opts.active ?? true,
+    keyActivate: opts.keyActivate || '',
+    isFiring: opts.keyActivate ? false : (opts.active ?? true),
+    temp: mode === 'cooler' ? -60 : 120,
+    color: '#1e293b',
+    accent: mode === 'cooler' ? '#38bdf8' : '#f97316',
+  });
+}
+
 export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = Math.PI / 2, opts = {}) {
   const w = 44;
   const h = 44;
@@ -703,10 +867,7 @@ export function createThruster(world, x, y, angle = -Math.PI / 2, opts = {}) {
   });
   Composite.add(world, body);
   if (hostBody && !hostBody.sb?.isBoundary) {
-    if (hostBody.collisionFilter?.group < 0) {
-      body.collisionFilter.group = hostBody.collisionFilter.group;
-    }
-    createBoltConstraint(world, hostBody, { x, y }, body, { x, y }, { breakable: false });
+    mountBodyWithBolt(world, hostBody, body, x, y);
   }
   return body;
 }
@@ -1393,7 +1554,7 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
     isStatic: body.isStatic,
     friction: body.friction,
     restitution: body.restitution,
-    density: body.density,
+    density: Number.isFinite(body.density) ? body.density : undefined,
     destructible: sb.destructible,
   };
 
@@ -1401,6 +1562,9 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
   switch (sb.kind) {
     case 'wood':
       created = createWoodBox(x, y, sb.w, sb.h, commonOpts);
+      break;
+    case 'ice':
+      created = createIceBlock(x, y, sb.w, sb.h, { ...commonOpts, temp: sb.temp });
       break;
     case 'metal':
       created = createMetalBlock(x, y, sb.w, sb.h, commonOpts);
@@ -1452,6 +1616,16 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
         keyActivate: sb.keyActivate,
       });
       break;
+    case 'thermal':
+      created = createThermalEmitter(x, y, body.angle, {
+        isStatic: body.isStatic,
+        mode: sb.thermalMode,
+        power: sb.thermalPower,
+        range: sb.thermalRange,
+        active: sb.active,
+        keyActivate: sb.keyActivate,
+      });
+      break;
     case 'spawner':
       created = createSpawner(x, y, sb.spawnType, sb.interval, body.angle, {
         isStatic: body.isStatic,
@@ -1488,6 +1662,8 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
 
   if (created) {
     if (sb.layerMask !== undefined) setBodyLayerMask(created, sb.layerMask);
+    if (sb.temp !== undefined) created.sb.temp = sb.temp;
+    if (sb.burning) created.sb.burning = true;
     Composite.add(world, created);
   }
   return created;

@@ -6,9 +6,11 @@ import {
   FIXED_DT,
   FIXED_HZ,
   STEP_SCALE,
+  AMBIENT_TEMP,
   restoreCollisionPairIfUnpinned,
   createSuperBall,
   createWoodBox,
+  createIceBlock,
   createTNT,
   createRagdoll,
   createGlassPane,
@@ -157,6 +159,48 @@ export class SandboxSimulation {
     } else if (bodyB.sb.kind === 'conveyor' && !bodyA.isStatic) {
       this._applyConveyor(bodyB, bodyA);
     }
+
+    // Contact Heat Conduction & Direct Fire Spread between touching solid bodies
+    if (!bodyA.sb.isBoundary && !bodyB.sb.isBoundary && !bodyA.isSensor && !bodyB.isSensor) {
+      this._conductHeatPair(bodyA, bodyB, pair.collision.supports?.[0]);
+    }
+  }
+
+  _conductHeatPair(bodyA, bodyB, contactPt = null) {
+    const sbA = bodyA.sb;
+    const sbB = bodyB.sb;
+    const tA = sbA.temp ?? AMBIENT_TEMP;
+    const tB = sbB.temp ?? AMBIENT_TEMP;
+    const dT = tA - tB;
+
+    if (Math.abs(dT) > 0.4) {
+      const kEff = Math.sqrt((sbA.conductivity || 0.2) * (sbB.conductivity || 0.2));
+      const flow = dT * kEff * 2.4 * FIXED_DT;
+      const capA = sbA.heatCapacity || 1.0;
+      const capB = sbB.heatCapacity || 1.0;
+      if (sbA.kind !== 'thermal') sbA.temp = Math.max(-220, Math.min(1500, tA - flow / capA));
+      if (sbB.kind !== 'thermal') sbB.temp = Math.max(-220, Math.min(1500, tB + flow / capB));
+
+      // Intense steam hiss when hot object (>130°C) touches ice!
+      const hotVsIce =
+        (tA > 130 && sbB.kind === 'ice') || (tB > 130 && sbA.kind === 'ice');
+      if (hotVsIce && Math.random() < 0.14) {
+        const pt = contactPt || {
+          x: (bodyA.position.x + bodyB.position.x) * 0.5,
+          y: (bodyA.position.y + bodyB.position.y) * 0.5,
+        };
+        this.vfx.spawnSteam(pt.x, pt.y, Math.min(1.5, Math.max(tA, tB) / 500));
+        this.sound.playSizzle(Math.min(1.0, Math.max(tA, tB) / 650));
+      }
+    }
+
+    // Direct burning flame contact accelerates fire spread (延焼)!
+    if (sbA.burning && !sbB.burning) {
+      sbB.temp = Math.min(1400, (sbB.temp ?? AMBIENT_TEMP) + 150 * FIXED_DT);
+    }
+    if (sbB.burning && !sbA.burning) {
+      sbA.temp = Math.min(1400, (sbA.temp ?? AMBIENT_TEMP) + 150 * FIXED_DT);
+    }
   }
 
   _consumeByVoid(voidBlock, target) {
@@ -221,6 +265,10 @@ export class SandboxSimulation {
             ? '発射'
             : sb.kind === 'laser'
             ? 'レーザー'
+            : sb.kind === 'thermal'
+            ? sb.thermalMode === 'cooler'
+              ? '冷却'
+              : 'バーナー'
             : sb.explosive
             ? '遠隔起爆'
             : sb.kind === 'blackhole'
@@ -304,7 +352,10 @@ export class SandboxSimulation {
         this.igniteExplosive(body, chainDelay);
       }
 
-      // Blast damage to destructibles
+      // Blast damage & thermal shock to nearby bodies
+      if (body.sb.temp !== undefined) {
+        body.sb.temp = Math.min(1450, body.sb.temp + 380 * power * falloff);
+      }
       if (body.sb.destructible && !body.sb.explosive) {
         const blastDmg = 95 * power * falloff * falloff;
         this.damageBody(body, blastDmg, body.position);
@@ -494,10 +545,19 @@ export class SandboxSimulation {
             this.vfx.spawnThrusterExhaust(nozX, nozY, dirX, dirY, thrustMag / 900);
           }
           this.sound.playThrusterTick(thrustMag / 900);
-          // Jet wash gently pushes nearby water behind the nozzle
+          // Jet wash gently pushes nearby water behind the nozzle & heats close objects
           if (this.water && this.water.count > 0) {
             this._applyJetWashToWater(nozX, nozY, -dirX, -dirY, thrustMag);
           }
+          this._applyConeThermal(body, bodies, nozX, nozY, -dirX, -dirY, 110, 34, 240 * dt, 650, false);
+        }
+      }
+
+      if (sb.kind === 'thermal') {
+        const active = sb.keyActivate ? this.activeKeys.has(sb.keyActivate) : Boolean(sb.active);
+        sb.isFiring = active;
+        if (active) {
+          this._updateThermalEmitter(body, bodies, dt);
         }
       }
 
@@ -572,6 +632,12 @@ export class SandboxSimulation {
         }
       }
 
+      // Per-body Thermal Simulation: ambient cooling, combustion/fire spread, ice melting, glass thermal shock
+      if (!sb.isBoundary && !sb._removed) {
+        this._updateBodyThermal(body, bodies, dt);
+        if (sb._removed) continue;
+      }
+
       // Clean up objects only if they fall far beneath the ground or past the huge ground edges
       if (!body.isStatic && (body.position.y > 4000 || Math.abs(body.position.x) > 98000)) {
         this.removeBodySafely(body);
@@ -634,13 +700,15 @@ export class SandboxSimulation {
     if (sb.spawnType === 'water' && this.water) {
       const amount = Math.max(1, Math.round(sb.waterAmount ?? 3));
       const spread = 4 + amount * 1.4;
+      const carryVx = spawner.isStatic ? 0 : spawner.velocity.x * FIXED_HZ;
+      const carryVy = spawner.isStatic ? 0 : spawner.velocity.y * FIXED_HZ;
       this.water.spawnStream(
         sx,
         sy,
         amount,
         spread,
-        dirX * launchPxPerSec,
-        dirY * launchPxPerSec,
+        carryVx + dirX * launchPxPerSec,
+        carryVy + dirY * launchPxPerSec,
         sb.waterRadius ?? 7
       );
       sb.pulse = 0.65;
@@ -654,6 +722,10 @@ export class SandboxSimulation {
       spawnedBodies = [b];
     } else if (sb.spawnType === 'wood') {
       const b = createWoodBox(sx, sy, 38, 38);
+      Composite.add(this.world, b);
+      spawnedBodies = [b];
+    } else if (sb.spawnType === 'ice') {
+      const b = createIceBlock(sx, sy, 40, 40);
       Composite.add(this.world, b);
       spawnedBodies = [b];
     } else if (sb.spawnType === 'tnt') {
@@ -674,9 +746,11 @@ export class SandboxSimulation {
     }
 
     if (spawnedBodies.length > 0) {
-      // Convert px/s launch speed into 120Hz Matter.js step velocity cleanly
-      const vx = dirX * (launchPxPerSec / 60) * STEP_SCALE;
-      const vy = dirY * (launchPxPerSec / 60) * STEP_SCALE;
+      // Convert px/s launch speed into 120Hz Matter.js step velocity + inherit carrier velocity
+      const carryVx = spawner.isStatic ? 0 : spawner.velocity.x;
+      const carryVy = spawner.isStatic ? 0 : spawner.velocity.y;
+      const vx = carryVx + dirX * (launchPxPerSec / 60) * STEP_SCALE;
+      const vy = carryVy + dirY * (launchPxPerSec / 60) * STEP_SCALE;
       for (const b of spawnedBodies) {
         Body.setVelocity(b, { x: vx, y: vy });
       }
@@ -732,8 +806,13 @@ export class SandboxSimulation {
     let hitBody = null;
     let hitPoint = { x: endX, y: endY };
 
+    const emitterIgnore = emitter.collisionFilter?.sbIgnore;
+    const emitterGroup = emitter.collisionFilter?.group;
+
     for (const body of bodies) {
       if (body === emitter || body.isSensor || body.sb?._removed) continue;
+      if (emitterIgnore && body.sb?.id && emitterIgnore.has(body.sb.id)) continue;
+      if (emitterGroup < 0 && body.collisionFilter?.group === emitterGroup) continue;
 
       const b = body.bounds;
       const minX = Math.min(startX, endX);
@@ -797,6 +876,10 @@ export class SandboxSimulation {
       if (!hitBody.sb.isBoundary) {
         this.sound.playLaserTick();
       }
+      // Intense focused laser heating (ignites wood, melts ice, heats metal red-hot!)
+      if (!hitBody.sb.isBoundary && hitBody.sb.temp !== undefined) {
+        hitBody.sb.temp = Math.min(1450, hitBody.sb.temp + 520 * dt);
+      }
       if (hitBody.sb.explosive) {
         this.igniteExplosive(hitBody, 0.06);
       } else if (hitBody.sb.destructible) {
@@ -808,6 +891,258 @@ export class SandboxSimulation {
           x: hitBody.velocity.x + dirX * push,
           y: hitBody.velocity.y + dirY * push,
         });
+      }
+    }
+  }
+
+  _updateBodyThermal(body, bodies, dt) {
+    const sb = body.sb;
+    if (sb.temp === undefined) sb.temp = AMBIENT_TEMP;
+
+    // 1. Auto-ignition & explosive cook-off
+    if (sb.flammable && !sb.burning && sb.temp >= (sb.ignitionTemp || 250)) {
+      sb.burning = true;
+      this.vfx.spawnFire(body.position.x, body.position.y, 1.1);
+    }
+    if (sb.explosive && !sb._ignited && sb.temp >= (sb.ignitionTemp || 210)) {
+      this.igniteExplosive(body, 0.16);
+    }
+
+    // 2. Active combustion (wood / domino): generates heat, radiates to nearby objects, chars & crumbles
+    if (sb.burning) {
+      if (sb.temp < 135) {
+        // Extinguished by cooling!
+        sb.burning = false;
+        this.vfx.spawnSteam(body.position.x, body.position.y, 0.9);
+      } else {
+        sb.temp += (490 - sb.temp) * 1.45 * dt;
+        sb.burnFuel = Math.max(0, (sb.burnFuel ?? 1.0) - dt * 0.085);
+
+        if (Math.random() < 0.28) {
+          const bw = sb.w || (sb.radius ? sb.radius * 2 : 36);
+          const bh = sb.h || (sb.radius ? sb.radius * 2 : 36);
+          this.vfx.spawnFire(
+            body.position.x + (Math.random() - 0.5) * bw * 0.7,
+            body.position.y - bh * 0.25 + (Math.random() - 0.5) * bh * 0.4,
+            0.85 + sb.burnFuel * 0.35
+          );
+          if (Math.random() < 0.22) this.sound.playFireTick(false);
+        }
+
+        // Radiative flame heat spreads upwards & to close neighbors across small gaps
+        const reach = Math.max(sb.w || 40, sb.h || 40) * 0.65 + 34;
+        const reachSq = reach * reach;
+        for (let j = 0; j < bodies.length; j++) {
+          const other = bodies[j];
+          if (other === body || !other.sb || other.sb._removed || other.sb.isBoundary || other.isSensor) continue;
+          const dx = other.position.x - body.position.x;
+          const dy = other.position.y - body.position.y;
+          const dSq = dx * dx + dy * dy;
+          if (dSq > reachSq) continue;
+          // Rising hot air heats objects above flames even faster!
+          const riseBoost = dy < 10 ? 1.55 : 0.75;
+          const falloff = 1 - Math.sqrt(dSq) / reach;
+          other.sb.temp = Math.min(720, (other.sb.temp ?? AMBIENT_TEMP) + 125 * riseBoost * falloff * dt);
+        }
+
+        if (sb.burnFuel <= 0) {
+          const pos = body.position;
+          const w = sb.w || 42;
+          const h = sb.h || 42;
+          this.vfx.spawnShatter(pos.x, pos.y, w, h, 'wood', '#1f2937');
+          this.vfx.spawnFire(pos.x, pos.y, 1.3);
+          this.sound.playShatter('wood');
+          this.stats.shattered++;
+          this.removeBodySafely(body);
+          return;
+        }
+      }
+    } else if (sb.kind === 'ice') {
+      // Ice warms very gently in ambient room air so ice castles hold steady until actively heated!
+      if (sb.temp < 0) {
+        sb.temp = Math.min(0, sb.temp + 0.28 * dt);
+      } else {
+        // Melting above 0°C -> absorbs latent heat, shrinks cleanly, and drips real SPH water!
+        const meltRate = Math.min(1.2, 0.04 + sb.temp * 0.0045);
+        const prevStep = Math.floor((sb.meltProgress || 0) * 8);
+        sb.meltProgress = (sb.meltProgress || 0) + meltRate * dt;
+        const nextStep = Math.floor(sb.meltProgress * 8);
+
+        // Latent heat absorption keeps melting ice surface near 0..60°C
+        sb.temp = Math.max(0.5, sb.temp - meltRate * 115 * dt);
+
+        if (this.water) {
+          const totalDrops = Math.max(5, Math.min(30, Math.round(((sb.initW || sb.w) * (sb.initH || sb.h)) / 210)));
+          sb.meltDropAccum = (sb.meltDropAccum || 0) + meltRate * dt * totalDrops;
+          while (sb.meltDropAccum >= 1) {
+            sb.meltDropAccum -= 1;
+            const dx = (Math.random() - 0.5) * (sb.w || 40) * 0.85;
+            const dy = (Math.random() - 0.5) * (sb.h || 40) * 0.85;
+            this.water.spawnDrop(
+              body.position.x + dx,
+              body.position.y + dy,
+              (Math.random() - 0.5) * 45,
+              20 + Math.random() * 40,
+              7
+            );
+          }
+        }
+
+        // Physical shrinking step so a 1000°C steel ball visibly sinks through melting ice!
+        if (nextStep > prevStep && sb.meltProgress < 0.96 && !body.isStatic && (sb.w || 30) > 16 && (sb.h || 30) > 16) {
+          const factor = 0.91;
+          Body.scale(body, factor, factor);
+          sb.w *= factor;
+          sb.h *= factor;
+        }
+
+        if (sb.meltProgress >= 1.0) {
+          if (this.water) {
+            for (let k = 0; k < 4; k++) {
+              this.water.spawnDrop(
+                body.position.x + (Math.random() - 0.5) * 16,
+                body.position.y + (Math.random() - 0.5) * 16,
+                (Math.random() - 0.5) * 60,
+                -15 + Math.random() * 40,
+                7
+              );
+            }
+          }
+          this.vfx.spawnSteam(body.position.x, body.position.y, 0.7);
+          this.removeBodySafely(body);
+          return;
+        }
+      }
+    } else if (sb.kind !== 'thermal') {
+      // Exponential ambient heat dissipation / equilibration toward 20°C
+      sb.temp += (AMBIENT_TEMP - sb.temp) * 0.042 * dt;
+    }
+
+    // 3. Glass thermal shock shatter (>720°C)
+    if (sb.kind === 'glass' && sb.destructible && sb.temp > 720) {
+      this.shatterBody(body);
+      return;
+    }
+
+    // 4. Subtle heat shimmer sparks off incandescent hot metal (>500°C)
+    if (sb.temp > 500 && Math.random() < 0.05) {
+      const r = sb.radius || Math.max(sb.w || 30, sb.h || 30) * 0.4;
+      this.vfx.spawnFire(
+        body.position.x + (Math.random() - 0.5) * r,
+        body.position.y - r * 0.5,
+        0.45
+      );
+    }
+  }
+
+  _applyConeThermal(emitter, bodies, originX, originY, dirX, dirY, range, coneHalf, deltaTemp, clampLimit, isCooling) {
+    const emitterIgnore = emitter.collisionFilter?.sbIgnore;
+    const emitterGroup = emitter.collisionFilter?.group;
+
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i];
+      if (b === emitter || !b.sb || b.sb._removed || b.sb.isBoundary || b.isSensor) continue;
+      if (emitterIgnore && b.sb.id && emitterIgnore.has(b.sb.id)) continue;
+      if (emitterGroup < 0 && b.collisionFilter?.group === emitterGroup) continue;
+
+      const dx = b.position.x - originX;
+      const dy = b.position.y - originY;
+      const bodyRad = b.sb.radius || Math.max(b.sb.w || 36, b.sb.h || 36) * 0.5;
+      const along = dx * dirX + dy * dirY;
+      if (along < -bodyRad * 0.4 || along > range + bodyRad) continue;
+      const perp = Math.abs(dx * -dirY + dy * dirX);
+      const allowedHalf = coneHalf * (0.45 + 0.55 * Math.max(0, along) / range) + bodyRad;
+      if (perp > allowedHalf) continue;
+
+      const falloff = Math.max(0.15, 1 - Math.max(0, along) / (range + bodyRad));
+      const cap = b.sb.heatCapacity || 1.0;
+      const cur = b.sb.temp ?? AMBIENT_TEMP;
+      if (isCooling) {
+        b.sb.temp = Math.max(clampLimit, cur - (deltaTemp * falloff) / cap);
+        if (b.sb.burning && b.sb.temp < 170) {
+          b.sb.burning = false;
+          this.vfx.spawnSteam(b.position.x, b.position.y, 1.0);
+          this.sound.playSizzle(0.75);
+        }
+      } else {
+        b.sb.temp = Math.min(clampLimit, cur + (deltaTemp * falloff) / cap);
+      }
+    }
+  }
+
+  _updateThermalEmitter(emitter, bodies, dt) {
+    const sb = emitter.sb;
+    const isCooler = sb.thermalMode === 'cooler';
+    const power = sb.thermalPower ?? 1.0;
+    const range = sb.thermalRange ?? 240;
+    const dirX = Math.cos(emitter.angle);
+    const dirY = Math.sin(emitter.angle);
+    const nozX = emitter.position.x + dirX * (sb.w * 0.5 + 4);
+    const nozY = emitter.position.y + dirY * (sb.w * 0.5 + 4);
+
+    if (Math.random() < 0.65) {
+      this.vfx.spawnThermalJet(nozX, nozY, dirX, dirY, sb.thermalMode, power);
+    }
+    this.sound.playFireTick(isCooler);
+
+    if (isCooler) {
+      sb.temp = -90;
+      this._applyConeThermal(emitter, bodies, nozX, nozY, dirX, dirY, range, 54, 560 * power * dt, -200, true);
+    } else {
+      sb.temp = 420 + 260 * power;
+      this._applyConeThermal(emitter, bodies, nozX, nozY, dirX, dirY, range, 48, 720 * power * dt, 1380, false);
+    }
+
+    // Water interaction inside the burner/cooler cone
+    if (this.water && this.water.count > 0) {
+      const particles = this.water.particles;
+      sb._freezeCooldown = Math.max(0, (sb._freezeCooldown || 0) - dt);
+      let frozenHits = [];
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        const dx = p.x - nozX;
+        const dy = p.y - nozY;
+        const along = dx * dirX + dy * dirY;
+        if (along < 0 || along > range) continue;
+        const perp = Math.abs(dx * -dirY + dy * dirX);
+        if (perp > 46) continue;
+
+        // Gentle gas jet push on water
+        p.vx += dirX * 9 * power;
+        p.vy += dirY * 9 * power;
+
+        if (!isCooler) {
+          // Burner flash-boils water drops into billowing steam!
+          if (along < range * 0.68 && Math.random() < 0.045 * power) {
+            this.vfx.spawnSteam(p.x, p.y, 1.1);
+            this.sound.playSizzle(0.65);
+            particles.splice(i, 1);
+          }
+        } else if (sb._freezeCooldown <= 0) {
+          frozenHits.push(i);
+          if (frozenHits.length >= 4) break;
+        }
+      }
+
+      // Cryo cooler freezes clusters of 4+ water drops into solid mini ice cubes!
+      if (isCooler && frozenHits.length >= 4 && this.getDynamicBodyCount() < MAX_DYNAMIC_BODIES) {
+        let avgX = 0;
+        let avgY = 0;
+        for (const idx of frozenHits) {
+          avgX += particles[idx].x;
+          avgY += particles[idx].y;
+        }
+        avgX /= frozenHits.length;
+        avgY /= frozenHits.length;
+        // frozenHits is already in descending index order (from loop i = length-1 down to 0)
+        for (const idx of frozenHits) {
+          particles.splice(idx, 1);
+        }
+        const cube = createIceBlock(avgX, avgY, 24, 24, { temp: -35 });
+        Composite.add(this.world, cube);
+        this.vfx.spawnRing(avgX, avgY, '#67e8f9', 22);
+        this.sound.playAttach();
+        sb._freezeCooldown = 0.28;
       }
     }
   }

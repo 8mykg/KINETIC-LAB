@@ -157,6 +157,13 @@ html, body {
   color: #e0f2fe;
 }
 
+#btn-thermo.active {
+  background: rgba(249, 115, 22, 0.24);
+  border-color: rgba(251, 146, 60, 0.72);
+  color: #ffedd5;
+  box-shadow: 0 0 12px rgba(249, 115, 22, 0.28);
+}
+
 .ctrl-btn.danger:hover {
   background: rgba(244, 63, 94, 0.24);
   border-color: rgba(244, 63, 94, 0.6);

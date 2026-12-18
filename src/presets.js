@@ -3,6 +3,7 @@
 import {
   STEP_SCALE,
   createWoodBox,
+  createIceBlock,
   createMetalBlock,
   createGlassPane,
   createDomino,
@@ -15,6 +16,7 @@ import {
   createConveyor,
   createGear,
   createLaserEmitter,
+  createThermalEmitter,
   createSpawner,
   createThruster,
   createRagdoll,
@@ -29,6 +31,7 @@ const { Composite, Body } = window.Matter;
 
 export const PRESETS = [
   { id: 'empty', name: '新規キャンバス（まっさら）', desc: 'ゼロから自由に設計・実験する' },
+  { id: 'thermal_lab', name: 'サンプル: 1000℃鉄球＆熱・氷実験ラボ', desc: '赤熱鉄球の氷貫通融解・Fバーナー延焼・C冷却消火＆氷結（Tキーでサーモ表示）' },
   { id: 'rc_arena', name: 'サンプル: 操縦ロケット＆武装カー', desc: '矢印キー走行・↑ブースト・Wロケット・X砲撃・Bリモコン爆破' },
   { id: 'water_wheel', name: 'サンプル: 水槽＆水車テスト', desc: '水で回る水車、浮く木箱、沈む鉄球の実験場' },
   { id: 'domino_tnt', name: 'サンプル: ドミノ＆TNT連鎖', desc: '鉄球がドミノを倒して地雷・TNTタワーを連鎖爆破' },
@@ -42,6 +45,60 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null) {
   const cx = arenaW / 2;
 
   if (presetId === 'empty') {
+    return;
+  }
+
+  if (presetId === 'thermal_lab') {
+    // 1. Left Station: 1050°C Incandescent Red-Hot Steel Ball dropping onto an Ice Tower inside a Water Basin!
+    const lx = cx - 335;
+    Composite.add(world, [
+      createWall(lx - 115, floorY - 78, 18, 156, 0),
+      createWall(lx + 115, floorY - 78, 18, 156, 0),
+      createIceBlock(lx, floorY - 24, 156, 44, { temp: -15 }),
+      createIceBlock(lx, floorY - 70, 146, 42, { temp: -15 }),
+      createIceBlock(lx, floorY - 114, 134, 40, { temp: -15 }),
+      createHeavyBall(lx, floorY - 215, 26, { temp: 1080 }),
+    ]);
+
+    // 2. Center Station: Wood Tower + TNT + Key-Controlled Burner (F) & Cryo Cooler (C)
+    const mx = cx + 25;
+    Composite.add(world, [
+      createWoodBox(mx - 28, floorY - 28, 52, 52),
+      createWoodBox(mx + 28, floorY - 28, 52, 52),
+      createWoodBox(mx, floorY - 78, 104, 42),
+      createWoodBox(mx - 26, floorY - 126, 48, 48),
+      createWoodBox(mx + 26, floorY - 126, 48, 48),
+      createTNT(mx, floorY - 176, 46, { power: 1.25, radius: 240 }),
+      createThermalEmitter(mx - 145, floorY - 48, -0.06, {
+        mode: 'burner',
+        power: 1.5,
+        keyActivate: 'KeyF',
+      }),
+      createThermalEmitter(mx + 145, floorY - 135, Math.PI - 0.25, {
+        mode: 'cooler',
+        power: 1.5,
+        keyActivate: 'KeyC',
+      }),
+    ]);
+
+    // 3. Right Station: Water Pool + Cryo Freezer (C) -> freezes liquid water into solid ice cubes!
+    const rx = cx + 355;
+    Composite.add(world, [
+      createWall(rx - 95, floorY - 58, 18, 116, 0),
+      createWall(rx + 95, floorY - 58, 18, 116, 0),
+      createThermalEmitter(rx, floorY - 190, Math.PI / 2, {
+        mode: 'cooler',
+        power: 1.3,
+        keyActivate: 'KeyC',
+      }),
+    ]);
+    if (water) {
+      for (let row = 0; row < 4; row++) {
+        for (let col = 0; col < 10; col++) {
+          water.spawnDrop(rx - 68 + col * 15 + (row % 2) * 6, floorY - 18 - row * 14, 0, 0, 7);
+        }
+      }
+    }
     return;
   }
 
