@@ -165,9 +165,10 @@ export class SandboxRenderer {
 
     ctx.restore();
 
-    // Thermography scale bar legend (screen-space, top-right below HUD)
+    // Thermography scale bar legend (shifts left cleanly whenever #inspector is open!)
     if (isThermo) {
-      this._drawThermographyLegend(ctx, width);
+      const inspOpen = Boolean(uiState?.selectedBodies?.size > 0 || uiState?.selectedConstraint);
+      this._drawThermographyLegend(ctx, width, inspOpen);
     }
 
     // Explosion screen flash
@@ -565,7 +566,9 @@ export class SandboxRenderer {
   }
 
   _drawLocalThermalEffects(ctx, sb, isThermo) {
-    const temp = sb.temp ?? 20;
+    const g = sb.tGrid;
+    const nx = sb.tNx || 1;
+    const ny = sb.tNy || 1;
     const isCircle = Boolean(sb.radius);
     const w = sb.w || (sb.radius ? sb.radius * 2 : 0);
     const h = sb.h || (sb.radius ? sb.radius * 2 : 0);
@@ -580,62 +583,132 @@ export class SandboxRenderer {
       }
     };
 
+    const cw = w / nx;
+    const ch = h / ny;
+
     if (isThermo) {
       ctx.save();
       traceShape(0);
-      ctx.fillStyle = tempToThermoColor(temp, 0.84);
-      ctx.fill();
-      ctx.strokeStyle = temp > 350 ? '#ffffff' : 'rgba(226, 232, 240, 0.65)';
+      ctx.clip();
+      if (!g || g.length === 1) {
+        ctx.fillStyle = tempToThermoColor(sb.temp ?? 20, 0.86);
+        ctx.fillRect(-w / 2 - 1, -h / 2 - 1, w + 2, h + 2);
+      } else {
+        // Fill base with average temp, then blend smooth per-cell thermal patches for a continuous gradient!
+        ctx.fillStyle = tempToThermoColor(sb.temp ?? 20, 0.85);
+        ctx.fillRect(-w / 2 - 1, -h / 2 - 1, w + 2, h + 2);
+        const rad = Math.max(cw, ch) * 0.92;
+        for (let cy = 0; cy < ny; cy++) {
+          const py = -h / 2 + (cy + 0.5) * ch;
+          for (let cx = 0; cx < nx; cx++) {
+            const px = -w / 2 + (cx + 0.5) * cw;
+            const t = g[cy * nx + cx];
+            const grad = ctx.createRadialGradient(px, py, rad * 0.12, px, py, rad);
+            grad.addColorStop(0, tempToThermoColor(t, 0.92));
+            grad.addColorStop(1, tempToThermoColor(t, 0));
+            ctx.fillStyle = grad;
+            ctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+          }
+        }
+      }
+      ctx.restore();
+
+      ctx.save();
+      traceShape(0);
+      ctx.strokeStyle = (sb.maxTemp ?? 20) > 350 ? '#ffffff' : 'rgba(226, 232, 240, 0.65)';
       ctx.lineWidth = 1.4;
       ctx.stroke();
       ctx.restore();
       return;
     }
 
-    // 1. Charred darkening & glowing embers on burning wood
+    // Normal View: Local per-cell charring, blackbody incandescence, and sub-zero frost!
+    const maxT = sb.maxTemp ?? sb.temp ?? 20;
+    const minT = sb.minTemp ?? sb.temp ?? 20;
+
+    // 1. Charred darkening & glowing ember edge on burning flammable wood
     if (sb.flammable && (sb.burnFuel ?? 1) < 0.99) {
       const charAmt = Math.min(0.84, (1 - (sb.burnFuel ?? 1)) * 0.95);
       ctx.save();
       traceShape(0);
-      ctx.fillStyle = `rgba(18, 12, 10, ${charAmt.toFixed(2)})`;
-      ctx.fill();
+      ctx.clip();
+      if (!g || g.length === 1) {
+        ctx.fillStyle = `rgba(18, 12, 10, ${charAmt.toFixed(2)})`;
+        ctx.fillRect(-w / 2, -h / 2, w, h);
+      } else {
+        for (let cy = 0; cy < ny; cy++) {
+          for (let cx = 0; cx < nx; cx++) {
+            const ct = g[cy * nx + cx];
+            const localChar = ct > 160 ? charAmt : charAmt * Math.max(0.15, (ct - 20) / 180);
+            ctx.fillStyle = `rgba(18, 12, 10, ${Math.min(0.86, localChar).toFixed(2)})`;
+            ctx.fillRect(-w / 2 + cx * cw - 0.5, -h / 2 + cy * ch - 0.5, cw + 1, ch + 1);
+          }
+        }
+      }
       ctx.restore();
     }
+
     if (sb.burning) {
       const pulse = 0.65 + Math.sin(this.time * 28 + sb.id) * 0.25;
       ctx.save();
       ctx.shadowColor = '#f97316';
-      ctx.shadowBlur = 14 * pulse;
+      ctx.shadowBlur = 12 * pulse;
       traceShape(0.5);
-      ctx.strokeStyle = `rgba(251, 146, 60, ${(0.75 * pulse).toFixed(2)})`;
-      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = `rgba(251, 146, 60, ${(0.72 * pulse).toFixed(2)})`;
+      ctx.lineWidth = 2.2;
       ctx.stroke();
       ctx.restore();
     }
 
-    // 2. Incandescent blackbody glow on hot objects (>260°C — 1000°C steel ball glows bright orange-white!)
-    if (temp > 260 && sb.kind !== 'thermal') {
-      const heat = Math.min(1, (temp - 260) / 920);
-      const r = 255;
-      const g = Math.round(45 + heat * 205);
-      const b = Math.round(Math.max(0, (heat - 0.52) / 0.48) * 235);
-      const fillAlpha = Math.min(0.86, 0.14 + heat * 0.72);
+    // 2. True Blackbody Incandescent Glow (ONLY on hot local cells > 320°C — NO fake flames on iron!)
+    if (maxT > 320 && sb.kind !== 'thermal') {
       ctx.save();
-      ctx.shadowColor = `rgb(${r}, ${Math.min(255, g + 20)}, ${b})`;
-      ctx.shadowBlur = 10 + heat * 26;
       traceShape(0);
-      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${fillAlpha.toFixed(2)})`;
-      ctx.fill();
-      ctx.strokeStyle = `rgba(255, ${Math.min(255, g + 45)}, ${Math.min(255, b + 50)}, ${Math.min(0.95, 0.35 + heat * 0.6).toFixed(2)})`;
-      ctx.lineWidth = 1.6 + heat * 1.4;
+      ctx.clip();
+      const rad = Math.max(cw, ch) * 0.98;
+      for (let cy = 0; cy < ny; cy++) {
+        const py = -h / 2 + (cy + 0.5) * ch;
+        for (let cx = 0; cx < nx; cx++) {
+          const ct = g ? g[cy * nx + cx] : maxT;
+          if (ct <= 320) continue;
+          const heat = Math.min(1, (ct - 320) / 1000);
+          const rr = 255;
+          const gg = Math.round(32 + heat * 218);
+          const bb = Math.round(Math.max(0, (heat - 0.52) / 0.48) * 245);
+          const alpha = Math.min(0.92, 0.16 + heat * 0.76);
+          if (!g || g.length === 1) {
+            ctx.fillStyle = `rgba(${rr}, ${gg}, ${bb}, ${alpha.toFixed(2)})`;
+            ctx.fillRect(-w / 2 - 1, -h / 2 - 1, w + 2, h + 2);
+          } else {
+            const px = -w / 2 + (cx + 0.5) * cw;
+            const grad = ctx.createRadialGradient(px, py, rad * 0.15, px, py, rad);
+            grad.addColorStop(0, `rgba(${rr}, ${gg}, ${bb}, ${alpha.toFixed(2)})`);
+            grad.addColorStop(1, `rgba(${rr}, ${gg}, ${bb}, 0)`);
+            ctx.fillStyle = grad;
+            ctx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+          }
+        }
+      }
+      ctx.restore();
+
+      // Subtle radiant halo scaled by peak heat
+      const peakHeat = Math.min(1, (maxT - 320) / 1000);
+      const hg = Math.round(60 + peakHeat * 185);
+      const hb = Math.round(Math.max(0, (peakHeat - 0.55) / 0.45) * 220);
+      ctx.save();
+      ctx.shadowColor = `rgb(255, ${hg}, ${hb})`;
+      ctx.shadowBlur = 8 + peakHeat * 26;
+      traceShape(0);
+      ctx.strokeStyle = `rgba(255, ${Math.min(255, hg + 40)}, ${Math.min(255, hb + 40)}, ${(0.25 + peakHeat * 0.65).toFixed(2)})`;
+      ctx.lineWidth = 1.4 + peakHeat * 1.4;
       ctx.stroke();
       ctx.restore();
-    } else if (temp < -8 && sb.kind !== 'ice' && sb.kind !== 'thermal') {
-      // 3. Sub-zero frost rim on frozen non-ice materials
-      const cold = Math.min(1, (-temp - 8) / 110);
+    } else if (minT < -8 && sb.kind !== 'ice' && sb.kind !== 'thermal') {
+      // 3. Sub-zero frost rim on cold cells
+      const cold = Math.min(1, (-minT - 8) / 110);
       ctx.save();
       traceShape(0.5);
-      ctx.fillStyle = `rgba(125, 211, 252, ${(cold * 0.26).toFixed(2)})`;
+      ctx.fillStyle = `rgba(125, 211, 252, ${(cold * 0.25).toFixed(2)})`;
       ctx.fill();
       ctx.strokeStyle = `rgba(186, 230, 253, ${(0.35 + cold * 0.55).toFixed(2)})`;
       ctx.lineWidth = 1.8;
@@ -679,10 +752,17 @@ export class SandboxRenderer {
       const sb = body.sb;
       if (!sb || sb._removed || sb.isBoundary || sb.kind === 'ropeLink' || sb.kind === 'beltLink') continue;
       const temp = sb.temp ?? 20;
+      const maxT = sb.maxTemp ?? temp;
+      const minT = sb.minTemp ?? temp;
       const isSelected = Boolean(uiState?.selectedBodies?.has(body));
-      if (!isSelected && Math.abs(temp - 20) < 12 && sb.kind !== 'ice' && sb.kind !== 'thermal') continue;
+      const notable = Math.abs(maxT - 20) >= 12 || Math.abs(minT - 20) >= 12;
+      if (!isSelected && !notable && sb.kind !== 'ice' && sb.kind !== 'thermal') continue;
 
-      const label = `${Math.round(temp)}°C`;
+      const hasGrad = maxT - minT >= 45;
+      const badgeT = maxT > 60 ? maxT : minT < 0 ? minT : temp;
+      const label = hasGrad
+        ? `${Math.round(minT)}..${Math.round(maxT)}°C`
+        : `${Math.round(temp)}°C`;
       const tw = ctx.measureText(label).width + 10;
       const th = fontSize + 6;
       const topY = body.bounds.min.y - th * 0.65 - 4 / z;
@@ -691,23 +771,23 @@ export class SandboxRenderer {
       ctx.fillStyle = 'rgba(5, 8, 22, 0.82)';
       this._roundRect(ctx, cx - tw / 2, topY - th / 2, tw, th, 4);
       ctx.fill();
-      ctx.strokeStyle = tempToThermoColor(temp, 0.9);
+      ctx.strokeStyle = tempToThermoColor(badgeT, 0.9);
       ctx.lineWidth = 1.2 / z;
       ctx.stroke();
 
-      ctx.fillStyle = temp > 700 ? '#ffffff' : tempToThermoColor(temp, 1);
+      ctx.fillStyle = badgeT > 700 ? '#ffffff' : tempToThermoColor(badgeT, 1);
       ctx.fillText(label, cx, topY + 0.5);
     }
     ctx.restore();
   }
 
-  _drawThermographyLegend(ctx, viewW) {
+  _drawThermographyLegend(ctx, viewW, inspectorOpen = false) {
     const barW = 190;
     const barH = 10;
     const padX = 10;
     const boxW = barW + padX * 2;
     const boxH = 42;
-    const x = viewW - boxW - 14;
+    const x = inspectorOpen ? Math.max(14, viewW - boxW - 264) : viewW - boxW - 14;
     const y = 66;
 
     ctx.save();
@@ -1944,7 +2024,7 @@ export class SandboxRenderer {
         ctx.fill();
         const deg = Math.round((angle * 180) / Math.PI);
         const snapTag = uiState.shiftConstrained ? ' (15°)' : '';
-        const hostTag = mountHost ? ' · 溶接取付' : '';
+        const hostTag = mountHost ? ' · ボルト取付' : '';
         this._drawDimensionTag(ctx, start.x, start.y - 14, `${deg}°${snapTag}${hostTag}`);
       }
       ctx.restore();

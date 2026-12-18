@@ -203,14 +203,199 @@ export const STEP_SCALE = 60 / FIXED_HZ; // 0.5 at 120Hz: converts 60Hz-calibrat
 export const AMBIENT_TEMP = 20;
 
 const MATERIAL_THERMAL = {
-  wood: { conductivity: 0.18, heatCapacity: 0.85, flammable: true, ignitionTemp: 250 },
-  metal: { conductivity: 0.78, heatCapacity: 2.4, flammable: false, ignitionTemp: Infinity },
-  gear: { conductivity: 0.72, heatCapacity: 1.35, flammable: false, ignitionTemp: Infinity },
-  glass: { conductivity: 0.28, heatCapacity: 0.9, flammable: false, ignitionTemp: Infinity },
-  ice: { conductivity: 0.36, heatCapacity: 1.15, flammable: false, ignitionTemp: Infinity, meltTemp: 0 },
-  stone: { conductivity: 0.24, heatCapacity: 1.5, flammable: false, ignitionTemp: Infinity },
-  rubber: { conductivity: 0.12, heatCapacity: 0.9, flammable: false, ignitionTemp: Infinity },
+  wood: { conductivity: 0.14, specificHeat: 1.2, flammable: true, ignitionTemp: 260 },
+  metal: { conductivity: 0.85, specificHeat: 0.95, flammable: false, ignitionTemp: Infinity, meltTemp: 1280 },
+  gear: { conductivity: 0.8, specificHeat: 0.95, flammable: false, ignitionTemp: Infinity, meltTemp: 1280 },
+  glass: { conductivity: 0.24, specificHeat: 0.95, flammable: false, ignitionTemp: Infinity },
+  ice: { conductivity: 0.38, specificHeat: 1.4, flammable: false, ignitionTemp: Infinity, meltTemp: 0 },
+  stone: { conductivity: 0.22, specificHeat: 1.15, flammable: false, ignitionTemp: Infinity },
+  rubber: { conductivity: 0.1, specificHeat: 1.1, flammable: false, ignitionTemp: Infinity },
 };
+
+const DEFAULT_DENSITY_TABLE = {
+  wood: 0.0014,
+  metal: 0.0045,
+  glass: 0.0016,
+  ice: 0.0011,
+  domino: 0.0016,
+  ball: 0.002,
+  metalBall: 0.009,
+  gear: 0.0038,
+  wall: 0.004,
+  conveyor: 0.003,
+  bouncer: 0.003,
+  void: 0.003,
+  laser: 0.002,
+  thermal: 0.002,
+  spawner: 0.0018,
+  thruster: 0.0014,
+  carBody: 0.0022,
+  wheel: 0.003,
+};
+
+function initThermalField(body) {
+  const sb = body.sb;
+  const kind = sb.kind;
+  const initT = sb.temp ?? AMBIENT_TEMP;
+  const w = sb.w || (sb.radius ? sb.radius * 2 : 40);
+  const h = sb.h || (sb.radius ? sb.radius * 2 : 40);
+  const baseDens =
+    (Number.isFinite(body.density) && body.density > 0 ? body.density : null) ||
+    DEFAULT_DENSITY_TABLE[kind] ||
+    0.002;
+  const area = Math.max(120, body.area || (sb.radius ? Math.PI * sb.radius * sb.radius : w * h));
+  const perim = sb.radius ? Math.PI * 2 * sb.radius : 2 * (w + h);
+  const cp = sb.specificHeat || 1.0;
+
+  // Real physical thermal mass: proportional to Area * Density * SpecificHeat!
+  const thermalMass = Math.max(0.6, area * baseDens * cp);
+  // Real surface-area-to-thermal-mass ambient cooling rate (huge iron cools MUCH slower than small wood!)
+  const surfaceCoolRate = Math.min(
+    0.048,
+    Math.max(0.0016, ((perim / Math.max(160, area)) * 0.13) / Math.max(0.35, baseDens * 280 * cp))
+  );
+
+  // Per-body 2D local temperature grid (e.g., 200x24 iron bar -> 8x1 cells; 120x80 block -> 5x3 cells!)
+  const skipGrid =
+    sb.isBoundary ||
+    kind === 'ground' ||
+    kind === 'blackhole' ||
+    kind === 'void' ||
+    kind === 'ropeLink' ||
+    kind === 'beltLink';
+
+  const tNx = skipGrid ? 1 : Math.max(1, Math.min(8, Math.round(w / 24)));
+  const tNy = skipGrid ? 1 : Math.max(1, Math.min(8, Math.round(h / 24)));
+  const count = tNx * tNy;
+  const tGrid = new Float32Array(count);
+  tGrid.fill(initT);
+
+  sb.baseDensity = baseDens;
+  sb.thermalMass = thermalMass;
+  sb.tCellThermalMass = thermalMass / count;
+  sb.surfaceCoolRate = surfaceCoolRate;
+  sb.tNx = tNx;
+  sb.tNy = tNy;
+  sb.tGrid = tGrid;
+  sb.tBuf = new Float32Array(count);
+  sb.temp = initT;
+  sb.minTemp = initT;
+  sb.maxTemp = initT;
+}
+
+export function setBodyUniformTemp(body, temp) {
+  const sb = body?.sb;
+  if (!sb) return;
+  const t = Math.max(-220, Math.min(1650, temp));
+  if (sb.tGrid) sb.tGrid.fill(t);
+  sb.temp = t;
+  sb.minTemp = t;
+  sb.maxTemp = t;
+}
+
+export function syncBodyTempStats(body) {
+  const sb = body?.sb;
+  if (!sb?.tGrid) return;
+  const g = sb.tGrid;
+  const len = g.length;
+  let sum = 0;
+  let minT = Infinity;
+  let maxT = -Infinity;
+  for (let i = 0; i < len; i++) {
+    const v = g[i];
+    sum += v;
+    if (v < minT) minT = v;
+    if (v > maxT) maxT = v;
+  }
+  sb.temp = sum / len;
+  sb.minTemp = minT;
+  sb.maxTemp = maxT;
+}
+
+export function worldToThermalCell(body, wx, wy) {
+  const sb = body.sb;
+  const nx = sb.tNx || 1;
+  const ny = sb.tNy || 1;
+  if (nx === 1 && ny === 1) return { cx: 0, cy: 0, idx: 0 };
+
+  const dx = wx - body.position.x;
+  const dy = wy - body.position.y;
+  const cos = Math.cos(-body.angle);
+  const sin = Math.sin(-body.angle);
+  const lx = dx * cos - dy * sin;
+  const ly = dx * sin + dy * cos;
+
+  const w = sb.w || (sb.radius ? sb.radius * 2 : 40);
+  const h = sb.h || (sb.radius ? sb.radius * 2 : 40);
+  const fx = (lx + w * 0.5) / Math.max(1, w);
+  const fy = (ly + h * 0.5) / Math.max(1, h);
+  const cx = Math.max(0, Math.min(nx - 1, Math.floor(fx * nx)));
+  const cy = Math.max(0, Math.min(ny - 1, Math.floor(fy * ny)));
+  return { cx, cy, idx: cy * nx + cx };
+}
+
+export function getBodyTempAtWorld(body, wx, wy) {
+  const sb = body?.sb;
+  if (!sb) return AMBIENT_TEMP;
+  if (!sb.tGrid || sb.tGrid.length === 1) return sb.temp ?? AMBIENT_TEMP;
+  const { idx } = worldToThermalCell(body, wx, wy);
+  return sb.tGrid[idx];
+}
+
+// Injects conserved heat energy (Joules) into the exact local thermal cell of a body!
+export function addHeatAtWorld(body, wx, wy, heatJoules, clampMin = -220, clampMax = 1650) {
+  const sb = body?.sb;
+  if (!sb?.tGrid || !Number.isFinite(heatJoules) || heatJoules === 0) return;
+  const nx = sb.tNx || 1;
+  const ny = sb.tNy || 1;
+  const g = sb.tGrid;
+  const cellMass = sb.tCellThermalMass || sb.thermalMass || 2.0;
+
+  if (nx === 1 && ny === 1) {
+    const next = Math.max(clampMin, Math.min(clampMax, g[0] + heatJoules / cellMass));
+    g[0] = next;
+    sb.temp = next;
+    sb.minTemp = next;
+    sb.maxTemp = next;
+    return;
+  }
+
+  const { cx, cy, idx } = worldToThermalCell(body, wx, wy);
+  const dT = heatJoules / cellMass;
+  // Distribute 76% to contact cell + 24% smoothly to valid cardinal neighbors for crisp gradients
+  let nbCount = 0;
+  if (cx > 0) nbCount++;
+  if (cx < nx - 1) nbCount++;
+  if (cy > 0) nbCount++;
+  if (cy < ny - 1) nbCount++;
+
+  if (nbCount === 0) {
+    g[idx] = Math.max(clampMin, Math.min(clampMax, g[idx] + dT));
+  } else {
+    g[idx] = Math.max(clampMin, Math.min(clampMax, g[idx] + dT * 0.76));
+    const share = (dT * 0.24) / nbCount;
+    if (cx > 0) g[idx - 1] = Math.max(clampMin, Math.min(clampMax, g[idx - 1] + share));
+    if (cx < nx - 1) g[idx + 1] = Math.max(clampMin, Math.min(clampMax, g[idx + 1] + share));
+    if (cy > 0) g[idx - nx] = Math.max(clampMin, Math.min(clampMax, g[idx - nx] + share));
+    if (cy < ny - 1) g[idx + nx] = Math.max(clampMin, Math.min(clampMax, g[idx + nx] + share));
+  }
+}
+
+export function thermalCellToWorld(body, cx, cy) {
+  const sb = body.sb;
+  const nx = sb.tNx || 1;
+  const ny = sb.tNy || 1;
+  const w = sb.w || (sb.radius ? sb.radius * 2 : 40);
+  const h = sb.h || (sb.radius ? sb.radius * 2 : 40);
+  const lx = ((cx + 0.5) / nx - 0.5) * w;
+  const ly = ((cy + 0.5) / ny - 0.5) * h;
+  const cos = Math.cos(body.angle);
+  const sin = Math.sin(body.angle);
+  return {
+    x: body.position.x + lx * cos - ly * sin,
+    y: body.position.y + lx * sin + ly * cos,
+  };
+}
 
 let nextEntityId = 1;
 export function genId() {
@@ -241,7 +426,8 @@ function tagBody(body, meta) {
     motorBrake: Boolean(meta.motorBrake),
     temp: initTemp,
     conductivity: th.conductivity,
-    heatCapacity: th.heatCapacity,
+    specificHeat: th.specificHeat,
+    heatCapacity: th.specificHeat,
     flammable: meta.explosive ? false : Boolean(th.flammable),
     ignitionTemp: meta.explosive ? 210 : th.ignitionTemp,
     burning: false,
@@ -251,6 +437,7 @@ function tagBody(body, meta) {
     ...meta,
   };
   if (meta.temp !== undefined) body.sb.temp = meta.temp;
+  initThermalField(body);
   body.collisionFilter.sbBodyId = id;
   body.collisionFilter.sbIgnore = ignoreSet;
   body.collisionFilter.sbLayerMask = layerMask;
@@ -804,7 +991,7 @@ export function createThermalEmitter(x, y, angle = 0, opts = {}) {
     active: opts.active ?? true,
     keyActivate: opts.keyActivate || '',
     isFiring: opts.keyActivate ? false : (opts.active ?? true),
-    temp: mode === 'cooler' ? -60 : 120,
+    temp: AMBIENT_TEMP,
     color: '#1e293b',
     accent: mode === 'cooler' ? '#38bdf8' : '#f97316',
   });
@@ -1662,7 +1849,12 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
 
   if (created) {
     if (sb.layerMask !== undefined) setBodyLayerMask(created, sb.layerMask);
-    if (sb.temp !== undefined) created.sb.temp = sb.temp;
+    if (sb.tGrid && created.sb.tGrid && sb.tGrid.length === created.sb.tGrid.length) {
+      created.sb.tGrid.set(sb.tGrid);
+      syncBodyTempStats(created);
+    } else if (sb.temp !== undefined) {
+      setBodyUniformTemp(created, sb.temp);
+    }
     if (sb.burning) created.sb.burning = true;
     Composite.add(world, created);
   }

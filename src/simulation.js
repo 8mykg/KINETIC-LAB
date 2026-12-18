@@ -7,6 +7,10 @@ import {
   FIXED_HZ,
   STEP_SCALE,
   AMBIENT_TEMP,
+  getBodyTempAtWorld,
+  addHeatAtWorld,
+  syncBodyTempStats,
+  thermalCellToWorld,
   restoreCollisionPairIfUnpinned,
   createSuperBall,
   createWoodBox,
@@ -169,37 +173,40 @@ export class SandboxSimulation {
   _conductHeatPair(bodyA, bodyB, contactPt = null) {
     const sbA = bodyA.sb;
     const sbB = bodyB.sb;
-    const tA = sbA.temp ?? AMBIENT_TEMP;
-    const tB = sbB.temp ?? AMBIENT_TEMP;
+    const pt = contactPt || {
+      x: (bodyA.position.x + bodyB.position.x) * 0.5,
+      y: (bodyA.position.y + bodyB.position.y) * 0.5,
+    };
+
+    const tA = getBodyTempAtWorld(bodyA, pt.x, pt.y);
+    const tB = getBodyTempAtWorld(bodyB, pt.x, pt.y);
     const dT = tA - tB;
 
-    if (Math.abs(dT) > 0.4) {
+    if (Math.abs(dT) > 0.3) {
       const kEff = Math.sqrt((sbA.conductivity || 0.2) * (sbB.conductivity || 0.2));
-      const flow = dT * kEff * 2.4 * FIXED_DT;
-      const capA = sbA.heatCapacity || 1.0;
-      const capB = sbB.heatCapacity || 1.0;
-      if (sbA.kind !== 'thermal') sbA.temp = Math.max(-220, Math.min(1500, tA - flow / capA));
-      if (sbB.kind !== 'thermal') sbB.temp = Math.max(-220, Math.min(1500, tB + flow / capB));
+      const mA = sbA.tCellThermalMass || sbA.thermalMass || 3.0;
+      const mB = sbB.tCellThermalMass || sbB.thermalMass || 3.0;
+      const minMass = Math.min(mA, mB);
+      const maxQ = Math.abs(dT) * minMass * 0.36;
+      const Q = Math.sign(dT) * Math.min(maxQ, Math.abs(dT) * kEff * Math.sqrt(mA * mB) * 3.4 * FIXED_DT);
 
-      // Intense steam hiss when hot object (>130°C) touches ice!
-      const hotVsIce =
-        (tA > 130 && sbB.kind === 'ice') || (tB > 130 && sbA.kind === 'ice');
+      addHeatAtWorld(bodyA, pt.x, pt.y, -Q);
+      addHeatAtWorld(bodyB, pt.x, pt.y, Q);
+
+      // Steam hiss when hot surface (>130°C) contacts ice!
+      const hotVsIce = (tA > 130 && sbB.kind === 'ice') || (tB > 130 && sbA.kind === 'ice');
       if (hotVsIce && Math.random() < 0.14) {
-        const pt = contactPt || {
-          x: (bodyA.position.x + bodyB.position.x) * 0.5,
-          y: (bodyA.position.y + bodyB.position.y) * 0.5,
-        };
         this.vfx.spawnSteam(pt.x, pt.y, Math.min(1.5, Math.max(tA, tB) / 500));
         this.sound.playSizzle(Math.min(1.0, Math.max(tA, tB) / 650));
       }
     }
 
-    // Direct burning flame contact accelerates fire spread (延焼)!
-    if (sbA.burning && !sbB.burning) {
-      sbB.temp = Math.min(1400, (sbB.temp ?? AMBIENT_TEMP) + 150 * FIXED_DT);
+    // Direct burning flame contact accelerates local fire spread (延焼) at contact point!
+    if (sbA.burning && !sbB.burning && tA > 200) {
+      addHeatAtWorld(bodyB, pt.x, pt.y, 460 * FIXED_DT, -220, 900);
     }
-    if (sbB.burning && !sbA.burning) {
-      sbA.temp = Math.min(1400, (sbA.temp ?? AMBIENT_TEMP) + 150 * FIXED_DT);
+    if (sbB.burning && !sbA.burning && tB > 200) {
+      addHeatAtWorld(bodyA, pt.x, pt.y, 460 * FIXED_DT, -220, 900);
     }
   }
 
@@ -352,9 +359,13 @@ export class SandboxSimulation {
         this.igniteExplosive(body, chainDelay);
       }
 
-      // Blast damage & thermal shock to nearby bodies
-      if (body.sb.temp !== undefined) {
-        body.sb.temp = Math.min(1450, body.sb.temp + 380 * power * falloff);
+      // Blast damage & localized thermal shock on facing side of nearby bodies
+      if (body.sb.tGrid) {
+        const faceRad = body.sb.radius || Math.min(body.sb.w || 40, body.sb.h || 40) * 0.45;
+        const fx = body.position.x - nx * faceRad;
+        const fy = body.position.y - ny * faceRad;
+        const blastHeat = 950 * power * falloff * Math.min(3.5, Math.sqrt(body.sb.tCellThermalMass || 2));
+        addHeatAtWorld(body, fx, fy, blastHeat, -220, 1450);
       }
       if (body.sb.destructible && !body.sb.explosive) {
         const blastDmg = 95 * power * falloff * falloff;
@@ -876,9 +887,9 @@ export class SandboxSimulation {
       if (!hitBody.sb.isBoundary) {
         this.sound.playLaserTick();
       }
-      // Intense focused laser heating (ignites wood, melts ice, heats metal red-hot!)
-      if (!hitBody.sb.isBoundary && hitBody.sb.temp !== undefined) {
-        hitBody.sb.temp = Math.min(1450, hitBody.sb.temp + 520 * dt);
+      // Intense focused laser heating right at hitPoint (can heat metal past 1280°C to melt!)
+      if (!hitBody.sb.isBoundary && hitBody.sb.tGrid) {
+        addHeatAtWorld(hitBody, hitPoint.x, hitPoint.y, 1650 * dt, -220, 1620);
       }
       if (hitBody.sb.explosive) {
         this.igniteExplosive(hitBody, 0.06);
@@ -895,56 +906,171 @@ export class SandboxSimulation {
     }
   }
 
+  _diffuseBodyGrid(body, dt) {
+    const sb = body.sb;
+    const g = sb.tGrid;
+    if (!g) return;
+    const nx = sb.tNx || 1;
+    const ny = sb.tNy || 1;
+    const len = g.length;
+
+    if (len > 1) {
+      const buf = sb.tBuf;
+      const alpha = Math.min(
+        0.22,
+        ((sb.conductivity || 0.2) * 4.2 * dt) / Math.max(0.5, sb.specificHeat || 1.0)
+      );
+      for (let y = 0; y < ny; y++) {
+        const row = y * nx;
+        for (let x = 0; x < nx; x++) {
+          const i = row + x;
+          const c = g[i];
+          let diff = 0;
+          if (x > 0) diff += g[i - 1] - c;
+          if (x < nx - 1) diff += g[i + 1] - c;
+          if (y > 0) diff += g[i - nx] - c;
+          if (y < ny - 1) diff += g[i + nx] - c;
+          buf[i] = c + diff * alpha;
+        }
+      }
+      g.set(buf);
+    }
+
+    syncBodyTempStats(body);
+  }
+
+  _radiateHeatFromBody(body, bodies, dt) {
+    const sb = body.sb;
+    const isHot = sb.maxTemp > 65;
+    const isCold = sb.minTemp < -25;
+    if (!isHot && !isCold) return;
+
+    const srcTemp = isHot ? sb.maxTemp : sb.minTemp;
+    const excess = srcTemp - AMBIENT_TEMP;
+    const absEx = Math.abs(excess);
+    const maxGap = Math.min(200, 44 + absEx * 0.14);
+    const radA = sb.radius || Math.max(sb.w || 36, sb.h || 36) * 0.5;
+
+    // Pick hottest (or coldest) cell as radiation source position for spatial accuracy!
+    let srcX = body.position.x;
+    let srcY = body.position.y;
+    if (sb.tGrid && sb.tGrid.length > 1) {
+      const g = sb.tGrid;
+      let bestIdx = 0;
+      let bestVal = g[0];
+      for (let i = 1; i < g.length; i++) {
+        if ((isHot && g[i] > bestVal) || (!isHot && g[i] < bestVal)) {
+          bestVal = g[i];
+          bestIdx = i;
+        }
+      }
+      const nx = sb.tNx || 1;
+      const pt = thermalCellToWorld(body, bestIdx % nx, Math.floor(bestIdx / nx));
+      srcX = pt.x;
+      srcY = pt.y;
+    }
+
+    let totalEmittedQ = 0;
+    for (let j = 0; j < bodies.length; j++) {
+      const other = bodies[j];
+      if (other === body || !other.sb || other.sb._removed || other.sb.isBoundary || other.isSensor) continue;
+      if (!other.sb.tGrid) continue;
+
+      const dx = other.position.x - srcX;
+      const dy = other.position.y - srcY;
+      const radB = other.sb.radius || Math.max(other.sb.w || 36, other.sb.h || 36) * 0.5;
+      const maxCenterDist = radA + radB + maxGap;
+      const dSq = dx * dx + dy * dy;
+      if (dSq > maxCenterDist * maxCenterDist || dSq < 1) continue;
+
+      const dist = Math.sqrt(dSq);
+      const gap = Math.max(1, dist - radA * 0.65 - radB * 0.75);
+      if (gap > maxGap) continue;
+
+      // Facing surface point on `other` receives the radiated / convected heat!
+      const nxDir = dx / dist;
+      const nyDir = dy / dist;
+      const hitX = other.position.x - nxDir * Math.min(radB * 0.8, dist * 0.5);
+      const hitY = other.position.y - nyDir * Math.min(radB * 0.8, dist * 0.5);
+
+      const dstTemp = getBodyTempAtWorld(other, hitX, hitY);
+      const dT = srcTemp - dstTemp;
+      if (Math.abs(dT) < 8) continue;
+
+      // Near-field inverse-square radiation + rising hot-air convection plume above hot objects!
+      const att = 1 / ((1 + gap * 0.042) * (1 + gap * 0.042));
+      const convectionBoost =
+        dT > 0 && dy < 12 ? 1.0 + Math.min(1.5, (-dy / Math.max(12, dist)) * 1.65) : 1.0;
+      const radStrength = sb.burning ? 1.5 : 1.05;
+      const Q = dT * att * convectionBoost * radStrength * 2.1 * dt;
+
+      addHeatAtWorld(other, hitX, hitY, Q, -220, Math.max(srcTemp, dstTemp));
+      totalEmittedQ += Q;
+    }
+
+    // Small realistic radiative energy loss from emitter
+    if (totalEmittedQ !== 0) {
+      addHeatAtWorld(body, srcX, srcY, -totalEmittedQ * 0.18);
+    }
+  }
+
   _updateBodyThermal(body, bodies, dt) {
     const sb = body.sb;
-    if (sb.temp === undefined) sb.temp = AMBIENT_TEMP;
+    if (!sb.tGrid) return;
 
-    // 1. Auto-ignition & explosive cook-off
-    if (sb.flammable && !sb.burning && sb.temp >= (sb.ignitionTemp || 250)) {
+    // 1. Internal 2D heat diffusion along the body's spatial grid
+    this._diffuseBodyGrid(body, dt);
+
+    const g = sb.tGrid;
+    const len = g.length;
+    const nx = sb.tNx || 1;
+
+    // 2. Auto-ignition & explosive cook-off based on HOTTEST local cell!
+    if (sb.flammable && !sb.burning && sb.maxTemp >= (sb.ignitionTemp || 260)) {
       sb.burning = true;
       this.vfx.spawnFire(body.position.x, body.position.y, 1.1);
     }
-    if (sb.explosive && !sb._ignited && sb.temp >= (sb.ignitionTemp || 210)) {
+    if (sb.explosive && !sb._ignited && sb.maxTemp >= (sb.ignitionTemp || 210)) {
       this.igniteExplosive(body, 0.16);
     }
 
-    // 2. Active combustion (wood / domino): generates heat, radiates to nearby objects, chars & crumbles
+    // 3. Ambient cooling / heating scaled by true surface-area-to-thermal-mass ratio!
+    // (Big heavy metal blocks hold heat much longer than tiny pieces; off burners/coolers also relax to 20°C!)
+    const coolRate = sb.surfaceCoolRate || 0.012;
+    const isActiveThermal = sb.kind === 'thermal' && sb.isFiring;
+    if (!isActiveThermal) {
+      for (let i = 0; i < len; i++) {
+        const t = g[i];
+        if (sb.kind === 'ice' && t < 0) {
+          // Sub-zero ice warms gently in room air so ice castles hold shape until heated
+          g[i] = Math.min(0, t + Math.min(0.45, coolRate * 24) * dt);
+        } else if (!sb.burning || t < 200) {
+          g[i] = t + (AMBIENT_TEMP - t) * coolRate * dt;
+        }
+      }
+    }
+
+    // 4. Active combustion (wood / domino): heat & flames localized to HOT burning cells!
     if (sb.burning) {
-      if (sb.temp < 135) {
-        // Extinguished by cooling!
+      let burningCells = 0;
+      for (let i = 0; i < len; i++) {
+        if (g[i] >= 185) {
+          burningCells++;
+          g[i] += (540 - g[i]) * 1.45 * dt;
+          if (Math.random() < 0.28 / Math.sqrt(len)) {
+            const pt = thermalCellToWorld(body, i % nx, Math.floor(i / nx));
+            this.vfx.spawnFire(pt.x, pt.y - 4, 0.85 + (sb.burnFuel ?? 1) * 0.35);
+            if (Math.random() < 0.22) this.sound.playFireTick(false);
+          }
+        }
+      }
+
+      if (burningCells === 0) {
         sb.burning = false;
         this.vfx.spawnSteam(body.position.x, body.position.y, 0.9);
       } else {
-        sb.temp += (490 - sb.temp) * 1.45 * dt;
-        sb.burnFuel = Math.max(0, (sb.burnFuel ?? 1.0) - dt * 0.085);
-
-        if (Math.random() < 0.28) {
-          const bw = sb.w || (sb.radius ? sb.radius * 2 : 36);
-          const bh = sb.h || (sb.radius ? sb.radius * 2 : 36);
-          this.vfx.spawnFire(
-            body.position.x + (Math.random() - 0.5) * bw * 0.7,
-            body.position.y - bh * 0.25 + (Math.random() - 0.5) * bh * 0.4,
-            0.85 + sb.burnFuel * 0.35
-          );
-          if (Math.random() < 0.22) this.sound.playFireTick(false);
-        }
-
-        // Radiative flame heat spreads upwards & to close neighbors across small gaps
-        const reach = Math.max(sb.w || 40, sb.h || 40) * 0.65 + 34;
-        const reachSq = reach * reach;
-        for (let j = 0; j < bodies.length; j++) {
-          const other = bodies[j];
-          if (other === body || !other.sb || other.sb._removed || other.sb.isBoundary || other.isSensor) continue;
-          const dx = other.position.x - body.position.x;
-          const dy = other.position.y - body.position.y;
-          const dSq = dx * dx + dy * dy;
-          if (dSq > reachSq) continue;
-          // Rising hot air heats objects above flames even faster!
-          const riseBoost = dy < 10 ? 1.55 : 0.75;
-          const falloff = 1 - Math.sqrt(dSq) / reach;
-          other.sb.temp = Math.min(720, (other.sb.temp ?? AMBIENT_TEMP) + 125 * riseBoost * falloff * dt);
-        }
-
+        const burnFrac = burningCells / len;
+        sb.burnFuel = Math.max(0, (sb.burnFuel ?? 1.0) - dt * (0.045 + 0.055 * burnFrac));
         if (sb.burnFuel <= 0) {
           const pos = body.position;
           const w = sb.w || 42;
@@ -957,115 +1083,221 @@ export class SandboxSimulation {
           return;
         }
       }
-    } else if (sb.kind === 'ice') {
-      // Ice warms very gently in ambient room air so ice castles hold steady until actively heated!
-      if (sb.temp < 0) {
-        sb.temp = Math.min(0, sb.temp + 0.28 * dt);
-      } else {
-        // Melting above 0°C -> absorbs latent heat, shrinks cleanly, and drips real SPH water!
-        const meltRate = Math.min(1.2, 0.04 + sb.temp * 0.0045);
-        const prevStep = Math.floor((sb.meltProgress || 0) * 8);
-        sb.meltProgress = (sb.meltProgress || 0) + meltRate * dt;
-        const nextStep = Math.floor(sb.meltProgress * 8);
+    }
 
-        // Latent heat absorption keeps melting ice surface near 0..60°C
-        sb.temp = Math.max(0.5, sb.temp - meltRate * 115 * dt);
+    syncBodyTempStats(body);
 
+    // 5. Thermal Radiation & Rising Hot-Air Convection to nearby (NON-TOUCHING!) objects
+    this._radiateHeatFromBody(body, bodies, dt);
+
+    // 6. Ice Melting (> 0°C on any local cell -> drips cold 2°C real SPH water!)
+    if (sb.kind === 'ice' && sb.maxTemp > 0) {
+      let hotSum = 0;
+      let hotCount = 0;
+      let hottestIdx = 0;
+      let hottestT = g[0];
+      for (let i = 0; i < len; i++) {
+        if (g[i] > 0) {
+          hotSum += g[i];
+          hotCount++;
+          if (g[i] > hottestT) {
+            hottestT = g[i];
+            hottestIdx = i;
+          }
+        }
+      }
+      const avgExcess = hotSum / len;
+      const meltRate = Math.min(1.15, (0.03 + avgExcess * 0.005) * (0.35 + (0.65 * hotCount) / len));
+      const prevStep = Math.floor((sb.meltProgress || 0) * 8);
+      sb.meltProgress = (sb.meltProgress || 0) + meltRate * dt;
+      const nextStep = Math.floor(sb.meltProgress * 8);
+
+      // Latent heat of fusion absorbs thermal energy from melting cells
+      for (let i = 0; i < len; i++) {
+        if (g[i] > 0) g[i] = Math.max(0.2, g[i] - meltRate * 95 * dt);
+      }
+      syncBodyTempStats(body);
+
+      if (this.water) {
+        const totalDrops = Math.max(5, Math.min(30, Math.round(((sb.initW || sb.w) * (sb.initH || sb.h)) / 210)));
+        sb.meltDropAccum = (sb.meltDropAccum || 0) + meltRate * dt * totalDrops;
+        while (sb.meltDropAccum >= 1) {
+          sb.meltDropAccum -= 1;
+          const pt = thermalCellToWorld(body, hottestIdx % nx, Math.floor(hottestIdx / nx));
+          this.water.spawnDrop(
+            pt.x + (Math.random() - 0.5) * 14,
+            pt.y + (Math.random() - 0.5) * 14,
+            (Math.random() - 0.5) * 40,
+            20 + Math.random() * 35,
+            7,
+            { type: 'water', temp: 2 }
+          );
+        }
+      }
+
+      if (nextStep > prevStep && sb.meltProgress < 0.96 && !body.isStatic && (sb.w || 30) > 16 && (sb.h || 30) > 16) {
+        const factor = 0.91;
+        Body.scale(body, factor, factor);
+        sb.w *= factor;
+        sb.h *= factor;
+      }
+
+      if (sb.meltProgress >= 1.0) {
         if (this.water) {
-          const totalDrops = Math.max(5, Math.min(30, Math.round(((sb.initW || sb.w) * (sb.initH || sb.h)) / 210)));
-          sb.meltDropAccum = (sb.meltDropAccum || 0) + meltRate * dt * totalDrops;
-          while (sb.meltDropAccum >= 1) {
-            sb.meltDropAccum -= 1;
-            const dx = (Math.random() - 0.5) * (sb.w || 40) * 0.85;
-            const dy = (Math.random() - 0.5) * (sb.h || 40) * 0.85;
+          for (let k = 0; k < 4; k++) {
             this.water.spawnDrop(
-              body.position.x + dx,
-              body.position.y + dy,
-              (Math.random() - 0.5) * 45,
-              20 + Math.random() * 40,
-              7
+              body.position.x + (Math.random() - 0.5) * 16,
+              body.position.y + (Math.random() - 0.5) * 16,
+              (Math.random() - 0.5) * 55,
+              -10 + Math.random() * 35,
+              7,
+              { type: 'water', temp: 2 }
             );
           }
         }
+        this.vfx.spawnSteam(body.position.x, body.position.y, 0.7);
+        this.removeBodySafely(body);
+        return;
+      }
+    }
 
-        // Physical shrinking step so a 1000°C steel ball visibly sinks through melting ice!
-        if (nextStep > prevStep && sb.meltProgress < 0.96 && !body.isStatic && (sb.w || 30) > 16 && (sb.h || 30) > 16) {
-          const factor = 0.91;
+    // 7. Metal Melting (>= 1280°C -> melts into flowing glowing Molten Metal fluid!)
+    const canMeltMetal =
+      (sb.kind === 'metal' || sb.kind === 'metalBall' || sb.kind === 'gear') &&
+      !body.isStatic &&
+      sb.maxTemp >= 1280;
+    if (canMeltMetal) {
+      let hottestIdx = 0;
+      let hottestT = g[0];
+      let excessSum = 0;
+      for (let i = 0; i < len; i++) {
+        if (g[i] > hottestT) {
+          hottestT = g[i];
+          hottestIdx = i;
+        }
+        if (g[i] >= 1280) excessSum += g[i] - 1270;
+      }
+      const meltRate = Math.min(0.85, 0.08 + (excessSum / len) * 0.0045);
+      const prevStep = Math.floor((sb.meltProgress || 0) * 6);
+      sb.meltProgress = (sb.meltProgress || 0) + meltRate * dt;
+      const nextStep = Math.floor(sb.meltProgress * 6);
+
+      // Latent heat of fusion
+      for (let i = 0; i < len; i++) {
+        if (g[i] >= 1280) g[i] = Math.max(1275, g[i] - meltRate * 110 * dt);
+      }
+      syncBodyTempStats(body);
+
+      if (this.water) {
+        const area = sb.radius ? Math.PI * sb.radius * sb.radius : (sb.w || 48) * (sb.h || 48);
+        const totalDrops = Math.max(10, Math.min(42, Math.round(area / 130)));
+        sb.meltDropAccum = (sb.meltDropAccum || 0) + meltRate * dt * totalDrops;
+        while (sb.meltDropAccum >= 1) {
+          sb.meltDropAccum -= 1;
+          const pt = thermalCellToWorld(body, hottestIdx % nx, Math.floor(hottestIdx / nx));
+          this.water.spawnDrop(
+            pt.x + (Math.random() - 0.5) * 14,
+            pt.y + (Math.random() - 0.5) * 14,
+            (Math.random() - 0.5) * 45,
+            25 + Math.random() * 40,
+            7.5,
+            { type: 'moltenMetal', temp: Math.max(1330, hottestT) }
+          );
+        }
+      }
+
+      if (nextStep > prevStep && sb.meltProgress < 0.94) {
+        const factor = 0.91;
+        if (sb.radius && sb.radius > 11) {
+          Body.scale(body, factor, factor);
+          sb.radius *= factor;
+          if (body.circleRadius) body.circleRadius *= factor;
+        } else if (sb.w && sb.h && sb.w > 16 && sb.h > 16) {
           Body.scale(body, factor, factor);
           sb.w *= factor;
           sb.h *= factor;
         }
-
-        if (sb.meltProgress >= 1.0) {
-          if (this.water) {
-            for (let k = 0; k < 4; k++) {
-              this.water.spawnDrop(
-                body.position.x + (Math.random() - 0.5) * 16,
-                body.position.y + (Math.random() - 0.5) * 16,
-                (Math.random() - 0.5) * 60,
-                -15 + Math.random() * 40,
-                7
-              );
-            }
-          }
-          this.vfx.spawnSteam(body.position.x, body.position.y, 0.7);
-          this.removeBodySafely(body);
-          return;
-        }
       }
-    } else if (sb.kind !== 'thermal') {
-      // Exponential ambient heat dissipation / equilibration toward 20°C
-      sb.temp += (AMBIENT_TEMP - sb.temp) * 0.042 * dt;
+
+      if (sb.meltProgress >= 1.0) {
+        if (this.water) {
+          for (let k = 0; k < 5; k++) {
+            this.water.spawnDrop(
+              body.position.x + (Math.random() - 0.5) * 18,
+              body.position.y + (Math.random() - 0.5) * 18,
+              (Math.random() - 0.5) * 70,
+              -15 + Math.random() * 45,
+              7.5,
+              { type: 'moltenMetal', temp: Math.max(1340, hottestT) }
+            );
+          }
+        }
+        this.vfx.spawnRing(body.position.x, body.position.y, '#fb923c', 36);
+        this.removeBodySafely(body);
+        return;
+      }
     }
 
-    // 3. Glass thermal shock shatter (>720°C)
-    if (sb.kind === 'glass' && sb.destructible && sb.temp > 720) {
+    // 8. Glass thermal shock shatter (>720°C or extreme thermal gradient inside single pane!)
+    if (sb.kind === 'glass' && sb.destructible && (sb.maxTemp > 720 || sb.maxTemp - sb.minTemp > 420)) {
       this.shatterBody(body);
-      return;
-    }
-
-    // 4. Subtle heat shimmer sparks off incandescent hot metal (>500°C)
-    if (sb.temp > 500 && Math.random() < 0.05) {
-      const r = sb.radius || Math.max(sb.w || 30, sb.h || 30) * 0.4;
-      this.vfx.spawnFire(
-        body.position.x + (Math.random() - 0.5) * r,
-        body.position.y - r * 0.5,
-        0.45
-      );
     }
   }
 
-  _applyConeThermal(emitter, bodies, originX, originY, dirX, dirY, range, coneHalf, deltaTemp, clampLimit, isCooling) {
+  _applyConeThermal(emitter, bodies, originX, originY, dirX, dirY, range, coneHalf, heatPowerJPerSec, clampLimit, isCooling) {
     const emitterIgnore = emitter.collisionFilter?.sbIgnore;
     const emitterGroup = emitter.collisionFilter?.group;
 
     for (let i = 0; i < bodies.length; i++) {
       const b = bodies[i];
-      if (b === emitter || !b.sb || b.sb._removed || b.sb.isBoundary || b.isSensor) continue;
+      if (b === emitter || !b.sb || b.sb._removed || b.sb.isBoundary || b.isSensor || !b.sb.tGrid) continue;
       if (emitterIgnore && b.sb.id && emitterIgnore.has(b.sb.id)) continue;
       if (emitterGroup < 0 && b.collisionFilter?.group === emitterGroup) continue;
 
-      const dx = b.position.x - originX;
-      const dy = b.position.y - originY;
-      const bodyRad = b.sb.radius || Math.max(b.sb.w || 36, b.sb.h || 36) * 0.5;
-      const along = dx * dirX + dy * dirY;
-      if (along < -bodyRad * 0.4 || along > range + bodyRad) continue;
-      const perp = Math.abs(dx * -dirY + dy * dirX);
-      const allowedHalf = coneHalf * (0.45 + 0.55 * Math.max(0, along) / range) + bodyRad;
-      if (perp > allowedHalf) continue;
+      // Quick center-distance broadphase
+      const dx0 = b.position.x - originX;
+      const dy0 = b.position.y - originY;
+      const bodyRad = b.sb.radius || Math.max(b.sb.w || 36, b.sb.h || 36) * 0.6;
+      const along0 = dx0 * dirX + dy0 * dirY;
+      if (along0 < -bodyRad || along0 > range + bodyRad) continue;
+      const perp0 = Math.abs(dx0 * -dirY + dy0 * dirX);
+      if (perp0 > coneHalf + bodyRad) continue;
 
-      const falloff = Math.max(0.15, 1 - Math.max(0, along) / (range + bodyRad));
-      const cap = b.sb.heatCapacity || 1.0;
-      const cur = b.sb.temp ?? AMBIENT_TEMP;
-      if (isCooling) {
-        b.sb.temp = Math.max(clampLimit, cur - (deltaTemp * falloff) / cap);
-        if (b.sb.burning && b.sb.temp < 170) {
-          b.sb.burning = false;
-          this.vfx.spawnSteam(b.position.x, b.position.y, 1.0);
-          this.sound.playSizzle(0.75);
+      // Apply heat/cooling specifically to each local cell inside the cone!
+      const sb = b.sb;
+      const nx = sb.tNx || 1;
+      const ny = sb.tNy || 1;
+      const g = sb.tGrid;
+      const cellMass = sb.tCellThermalMass || sb.thermalMass || 2.5;
+
+      for (let cy = 0; cy < ny; cy++) {
+        for (let cx = 0; cx < nx; cx++) {
+          const idx = cy * nx + cx;
+          const pt = thermalCellToWorld(b, cx, cy);
+          const dx = pt.x - originX;
+          const dy = pt.y - originY;
+          const along = dx * dirX + dy * dirY;
+          if (along < -14 || along > range + 14) continue;
+          const perp = Math.abs(dx * -dirY + dy * dirX);
+          const allowedHalf = coneHalf * (0.4 + 0.6 * Math.max(0, along) / range) + 14;
+          if (perp > allowedHalf) continue;
+
+          const falloff = Math.max(0.18, 1 - Math.max(0, along) / (range + 16));
+          const cur = g[idx];
+          if (isCooling) {
+            const dT = (heatPowerJPerSec * falloff) / Math.max(0.8, cellMass);
+            g[idx] = Math.max(clampLimit, cur - dT);
+          } else {
+            const dT = (heatPowerJPerSec * falloff) / Math.max(0.8, cellMass);
+            g[idx] = Math.min(clampLimit, cur + dT);
+          }
         }
-      } else {
-        b.sb.temp = Math.min(clampLimit, cur + (deltaTemp * falloff) / cap);
+      }
+      syncBodyTempStats(b);
+      if (isCooling && sb.burning && sb.maxTemp < 175) {
+        sb.burning = false;
+        this.vfx.spawnSteam(b.position.x, b.position.y, 1.0);
+        this.sound.playSizzle(0.75);
       }
     }
   }
@@ -1085,19 +1317,29 @@ export class SandboxSimulation {
     }
     this.sound.playFireTick(isCooler);
 
-    if (isCooler) {
-      sb.temp = -90;
-      this._applyConeThermal(emitter, bodies, nozX, nozY, dirX, dirY, range, 54, 560 * power * dt, -200, true);
-    } else {
-      sb.temp = 420 + 260 * power;
-      this._applyConeThermal(emitter, bodies, nozX, nozY, dirX, dirY, range, 48, 720 * power * dt, 1380, false);
+    // Smoothly warm up / cool down emitter casing itself (relaxes back to 20°C when OFF!)
+    const targetCasing = isCooler ? -90 : 340 + 180 * power;
+    const g = sb.tGrid;
+    if (g) {
+      for (let i = 0; i < g.length; i++) {
+        g[i] += (targetCasing - g[i]) * 1.4 * dt;
+      }
+      syncBodyTempStats(emitter);
     }
 
-    // Water interaction inside the burner/cooler cone
+    if (isCooler) {
+      this._applyConeThermal(emitter, bodies, nozX, nozY, dirX, dirY, range, 54, 1050 * power * dt, -200, true);
+    } else {
+      // High-output burner can reach up to 1560°C — hot enough to melt iron past 1280°C!
+      const maxFlameTemp = 1120 + 240 * power;
+      this._applyConeThermal(emitter, bodies, nozX, nozY, dirX, dirY, range, 48, 1380 * power * dt, maxFlameTemp, false);
+    }
+
+    // Fluid interaction inside burner/cooler cone (uses real per-drop p.temp!)
     if (this.water && this.water.count > 0) {
       const particles = this.water.particles;
       sb._freezeCooldown = Math.max(0, (sb._freezeCooldown || 0) - dt);
-      let frozenHits = [];
+      const frozenHits = [];
       for (let i = particles.length - 1; i >= 0; i--) {
         const p = particles[i];
         const dx = p.x - nozX;
@@ -1105,26 +1347,28 @@ export class SandboxSimulation {
         const along = dx * dirX + dy * dirY;
         if (along < 0 || along > range) continue;
         const perp = Math.abs(dx * -dirY + dy * dirX);
-        if (perp > 46) continue;
+        if (perp > 48) continue;
 
-        // Gentle gas jet push on water
+        const falloff = Math.max(0.2, 1 - along / range);
         p.vx += dirX * 9 * power;
         p.vy += dirY * 9 * power;
 
         if (!isCooler) {
-          // Burner flash-boils water drops into billowing steam!
-          if (along < range * 0.68 && Math.random() < 0.045 * power) {
-            this.vfx.spawnSteam(p.x, p.y, 1.1);
-            this.sound.playSizzle(0.65);
-            particles.splice(i, 1);
+          // Burner heats water drops toward 100°C (water boils naturally once p.temp >= 100°C!)
+          // and keeps molten metal hot!
+          const maxFluidT = p.type === 'moltenMetal' ? 1550 : 108;
+          p.temp = Math.min(maxFluidT, p.temp + 220 * power * falloff * dt);
+        } else {
+          // Cryo cooler chills water drops (freezes into solid ice once p.temp <= -4°C!)
+          // and rapidly quenches molten metal so it solidifies!
+          p.temp = Math.max(-60, p.temp - 190 * power * falloff * dt);
+          if (p.type === 'water' && p.temp <= -4 && sb._freezeCooldown <= 0 && frozenHits.length < 4) {
+            frozenHits.push(i);
           }
-        } else if (sb._freezeCooldown <= 0) {
-          frozenHits.push(i);
-          if (frozenHits.length >= 4) break;
         }
       }
 
-      // Cryo cooler freezes clusters of 4+ water drops into solid mini ice cubes!
+      // Freeze clusters of supercooled water drops (<= -4°C) into solid ice cubes!
       if (isCooler && frozenHits.length >= 4 && this.getDynamicBodyCount() < MAX_DYNAMIC_BODIES) {
         let avgX = 0;
         let avgY = 0;
@@ -1134,11 +1378,10 @@ export class SandboxSimulation {
         }
         avgX /= frozenHits.length;
         avgY /= frozenHits.length;
-        // frozenHits is already in descending index order (from loop i = length-1 down to 0)
         for (const idx of frozenHits) {
           particles.splice(idx, 1);
         }
-        const cube = createIceBlock(avgX, avgY, 24, 24, { temp: -35 });
+        const cube = createIceBlock(avgX, avgY, 24, 24, { temp: -28 });
         Composite.add(this.world, cube);
         this.vfx.spawnRing(avgX, avgY, '#67e8f9', 22);
         this.sound.playAttach();

@@ -15,6 +15,7 @@ import {
   genGroupId,
   setBodyLayerMask,
   setBodyStaticSafe,
+  setBodyUniformTemp,
   mountBodyWithBolt,
   toBodyWorldOffset,
   createArenaBoundaries,
@@ -56,7 +57,7 @@ const TOOLS = [
   { id: 'grab', cat: 'interact', name: '選択 / 掴む', hint: 'クリック選択・空白ドラッグ視点移動・Shift+ドラッグで範囲複数選択' },
   { id: 'boom', cat: 'interact', name: 'クリック爆破', hint: 'クリック位置に衝撃波と爆風を発生' },
   { id: 'pin', cat: 'interact', name: '軸ピン', hint: '回転軸で固定 / 2物体を蝶番結合（負荷破損設定可・ドラッグで視点移動）' },
-  { id: 'bolt', cat: 'interact', name: 'ボルト', hint: '回転しないようガッチリ溶接固定（回らない版軸ピン・ドラッグで視点移動）' },
+  { id: 'bolt', cat: 'interact', name: 'ボルト', hint: '回転しないようガッチリ剛結固定（回らない版軸ピン・ドラッグで視点移動）' },
   { id: 'spring', cat: 'interact', name: 'バネ', hint: '2点間をドラッグして正確な固定位置に伸縮バネを接続' },
   { id: 'rope', cat: 'interact', name: 'ロープ', hint: '2点間をドラッグして物理ロープを張る（強張力や右クリックで千切れる）' },
   { id: 'erase', cat: 'interact', name: '消しゴム', hint: 'クリックまたはドラッグで物体・制約を削除（右クリックでも削除可）' },
@@ -76,8 +77,8 @@ const TOOLS = [
   { id: 'tnt', cat: 'explosives', name: 'TNT', hint: 'クリックで配置・ドラッグで視点移動 / 衝撃・爆風・レーザーで連鎖起爆' },
   { id: 'bomb', cat: 'explosives', name: '時限爆弾', hint: 'クリックで配置・ドラッグで視点移動 / 事前バーでタイマー＆威力設定可' },
   { id: 'mine', cat: 'explosives', name: '感圧地雷', hint: 'クリックで配置・ドラッグで視点移動 / 接触を検知して即起爆' },
-  { id: 'laser', cat: 'explosives', name: 'レーザー砲', hint: 'ドラッグで照射角度を指定（物体上からドラッグで自動溶接取付・Shiftで15°）' },
-  { id: 'thermal', cat: 'explosives', name: '熱源 / 冷却', hint: 'ドラッグで噴射方向を指定（バーナー加熱/延焼・冷却消火/氷結・物体上ドラッグで溶接取付）' },
+  { id: 'laser', cat: 'explosives', name: 'レーザー砲', hint: 'ドラッグで照射角度を指定（物体上からドラッグで自動ボルト取付・Shiftで15°）' },
+  { id: 'thermal', cat: 'explosives', name: '熱源 / 冷却', hint: 'ドラッグで噴射方向を指定（バーナー加熱/金属融解・冷却消火/氷結・物体上ドラッグでボルト取付）' },
   { id: 'blackhole', cat: 'explosives', name: '重力特異点', hint: 'クリックで配置・ドラッグで視点移動 / 吸引または反発する重力場' },
 
   // Gizmos
@@ -85,8 +86,8 @@ const TOOLS = [
   { id: 'belt', cat: 'gizmos', name: '駆動ベルト', hint: '2つの歯車や丸プーリー間をドラッグしてベルトを巻く（歯付き/歯なし切替可）' },
   { id: 'conveyor', cat: 'gizmos', name: 'コンベア', hint: 'ドラッグで長さ・角度を指定して搬送ベルトを設置' },
   { id: 'bouncer', cat: 'gizmos', name: 'バウンサー', hint: 'ドラッグで幅・角度を指定して高反発ジャンプ台を設置' },
-  { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（物体上からドラッグで自動溶接取付・発射キー設定可）' },
-  { id: 'thruster', cat: 'gizmos', name: 'スラスター', hint: 'ドラッグで推進方向を指定（物体上からドラッグで自動溶接取付・Shiftで15°固定）' },
+  { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（物体上からドラッグで自動ボルト取付・発射キー設定可）' },
+  { id: 'thruster', cat: 'gizmos', name: 'スラスター', hint: 'ドラッグで推進方向を指定（物体上からドラッグで自動ボルト取付・Shiftで15°固定）' },
   { id: 'void', cat: 'gizmos', name: '消滅ブロック', hint: 'ドラッグで長さ・角度を指定 / 触れた水や物体を消去（排水口・処理機）' },
   { id: 'ragdoll', cat: 'gizmos', name: 'ラグドール', hint: 'クリックで配置・ドラッグで視点移動 / 複数関節の物理人形' },
   { id: 'car', cat: 'gizmos', name: '駆動車両', hint: 'クリックで配置・ドラッグで視点移動 / 前後輪モーター＆サス付き車両' },
@@ -2038,7 +2039,7 @@ class KineticLabApp {
       container.appendChild(velWrap);
     }
 
-    // Live Temperature Editor for all physical bodies (heat metal to 1000°C, freeze wood, extinguish fire!)
+    // Live Temperature Editor for all physical bodies (heat metal to 1000°C+, melt at 1280°C, freeze wood!)
     if (!['blackhole', 'void', 'thermal'].includes(sb.kind)) {
       addSection('熱 / 温度');
       const tRow = document.createElement('div');
@@ -2048,8 +2049,14 @@ class KineticLabApp {
       const tVal = document.createElement('span');
       tVal.className = 'insp-num';
       tVal.dataset.tempReadout = '1';
-      const fmtTemp = (v) => `${Math.round(v)}°C${sb.burning ? ' (燃焼中)' : ''}`;
-      tVal.textContent = fmtTemp(sb.temp ?? 20);
+      const fmtTemp = () => {
+        const avg = Math.round(sb.temp ?? 20);
+        const hi = Math.round(sb.maxTemp ?? avg);
+        const lo = Math.round(sb.minTemp ?? avg);
+        const gradStr = hi - lo >= 35 ? ` (${lo}..${hi})` : '';
+        return `${avg}°C${gradStr}${sb.burning ? ' 燃焼' : ''}`;
+      };
+      tVal.textContent = fmtTemp();
       tHead.innerHTML = '<span>温度</span>';
       tHead.appendChild(tVal);
 
@@ -2058,14 +2065,14 @@ class KineticLabApp {
       tInput.className = 'insp-range';
       tInput.dataset.tempSlider = '1';
       tInput.min = -200;
-      tInput.max = 1400;
+      tInput.max = 1600;
       tInput.step = 10;
       tInput.value = Math.round(sb.temp ?? 20);
       tInput.addEventListener('input', () => {
         const v = parseFloat(tInput.value);
-        sb.temp = v;
+        setBodyUniformTemp(body, v);
         if (v < 130 && sb.burning) sb.burning = false;
-        tVal.textContent = fmtTemp(v);
+        tVal.textContent = fmtTemp();
       });
       tRow.appendChild(tHead);
       tRow.appendChild(tInput);
@@ -2073,20 +2080,27 @@ class KineticLabApp {
 
       const qRow = document.createElement('div');
       qRow.className = 'insp-row-inline';
-      qRow.innerHTML = '<span class="insp-label">温度プリセット</span>';
+      qRow.innerHTML = '<span class="insp-label">プリセット</span>';
       const qBtns = document.createElement('div');
       qBtns.style.display = 'flex';
       qBtns.style.gap = '4px';
+      const isMeltableMetal = ['metal', 'metalBall', 'gear'].includes(sb.kind);
       const presets = sb.burning
         ? [
-            ['消火', () => { sb.burning = false; sb.temp = 20; }],
-            ['-80℃', () => { sb.burning = false; sb.temp = -80; }],
-            ['1000℃', () => { sb.temp = 1000; }],
+            ['消火', () => { sb.burning = false; setBodyUniformTemp(body, 20); }],
+            ['-80℃', () => { sb.burning = false; setBodyUniformTemp(body, -80); }],
+            ['1000℃', () => { setBodyUniformTemp(body, 1000); }],
+          ]
+        : isMeltableMetal
+        ? [
+            ['20℃', () => { setBodyUniformTemp(body, 20); }],
+            ['1000℃', () => { setBodyUniformTemp(body, 1000); }],
+            ['1500℃', () => { setBodyUniformTemp(body, 1500); }],
           ]
         : [
-            ['-80℃', () => { sb.temp = -80; }],
-            ['20℃', () => { sb.temp = 20; }],
-            ['1000℃', () => { sb.temp = 1000; }],
+            ['-80℃', () => { setBodyUniformTemp(body, -80); }],
+            ['20℃', () => { setBodyUniformTemp(body, 20); }],
+            ['1000℃', () => { setBodyUniformTemp(body, 1000); }],
           ];
       for (const [lbl, fn] of presets) {
         const qb = document.createElement('button');
@@ -3550,7 +3564,7 @@ class KineticLabApp {
       if (host) {
         mountBodyWithBolt(this.engine.world, host, created, start.x, start.y);
         this.sound.playAttach();
-        this.showToast(`レーザー砲を ${host.sb?.label || '物体'} に溶接取付しました`);
+        this.showToast(`レーザー砲を ${host.sb?.label || '物体'} にボルト取付しました`);
       } else {
         this.sound.playSpawn();
       }
@@ -3572,7 +3586,7 @@ class KineticLabApp {
       if (host) {
         mountBodyWithBolt(this.engine.world, host, created, start.x, start.y);
         this.sound.playAttach();
-        this.showToast(`${created.sb.label}を ${host.sb?.label || '物体'} に溶接取付しました`);
+        this.showToast(`${created.sb.label}を ${host.sb?.label || '物体'} にボルト取付しました`);
       } else {
         this.sound.playSpawn();
       }
@@ -3593,7 +3607,7 @@ class KineticLabApp {
       this.sound.playAttach();
       this.vfx.spawnRing(start.x, start.y, '#fb923c', 32);
       if (host) {
-        this.showToast(`スラスターを ${host.sb?.label || '物体'} に溶接取付しました`);
+        this.showToast(`スラスターを ${host.sb?.label || '物体'} にボルト取付しました`);
       } else {
         this.showToast('スラスターを配置しました');
       }
@@ -3617,7 +3631,7 @@ class KineticLabApp {
       if (host) {
         mountBodyWithBolt(this.engine.world, host, created, start.x, start.y);
         this.sound.playAttach();
-        this.showToast(`スポナーを ${host.sb?.label || '物体'} に溶接取付しました`);
+        this.showToast(`スポナーを ${host.sb?.label || '物体'} にボルト取付しました`);
       } else {
         this.sound.playSpawn();
       }
@@ -3817,7 +3831,11 @@ class KineticLabApp {
     const tReadout = document.querySelector('#insp-body span[data-temp-readout="1"]');
     const tSlider = document.querySelector('#insp-body input[data-temp-slider="1"]');
     if (tReadout && b.sb?.temp !== undefined) {
-      tReadout.textContent = `${Math.round(b.sb.temp)}°C${b.sb.burning ? ' (燃焼中)' : ''}`;
+      const avg = Math.round(b.sb.temp);
+      const hi = Math.round(b.sb.maxTemp ?? avg);
+      const lo = Math.round(b.sb.minTemp ?? avg);
+      const gradStr = hi - lo >= 35 ? ` (${lo}..${hi})` : '';
+      tReadout.textContent = `${avg}°C${gradStr}${b.sb.burning ? ' 燃焼' : ''}`;
     }
     if (tSlider && document.activeElement !== tSlider && b.sb?.temp !== undefined) {
       tSlider.value = Math.round(b.sb.temp);

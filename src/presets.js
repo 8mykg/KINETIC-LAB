@@ -31,7 +31,7 @@ const { Composite, Body } = window.Matter;
 
 export const PRESETS = [
   { id: 'empty', name: '新規キャンバス（まっさら）', desc: 'ゼロから自由に設計・実験する' },
-  { id: 'thermal_lab', name: 'サンプル: 1000℃鉄球＆熱・氷実験ラボ', desc: '赤熱鉄球の氷貫通融解・Fバーナー延焼・C冷却消火＆氷結（Tキーでサーモ表示）' },
+  { id: 'thermal_lab', name: 'サンプル: 1000℃鉄球＆溶融鉄ラボ', desc: '赤熱鉄球の氷融解・Fバーナー延焼＆鉄棒伝導・M鉄融解＆再凝固・C冷却氷結（Tサーモ）' },
   { id: 'rc_arena', name: 'サンプル: 操縦ロケット＆武装カー', desc: '矢印キー走行・↑ブースト・Wロケット・X砲撃・Bリモコン爆破' },
   { id: 'water_wheel', name: 'サンプル: 水槽＆水車テスト', desc: '水で回る水車、浮く木箱、沈む鉄球の実験場' },
   { id: 'domino_tnt', name: 'サンプル: ドミノ＆TNT連鎖', desc: '鉄球がドミノを倒して地雷・TNTタワーを連鎖爆破' },
@@ -60,8 +60,8 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null) {
       createHeavyBall(lx, floorY - 215, 26, { temp: 1080 }),
     ]);
 
-    // 2. Center Station: Wood Tower + TNT + Key-Controlled Burner (F) & Cryo Cooler (C)
-    const mx = cx + 25;
+    // 2. Center Station: Wood Tower + TNT + Long Iron Bar (shows 2D internal heat gradient!) + F Burner & C Cooler
+    const mx = cx + 10;
     Composite.add(world, [
       createWoodBox(mx - 28, floorY - 28, 52, 52),
       createWoodBox(mx + 28, floorY - 28, 52, 52),
@@ -81,14 +81,24 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null) {
       }),
     ]);
 
-    // 3. Right Station: Water Pool + Cryo Freezer (C) -> freezes liquid water into solid ice cubes!
-    const rx = cx + 355;
+    // 3. Right Station: High-Temp Crucible (M melts iron block into flowing molten metal -> quenches & solidifies in water pool! C freezes water!)
+    const rx = cx + 360;
     Composite.add(world, [
-      createWall(rx - 95, floorY - 58, 18, 116, 0),
-      createWall(rx + 95, floorY - 58, 18, 116, 0),
-      createThermalEmitter(rx, floorY - 190, Math.PI / 2, {
+      createWall(rx - 95, floorY - 62, 18, 124, 0),
+      createWall(rx + 95, floorY - 62, 18, 124, 0),
+      // Tilted crucible shelf holding a solid iron ingot ready to melt!
+      createWall(rx - 44, floorY - 165, 92, 14, 0.36),
+      createMetalBlock(rx - 46, floorY - 196, 48, 34, { temp: 20 }),
+      // High-output furnace burner (M key -> heats iron past 1280°C so molten steel pours down into the water!)
+      createThermalEmitter(rx - 145, floorY - 220, 0.22, {
+        mode: 'burner',
+        power: 2.3,
+        keyActivate: 'KeyM',
+      }),
+      // Cryo cooler aimed into the water basin (C key)
+      createThermalEmitter(rx + 30, floorY - 210, Math.PI / 2, {
         mode: 'cooler',
-        power: 1.3,
+        power: 1.4,
         keyActivate: 'KeyC',
       }),
     ]);

@@ -3,9 +3,27 @@
 // - Zero-allocation Int32Array spatial hash + typed neighbor buffers -> stays fast with thousands of drops
 // - Existing water drops NEVER vanish or recycle when pouring more water!
 
-import { FIXED_HZ, STEP_SCALE } from './entities.js';
+import {
+  FIXED_HZ,
+  STEP_SCALE,
+  AMBIENT_TEMP,
+  getBodyTempAtWorld,
+  addHeatAtWorld,
+  createMetalBlock,
+} from './entities.js';
 
 const { Body, Composite } = window.Matter;
+
+function fluidThermoColor(temp, alpha = 0.85) {
+  const t = Number.isFinite(temp) ? temp : 20;
+  if (t <= 0) return `rgba(2, 132, 199, ${alpha})`;
+  if (t <= 35) return `rgba(14, 165, 233, ${alpha})`;
+  if (t <= 75) return `rgba(234, 179, 8, ${alpha})`;
+  if (t <= 150) return `rgba(249, 115, 22, ${alpha})`;
+  if (t <= 950) return `rgba(239, 68, 68, ${alpha})`;
+  if (t <= 1250) return `rgba(253, 224, 71, ${alpha})`;
+  return `rgba(255, 255, 255, ${alpha})`;
+}
 
 const H = 26; // Interaction smoothing radius (px)
 const INV_H = 1 / H;
@@ -43,22 +61,26 @@ export class WaterSystem {
 
     // Deterministic step divider (updates once per 2x 120Hz steps = exact fixed 60Hz)
     this._stepToggle = 0;
+    this._solidifyCooldown = 0;
   }
 
   clear() {
     this.particles.length = 0;
     this._stepToggle = 0;
+    this._solidifyCooldown = 0;
   }
 
   get count() {
     return this.particles.length;
   }
 
-  spawnDrop(x, y, vx = 0, vy = 0, radius = 7) {
-    // Never delete or recycle already-existing water!
+  spawnDrop(x, y, vx = 0, vy = 0, radius = 7, opts = {}) {
+    // Never delete or recycle already-existing fluid!
     if (this.particles.length >= this.maxParticles) {
       return null;
     }
+    const type = opts.type === 'moltenMetal' ? 'moltenMetal' : 'water';
+    const temp = opts.temp ?? (type === 'moltenMetal' ? 1360 : AMBIENT_TEMP);
     const dt60 = 1 / 60;
     const p = {
       x,
@@ -70,12 +92,14 @@ export class WaterSystem {
       r: radius,
       rho: 0,
       rhoNear: 0,
+      type,
+      temp,
     };
     this.particles.push(p);
     return p;
   }
 
-  spawnStream(x, y, count = 4, spread = 14, vx = 0, vy = 40, radius = 7) {
+  spawnStream(x, y, count = 4, spread = 14, vx = 0, vy = 40, radius = 7, opts = {}) {
     for (let i = 0; i < count; i++) {
       if (this.particles.length >= this.maxParticles) break;
       const ang = Math.random() * Math.PI * 2;
@@ -85,7 +109,8 @@ export class WaterSystem {
         y + Math.sin(ang) * dist,
         vx + (Math.random() - 0.5) * 42,
         vy + (Math.random() - 0.5) * 42,
-        radius
+        radius,
+        opts
       );
     }
   }
@@ -187,11 +212,12 @@ export class WaterSystem {
       hashHead[h] = i;
     }
 
-    // 3. Viscosity impulses
+    // 3. Viscosity impulses & fluid-to-fluid heat conduction
     for (let i = 0; i < n; i++) {
       const pi = particles[i];
       const cx = Math.floor(pi.x * INV_H);
       const cy = Math.floor(pi.y * INV_H);
+      const isMoltenI = pi.type === 'moltenMetal';
 
       for (let oy = -1; oy <= 1; oy++) {
         for (let ox = -1; ox <= 1; ox++) {
@@ -208,14 +234,31 @@ export class WaterSystem {
                 const nx = dx / dist;
                 const ny = dy / dist;
                 const u = (pi.vx - pj.vx) * nx + (pi.vy - pj.vy) * ny;
+                const isMoltenJ = pj.type === 'moltenMetal';
                 if (u > 0) {
-                  const imp = Math.min(0.42 * u, dt * q * (VISCOSITY_SIGMA * u + VISCOSITY_BETA * u * u));
+                  const viscMul = isMoltenI && isMoltenJ ? 3.2 : isMoltenI || isMoltenJ ? 1.8 : 1.0;
+                  const imp = Math.min(
+                    0.46 * u,
+                    dt * q * viscMul * (VISCOSITY_SIGMA * u + VISCOSITY_BETA * u * u)
+                  );
                   const ix = nx * imp * 0.5;
                   const iy = ny * imp * 0.5;
                   pi.vx -= ix;
                   pi.vy -= iy;
                   pj.vx += ix;
                   pj.vy += iy;
+                }
+
+                // Conserved fluid-to-fluid thermal conduction (molten iron boils water on contact!)
+                const dT = pi.temp - pj.temp;
+                if (Math.abs(dT) > 0.5) {
+                  const capI = isMoltenI ? 0.65 : 0.24;
+                  const capJ = isMoltenJ ? 0.65 : 0.24;
+                  const kFluid = isMoltenI || isMoltenJ ? 0.36 : 0.14;
+                  const maxQ = Math.abs(dT) * Math.min(capI, capJ) * 0.35;
+                  const Q = Math.sign(dT) * Math.min(maxQ, Math.abs(dT) * kFluid * q * dt * 6);
+                  pi.temp -= Q / capI;
+                  pj.temp += Q / capJ;
                 }
               }
             }
@@ -320,6 +363,79 @@ export class WaterSystem {
 
       if (p.y > floorY + 2500 || Math.abs(p.x) > 98000) {
         particles.splice(i, 1);
+        continue;
+      }
+
+      // Per-particle ambient heat dissipation, 100°C boiling, and molten metal cooling
+      if (p.type === 'moltenMetal') {
+        // Dense liquid iron cools slower when pooled (high rho), faster as isolated droplets
+        const coolFactor = p.rho > 1.8 ? 0.016 : 0.042;
+        p.temp += (AMBIENT_TEMP - p.temp) * coolFactor * dt;
+      } else {
+        p.temp += (AMBIENT_TEMP - p.temp) * 0.032 * dt;
+        // Real water boiling point: ONLY boils into steam once the drop itself reaches >= 100°C!
+        if (p.temp >= 100) {
+          this.vfx?.spawnSteam(p.x, p.y, 1.05);
+          this.sound?.playSizzle(0.65);
+          particles.splice(i, 1);
+          continue;
+        }
+      }
+    }
+
+    // 8. Re-solidify cooled molten metal (< 960°C) back into solid hot metal ingots!
+    this._solidifyCooldown = Math.max(0, this._solidifyCooldown - dt);
+    if (this._solidifyCooldown <= 0 && particles.length > 0) {
+      let coolIdx = -1;
+      for (let i = 0; i < particles.length; i++) {
+        if (particles[i].type === 'moltenMetal' && particles[i].temp < 960) {
+          coolIdx = i;
+          break;
+        }
+      }
+      if (coolIdx !== -1) {
+        const seed = particles[coolIdx];
+        const cluster = [coolIdx];
+        const rSq = 32 * 32;
+        for (let i = 0; i < particles.length; i++) {
+          if (i === coolIdx) continue;
+          const o = particles[i];
+          if (o.type === 'moltenMetal' && o.temp < 1030) {
+            const dx = o.x - seed.x;
+            const dy = o.y - seed.y;
+            if (dx * dx + dy * dy <= rSq) {
+              cluster.push(i);
+              if (cluster.length >= 6) break;
+            }
+          }
+        }
+        // Solidify cluster immediately (>=3 drops) or lone drop once it drops below 860°C
+        if (cluster.length >= 3 || seed.temp < 860) {
+          let sx = 0;
+          let sy = 0;
+          let sTemp = 0;
+          for (const idx of cluster) {
+            sx += particles[idx].x;
+            sy += particles[idx].y;
+            sTemp += particles[idx].temp;
+          }
+          sx /= cluster.length;
+          sy /= cluster.length;
+          sTemp /= cluster.length;
+
+          // Remove clustered drops in descending index order
+          cluster.sort((a, b) => b - a);
+          for (const idx of cluster) {
+            particles.splice(idx, 1);
+          }
+
+          const size = Math.min(44, Math.max(18, Math.round(13 + Math.sqrt(cluster.length) * 10)));
+          const ingot = createMetalBlock(sx, sy, size, Math.round(size * 0.78), { temp: sTemp });
+          Composite.add(this.engine.world, ingot);
+          this.vfx?.spawnSteam(sx, sy, 0.55);
+          this.sound?.playAttach();
+          this._solidifyCooldown = 0.14;
+        }
       }
     }
   }
@@ -441,27 +557,46 @@ export class WaterSystem {
         p.x += nx * pen;
         p.y += ny * pen;
 
-        // Thermal water interaction: extinguish fire, quench red-hot metal with steam, gently warm ice
-        if (sb.burning) {
-          sb.burning = false;
-          sb.temp = Math.max(35, (sb.temp || 200) - 90);
-          this.vfx?.spawnSteam(p.x, p.y, 1.0);
-          this.sound?.playSizzle(0.8);
-        } else if (sb.temp > 95) {
-          const excess = sb.temp - 20;
-          sb.temp = Math.max(20, sb.temp - excess * 0.011);
-          if (sb.temp > 150 && Math.random() < 0.085) {
-            this.vfx?.spawnSteam(p.x, p.y, Math.min(1.4, excess / 450));
-            this.sound?.playSizzle(Math.min(1, excess / 600));
+        // Conserved thermal exchange between fluid particle (with real p.temp!) and local solid cell!
+        const isMolten = p.type === 'moltenMetal';
+        const dropThermalMass = isMolten ? 0.65 : 0.24;
+        const cellTemp = getBodyTempAtWorld(body, p.x, p.y);
+        const cellMass = sb.tCellThermalMass || sb.thermalMass || 3.0;
+        const dT = cellTemp - p.temp;
+
+        if (!isMolten && sb.burning && p.temp < 95) {
+          // Liquid water cools & extinguishes burning wood cell while heating up toward boiling!
+          const Q = Math.min(dropThermalMass * (100 - p.temp), Math.max(12, cellMass * 45));
+          p.temp += Q / dropThermalMass;
+          addHeatAtWorld(body, p.x, p.y, -Q);
+          if (getBodyTempAtWorld(body, p.x, p.y) < 180) {
+            sb.burning = false;
           }
-          // Flash-boil a fraction of drops touching incandescent metal (>460°C)
-          if (sb.temp > 460 && Math.random() < 0.025) {
+          if (Math.random() < 0.35) {
+            this.vfx?.spawnSteam(p.x, p.y, 0.9);
+            this.sound?.playSizzle(0.75);
+          }
+        } else if (Math.abs(dT) > 0.4) {
+          const kTouch = isMolten ? 0.55 : 0.32;
+          const maxQ = Math.abs(dT) * Math.min(dropThermalMass, cellMass) * 0.42;
+          const Q = Math.sign(dT) * Math.min(maxQ, Math.abs(dT) * kTouch * dt * 8.5);
+          p.temp += Q / dropThermalMass;
+          addHeatAtWorld(body, p.x, p.y, -Q);
+
+          // Water boils ONLY once this drop reaches 100°C, absorbing finite latent heat of vaporization!
+          if (!isMolten && p.temp >= 100) {
+            const latentQ = 34; // Finite realistic latent heat per drop (1 drop barely cools a huge iron block!)
+            addHeatAtWorld(body, p.x, p.y, -latentQ);
+            this.vfx?.spawnSteam(p.x, p.y, 1.15);
+            this.sound?.playSizzle(0.72);
             toRemove.add(i);
-            this.vfx?.spawnSteam(p.x, p.y, 1.3);
             continue;
           }
-        } else if (sb.kind === 'ice' && sb.temp < 5) {
-          sb.temp += 0.02;
+          // Sizzle when molten metal contacts ice!
+          if (isMolten && sb.kind === 'ice' && Math.random() < 0.16) {
+            this.vfx?.spawnSteam(p.x, p.y, 1.25);
+            this.sound?.playSizzle(0.85);
+          }
         }
 
         if (!body.isStatic) {
@@ -523,7 +658,7 @@ export class WaterSystem {
     }
   }
 
-  // Viewport-culled 3-pass liquid renderer (fast even with thousands of drops in the world!)
+  // Viewport-culled fluid renderer supporting both Water and glowing Molten Metal!
   draw(ctx, viewBounds = null, thermography = false) {
     const particles = this.particles;
     const n = particles.length;
@@ -536,11 +671,35 @@ export class WaterSystem {
 
     ctx.save();
 
-    // Pass 1: Soft merged liquid envelope
-    ctx.fillStyle = thermography ? 'rgba(6, 182, 212, 0.38)' : 'rgba(14, 165, 233, 0.34)';
+    if (thermography) {
+      // Per-drop temperature-accurate FLIR fluid rendering
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        ctx.fillStyle = fluidThermoColor(p.temp, 0.42);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r * 1.75, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = fluidThermoColor(p.temp, 0.88);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r * 1.15, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      return;
+    }
+
+    let hasMolten = false;
+
+    // Water Pass 1: Soft merged liquid envelope
+    ctx.fillStyle = 'rgba(14, 165, 233, 0.34)';
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const p = particles[i];
+      if (p.type === 'moltenMetal') {
+        hasMolten = true;
+        continue;
+      }
       if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const rad = p.r * 1.9;
       ctx.moveTo(p.x + rad, p.y);
@@ -548,11 +707,12 @@ export class WaterSystem {
     }
     ctx.fill();
 
-    // Pass 2: Rich translucent fluid body
-    ctx.fillStyle = thermography ? 'rgba(34, 211, 238, 0.78)' : 'rgba(56, 189, 248, 0.72)';
+    // Water Pass 2: Rich translucent fluid body
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.72)';
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const p = particles[i];
+      if (p.type === 'moltenMetal') continue;
       if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const rad = p.r * 1.2;
       ctx.moveTo(p.x + rad, p.y);
@@ -560,11 +720,12 @@ export class WaterSystem {
     }
     ctx.fill();
 
-    // Pass 3: Surface/splash highlights
+    // Water Pass 3: Surface/splash highlights
     ctx.fillStyle = 'rgba(224, 242, 254, 0.52)';
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const p = particles[i];
+      if (p.type === 'moltenMetal') continue;
       if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       const spdSq = p.vx * p.vx + p.vy * p.vy;
       if (spdSq > 22000 || p.rho < 1.35) {
@@ -576,6 +737,52 @@ export class WaterSystem {
       }
     }
     ctx.fill();
+
+    // Molten Metal 3-pass incandescent liquid renderer!
+    if (hasMolten) {
+      // Outer orange-red radiant glow
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = 'rgba(249, 115, 22, 0.34)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'moltenMetal') continue;
+        if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = p.r * 2.1;
+        ctx.moveTo(p.x + rad, p.y);
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.restore();
+
+      // Dense molten body (color shifts smoothly with temperature 950°C..1400°C!)
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'moltenMetal') continue;
+        if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const h = Math.max(0, Math.min(1, (p.temp - 900) / 500));
+        const g = Math.round(70 + h * 170);
+        const b = Math.round(Math.max(0, h - 0.55) * 320);
+        ctx.fillStyle = `rgb(255, ${g}, ${b})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r * 1.25, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // White-hot molten core glint on hottest drops (>1220°C)
+      ctx.fillStyle = 'rgba(255, 252, 220, 0.78)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'moltenMetal' || p.temp < 1200) continue;
+        if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = p.r * 0.58;
+        ctx.moveTo(p.x + rad, p.y);
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
 
     ctx.restore();
   }
