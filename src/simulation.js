@@ -27,6 +27,8 @@ export class SandboxSimulation {
     this.vfx = vfx;
     this.sound = sound;
     this.water = water;
+    this.activeKeys = new Set();
+    this.justPressedKeys = new Set();
     this.laserBeams = [];
     this.boundaries = [];
     this.stats = {
@@ -180,10 +182,62 @@ export class SandboxSimulation {
     this.vfx.spawnImpactSparks(contact.x, contact.y, 0.8, '#6ee7b7', 10);
   }
 
+  setKeyState(code, isDown) {
+    if (!code) return;
+    if (isDown) {
+      if (!this.activeKeys.has(code)) {
+        this.justPressedKeys.add(code);
+      }
+      this.activeKeys.add(code);
+    } else {
+      this.activeKeys.delete(code);
+    }
+  }
+
+  clearKeys() {
+    this.activeKeys.clear();
+    this.justPressedKeys.clear();
+  }
+
+  getBoundKeySummary() {
+    // Returns Map<keyCode, Set<actionLabel>> for the live controls HUD & shortcut guard
+    const map = new Map();
+    const add = (code, label) => {
+      if (!code) return;
+      if (!map.has(code)) map.set(code, new Set());
+      map.get(code).add(label);
+    };
+    for (const b of Composite.allBodies(this.world)) {
+      const sb = b.sb;
+      if (!sb || sb._removed) continue;
+      if (sb.keyForward) add(sb.keyForward, sb.kind === 'conveyor' ? 'コンベア順' : sb.kind === 'wheel' ? '前進' : '正転');
+      if (sb.keyReverse) add(sb.keyReverse, sb.kind === 'conveyor' ? 'コンベア逆' : sb.kind === 'wheel' ? '後退' : '逆転');
+      if (sb.keyBrake) add(sb.keyBrake, 'ブレーキ');
+      if (sb.keyActivate) {
+        const act =
+          sb.kind === 'thruster'
+            ? '噴射'
+            : sb.kind === 'spawner'
+            ? '発射'
+            : sb.kind === 'laser'
+            ? 'レーザー'
+            : sb.explosive
+            ? '遠隔起爆'
+            : sb.kind === 'blackhole'
+            ? '重力場'
+            : '作動';
+        add(sb.keyActivate, act);
+      }
+    }
+    return map;
+  }
+
   _applyConveyor(conveyor, target) {
+    const speed = conveyor.sb.activeSpeed ?? conveyor.sb.conveyorSpeed;
+    if (Math.abs(speed) < 0.01) return;
     const dirX = Math.cos(conveyor.angle);
     const dirY = Math.sin(conveyor.angle);
-    const desired = conveyor.sb.conveyorSpeed * STEP_SCALE;
+    const desired = speed * STEP_SCALE;
     const currentTang = target.velocity.x * dirX + target.velocity.y * dirY;
     const diff = desired - currentTang;
     Body.setVelocity(target, {
@@ -376,18 +430,80 @@ export class SandboxSimulation {
       }
 
       if (sb.kind === 'conveyor') {
-        sb.beltOffset = (sb.beltOffset + sb.conveyorSpeed * dt * 26) % 28;
+        const hasKeys = Boolean(sb.keyForward || sb.keyReverse);
+        let effSpeed = sb.conveyorSpeed;
+        if (hasKeys) {
+          const fwd = sb.keyForward && this.activeKeys.has(sb.keyForward);
+          const rev = sb.keyReverse && this.activeKeys.has(sb.keyReverse);
+          const mag = Math.abs(sb.conveyorSpeed) || 5.0;
+          effSpeed = fwd && !rev ? mag : rev && !fwd ? -mag : 0;
+        }
+        sb.activeSpeed = effSpeed;
+        sb.beltOffset = (sb.beltOffset + effSpeed * dt * 26) % 28;
       }
 
-      // Motorized axles: drive rotation ONLY while an axle/pin/suspension is actively mounted
-      if (sb.motorRadPerSec && !body.isStatic) {
+      // Motorized axles & rotational brakes (supports key-bound Forward / Reverse / Brake!)
+      const hasMotorKeys = Boolean(sb.keyForward || sb.keyReverse || sb.keyBrake);
+      if ((sb.motorRadPerSec || sb.motorBrake || hasMotorKeys) && !body.isStatic) {
         if (this.hasActiveAxleConstraint(body)) {
-          const targetOmega = sb.motorRadPerSec * dt;
-          const diff = targetOmega - body.angularVelocity;
-          Body.setAngularVelocity(body, body.angularVelocity + diff * 0.22);
+          const keyBraking = Boolean(sb.keyBrake && this.activeKeys.has(sb.keyBrake));
+          if (sb.motorBrake || keyBraking) {
+            Body.setAngularVelocity(body, body.angularVelocity * 0.72);
+          } else if (sb.keyForward || sb.keyReverse) {
+            const fwd = sb.keyForward && this.activeKeys.has(sb.keyForward);
+            const rev = sb.keyReverse && this.activeKeys.has(sb.keyReverse);
+            const mag = Math.abs(sb.motorRadPerSec) || 8.0;
+            if (fwd && !rev) {
+              const targetOmega = mag * dt;
+              Body.setAngularVelocity(body, body.angularVelocity + (targetOmega - body.angularVelocity) * 0.24);
+            } else if (rev && !fwd) {
+              const targetOmega = -mag * dt;
+              Body.setAngularVelocity(body, body.angularVelocity + (targetOmega - body.angularVelocity) * 0.24);
+            }
+          } else if (sb.motorRadPerSec) {
+            const targetOmega = sb.motorRadPerSec * dt;
+            const diff = targetOmega - body.angularVelocity;
+            Body.setAngularVelocity(body, body.angularVelocity + diff * 0.22);
+          }
         } else {
           sb.motorRadPerSec = 0;
+          sb.motorBrake = false;
         }
+      }
+
+      // Rocket Thruster propulsion!
+      if (sb.kind === 'thruster') {
+        const firing = sb.keyActivate
+          ? this.activeKeys.has(sb.keyActivate)
+          : Boolean(sb.alwaysOn);
+        sb.isFiring = firing;
+        if (firing && !body.isStatic) {
+          const dirX = Math.cos(body.angle);
+          const dirY = Math.sin(body.angle);
+          const thrustMag = sb.thrust ?? 900;
+          // Apply physical force at thruster center -> accelerates attached bodies AND applies realistic torque!
+          const forceScale = thrustMag * 0.000015;
+          Body.applyForce(body, body.position, {
+            x: dirX * forceScale,
+            y: dirY * forceScale,
+          });
+          // Visual exhaust flame & jet sound
+          const nozX = body.position.x - dirX * (sb.w * 0.5 + 4);
+          const nozY = body.position.y - dirY * (sb.w * 0.5 + 4);
+          if (Math.random() < 0.7) {
+            this.vfx.spawnThrusterExhaust(nozX, nozY, dirX, dirY, thrustMag / 900);
+          }
+          this.sound.playThrusterTick(thrustMag / 900);
+          // Jet wash gently pushes nearby water behind the nozzle
+          if (this.water && this.water.count > 0) {
+            this._applyJetWashToWater(nozX, nozY, -dirX, -dirY, thrustMag);
+          }
+        }
+      }
+
+      // Remote-detonatable explosives via keyActivate!
+      if (sb.explosive && sb.keyActivate && this.justPressedKeys.has(sb.keyActivate)) {
+        this.igniteExplosive(body, 0.03);
       }
 
       // Explosive fuses
@@ -414,23 +530,46 @@ export class SandboxSimulation {
       }
 
       if (sb.kind === 'spawner') {
-        sb.timer -= dt;
         sb.pulse = Math.max(0, sb.pulse - dt * 3);
-        if (sb.timer <= 0) {
-          sb.timer = Math.max(0.03, sb.interval);
-          if (sb.spawnType === 'water' || this.getDynamicBodyCount() < MAX_DYNAMIC_BODIES) {
-            this._spawnFromEmitter(body);
+        if (sb.keyActivate) {
+          // Key-controlled cannon / faucet!
+          sb.timer = Math.max(0, sb.timer - dt);
+          const held = this.activeKeys.has(sb.keyActivate);
+          const pressed = this.justPressedKeys.has(sb.keyActivate);
+          if (pressed || (held && sb.timer <= 0)) {
+            sb.timer = Math.max(0.03, sb.interval);
+            if (sb.spawnType === 'water' || this.getDynamicBodyCount() < MAX_DYNAMIC_BODIES) {
+              this._spawnFromEmitter(body);
+            }
+          }
+        } else {
+          sb.timer -= dt;
+          if (sb.timer <= 0) {
+            sb.timer = Math.max(0.03, sb.interval);
+            if (sb.spawnType === 'water' || this.getDynamicBodyCount() < MAX_DYNAMIC_BODIES) {
+              this._spawnFromEmitter(body);
+            }
           }
         }
       }
 
       if (sb.kind === 'blackhole') {
-        sb.spinPhase += dt * 4.5;
-        this._updateBlackHole(body, bodies, dt);
+        const active = sb.keyActivate ? this.activeKeys.has(sb.keyActivate) : true;
+        sb.isFiring = active;
+        if (active) {
+          sb.spinPhase += dt * 4.5;
+          this._updateBlackHole(body, bodies, dt);
+        }
       }
 
-      if (sb.kind === 'laser' && sb.laserActive) {
-        this._updateLaser(body, bodies, dt);
+      if (sb.kind === 'laser') {
+        const active = sb.keyActivate
+          ? this.activeKeys.has(sb.keyActivate)
+          : Boolean(sb.laserActive);
+        sb.isFiring = active;
+        if (active) {
+          this._updateLaser(body, bodies, dt);
+        }
       }
 
       // Clean up objects only if they fall far beneath the ground or past the huge ground edges
@@ -438,6 +577,9 @@ export class SandboxSimulation {
         this.removeBodySafely(body);
       }
     }
+
+    // Consume edge-triggered key presses after step
+    this.justPressedKeys.clear();
 
     // Check tension-snapping on breakable ropes & timing belts
     this._updateBreakableConstraints();
@@ -449,12 +591,31 @@ export class SandboxSimulation {
     }
   }
 
+  _applyJetWashToWater(nozX, nozY, exX, exY, thrustMag) {
+    const reach = 120;
+    const coneHalf = 36;
+    const push = thrustMag * 0.018;
+    const particles = this.water.particles;
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      const dx = p.x - nozX;
+      const dy = p.y - nozY;
+      const along = dx * exX + dy * exY;
+      if (along < 0 || along > reach) continue;
+      const perp = Math.abs(dx * -exY + dy * exX);
+      if (perp > coneHalf) continue;
+      const falloff = (1 - along / reach) * (1 - perp / coneHalf);
+      p.vx += exX * push * falloff;
+      p.vy += exY * push * falloff;
+    }
+  }
+
   // Used while paused to keep laser beam preview accurate
   computeLaserPreview() {
     this.laserBeams.length = 0;
     const bodies = Composite.allBodies(this.world);
     for (const emitter of bodies) {
-      if (emitter.sb?.kind === 'laser' && emitter.sb.laserActive) {
+      if (emitter.sb?.kind === 'laser' && (emitter.sb.laserActive && !emitter.sb.keyActivate)) {
         const res = this._castLaser(emitter, bodies);
         this.laserBeams.push(res.beam);
       }
@@ -465,8 +626,9 @@ export class SandboxSimulation {
     const sb = spawner.sb;
     const dirX = Math.cos(spawner.angle);
     const dirY = Math.sin(spawner.angle);
-    const sx = spawner.position.x + dirX * 36;
-    const sy = spawner.position.y + dirY * 36;
+    const offsetDist = spawner.isSensor ? 36 : 48;
+    const sx = spawner.position.x + dirX * offsetDist;
+    const sy = spawner.position.y + dirY * offsetDist;
     const launchPxPerSec = sb.launchSpeed ?? 350;
 
     if (sb.spawnType === 'water' && this.water) {

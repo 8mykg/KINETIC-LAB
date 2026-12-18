@@ -10,8 +10,10 @@ import { SandboxRenderer } from './renderer.js';
 import { PRESETS, loadPreset } from './presets.js';
 import {
   FIXED_DT,
+  FIXED_HZ,
   FIXED_MS,
   genGroupId,
+  setBodyLayerMask,
   toBodyWorldOffset,
   createArenaBoundaries,
   createWoodBox,
@@ -28,6 +30,7 @@ import {
   createGear,
   createLaserEmitter,
   createSpawner,
+  createThruster,
   createVoidBlock,
   createBlackHole,
   createRagdoll,
@@ -76,7 +79,8 @@ const TOOLS = [
   { id: 'belt', cat: 'gizmos', name: '駆動ベルト', hint: '2つの歯車や丸プーリー間をドラッグしてベルトを巻く（歯付き/歯なし切替可）' },
   { id: 'conveyor', cat: 'gizmos', name: 'コンベア', hint: 'ドラッグで長さ・角度を指定して搬送ベルトを設置' },
   { id: 'bouncer', cat: 'gizmos', name: 'バウンサー', hint: 'ドラッグで幅・角度を指定して高反発ジャンプ台を設置' },
-  { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（水・ボール・TNT等の勢いや間隔を調整可）' },
+  { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（水・ボール・TNT等の勢いや間隔・発射キーを調整可）' },
+  { id: 'thruster', cat: 'gizmos', name: 'スラスター', hint: 'ドラッグで推進方向を指定（物体上からドラッグで自動溶接取付・Shiftで15°固定）' },
   { id: 'void', cat: 'gizmos', name: '消滅ブロック', hint: 'ドラッグで長さ・角度を指定 / 触れた水や物体を消去（排水口・処理機）' },
   { id: 'ragdoll', cat: 'gizmos', name: 'ラグドール', hint: 'クリックで配置・ドラッグで視点移動 / 複数関節の物理人形' },
   { id: 'car', cat: 'gizmos', name: '駆動車両', hint: 'クリックで配置・ドラッグで視点移動 / 前後輪モーター＆サス付き車両' },
@@ -107,6 +111,7 @@ const DRAG_TOOLS = new Set([
   'void',
   'laser',
   'spawner',
+  'thruster',
 ]);
 
 const FAV_STORAGE_KEY = 'kineticLab.favorites.v1';
@@ -130,6 +135,39 @@ const PAN_ON_DRAG_TOOLS = new Set([
 const ARENA_W = 1400;
 const ARENA_H = 820;
 const GRID_STEP = 25;
+
+function formatKeyCode(code) {
+  if (!code) return '未設定';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Numpad')) return `Num${code.slice(6)}`;
+  const map = {
+    ArrowUp: '↑',
+    ArrowDown: '↓',
+    ArrowLeft: '←',
+    ArrowRight: '→',
+    Space: 'Space',
+    ShiftLeft: 'L-Shift',
+    ShiftRight: 'R-Shift',
+    ControlLeft: 'L-Ctrl',
+    ControlRight: 'R-Ctrl',
+    AltLeft: 'L-Alt',
+    AltRight: 'R-Alt',
+    Enter: 'Enter',
+    Tab: 'Tab',
+    BracketLeft: '[',
+    BracketRight: ']',
+    Semicolon: ';',
+    Quote: "'",
+    Comma: ',',
+    Period: '.',
+    Slash: '/',
+    Backslash: '\\',
+    Minus: '-',
+    Equal: '=',
+  };
+  return map[code] || code;
+}
 
 class KineticLabApp {
   constructor() {
@@ -171,6 +209,8 @@ class KineticLabApp {
       tntPower: 1.05,
       tntRadius: 215,
       tntSize: 48,
+      tntKey: '',
+      laserKey: '',
       boomPower: 1.2,
       boomRadius: 230,
       mineArmDelay: 0.45,
@@ -193,9 +233,9 @@ class KineticLabApp {
       springBreakable: false,
       springBreakStretch: 180,
       pinBreakable: false,
-      pinBreakStrength: 14,
+      pinBreakStrength: 1.6,
       boltBreakable: false,
-      boltBreakStrength: 14,
+      boltBreakStrength: 1.6,
       ropeStyle: 'chain', // 'chain' (draping multi-link) | 'wire' (straight tension line)
       ropeBreakable: true,
       ropeStrength: 'normal', // 'weak' | 'normal' | 'strong'
@@ -212,8 +252,13 @@ class KineticLabApp {
       spawnerInterval: 1.45,
       spawnerWaterAmount: 3,
       spawnerWaterInterval: 0.12,
+      spawnerKey: '',
+      thrusterThrust: 1000,
+      thrusterAlwaysOn: false,
+      thrusterKey: 'ArrowUp',
       carDir: 1,
       carSpeed: 14,
+      carDriveMode: 'auto', // 'auto' | 'arrows'
     };
 
     this.favorites = this._loadFavorites();
@@ -232,6 +277,7 @@ class KineticLabApp {
     this.waterPourAccum = 0;
     this.dragStartWorld = null;
     this.dragStartBody = null;
+    this.thrusterHostBody = null;
     this.beltStartGear = null;
     this.boxSelectStart = null;
     this.boxSelectEnd = null;
@@ -245,6 +291,8 @@ class KineticLabApp {
     this.selectedConstraint = null;
     this.drillDownCandidate = null;
     this.favDrag = null;
+    this.recordingKey = null;
+    this._lastControlsHudKey = '';
     this.shiftDown = false;
     this.toastTimer = null;
 
@@ -315,16 +363,24 @@ class KineticLabApp {
       this.stepOnce();
     });
 
-    // Playback speed buttons
-    document.querySelectorAll('.seg-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.sound.unlock();
-        this.sound.playClick();
-        document.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        this.timeScale = parseFloat(btn.dataset.speed);
-        this.showToast(`再生速度: ${this.timeScale}x（120Hz固定ステップ）`);
-      });
+    // Continuous 0.05x-step simulation speed slider + 1.00x quick reset badge
+    const speedSlider = document.getElementById('speed-slider');
+    const speedBadge = document.getElementById('btn-speed-reset');
+    const applySpeed = (val, toast = false) => {
+      const clamped = Math.round(Math.min(2.0, Math.max(0.05, val)) * 20) / 20;
+      this.timeScale = clamped;
+      speedSlider.value = clamped.toFixed(2);
+      speedBadge.textContent = `${clamped.toFixed(2)}x`;
+      if (toast) this.showToast(`再生速度: ${clamped.toFixed(2)}x（120Hz固定ステップ）`);
+    };
+    speedSlider.addEventListener('input', () => {
+      this.sound.unlock();
+      applySpeed(parseFloat(speedSlider.value), false);
+    });
+    speedBadge.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      applySpeed(1.0, true);
     });
 
     // Gravity popover toggle + presets + X/Y sliders
@@ -654,6 +710,7 @@ class KineticLabApp {
   selectTool(toolId, switchTab = true) {
     const found = TOOLS.find((t) => t.id === toolId);
     if (!found) return;
+    this._cancelKeyRecording();
     this.activeTool = toolId;
     if (switchTab && this.activeCategory !== found.cat) {
       this.activeCategory = found.cat;
@@ -666,6 +723,103 @@ class KineticLabApp {
     this._renderSubOptions();
     this.canvas.style.cursor = toolId === 'grab' ? 'default' : toolId === 'erase' ? 'not-allowed' : 'crosshair';
     this.showToast(`${found.name} — ${found.hint}`);
+  }
+
+  _cancelKeyRecording() {
+    if (!this.recordingKey) return;
+    const { btn, prevCode } = this.recordingKey;
+    if (btn && btn.isConnected) {
+      btn.classList.remove('recording');
+      btn.textContent = formatKeyCode(prevCode);
+    }
+    this.recordingKey = null;
+  }
+
+  _createKeybindControl(currentCode, onChange) {
+    const wrap = document.createElement('div');
+    wrap.className = 'keybind-wrap';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `key-btn${currentCode ? ' bound' : ''}`;
+    btn.textContent = formatKeyCode(currentCode);
+    btn.title = 'クリック後に割り当てたいキーを押す（Escでキャンセル）';
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound.unlock();
+      this.sound.playClick();
+      if (this.recordingKey && this.recordingKey.btn === btn) {
+        this._cancelKeyRecording();
+        return;
+      }
+      this._cancelKeyRecording();
+      btn.classList.add('recording');
+      btn.textContent = 'キー入力...';
+      this.recordingKey = { btn, prevCode: currentCode, onChange };
+      this.showToast('割り当てるキーを押してください（Escでキャンセル）');
+    });
+    wrap.appendChild(btn);
+
+    if (currentCode) {
+      const clr = document.createElement('button');
+      clr.type = 'button';
+      clr.className = 'key-clear';
+      clr.textContent = '×';
+      clr.title = 'キー割当を解除';
+      clr.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.sound.unlock();
+        this.sound.playClick();
+        this._cancelKeyRecording();
+        onChange('');
+        this._renderControlsHUD();
+      });
+      wrap.appendChild(clr);
+    }
+
+    return wrap;
+  }
+
+  _renderControlsHUD() {
+    const hud = document.getElementById('controls-hud');
+    const list = document.getElementById('controls-hud-list');
+    if (!hud || !list) return;
+    const summary = this.sim.getBoundKeySummary();
+    if (summary.size === 0) {
+      hud.classList.add('hidden');
+      this._lastControlsHudKey = '';
+      return;
+    }
+    const sig = [...summary.entries()]
+      .map(([code, acts]) => `${code}:${[...acts].join('/')}`)
+      .join('|');
+    if (sig === this._lastControlsHudKey && !hud.classList.contains('hidden')) {
+      this._updateControlsHUDPressed();
+      return;
+    }
+    this._lastControlsHudKey = sig;
+    hud.classList.remove('hidden');
+    list.innerHTML = '';
+    for (const [code, acts] of summary.entries()) {
+      const chip = document.createElement('div');
+      chip.className = `ctrl-key-chip${this.sim.activeKeys.has(code) ? ' pressed' : ''}`;
+      chip.dataset.keyCode = code;
+      const kbd = document.createElement('kbd');
+      kbd.textContent = formatKeyCode(code);
+      const span = document.createElement('span');
+      span.textContent = [...acts].slice(0, 2).join('/');
+      chip.appendChild(kbd);
+      chip.appendChild(span);
+      list.appendChild(chip);
+    }
+  }
+
+  _updateControlsHUDPressed() {
+    const list = document.getElementById('controls-hud-list');
+    if (!list) return;
+    list.querySelectorAll('.ctrl-key-chip').forEach((chip) => {
+      chip.classList.toggle('pressed', this.sim.activeKeys.has(chip.dataset.keyCode));
+    });
   }
 
   _renderSubOptions() {
@@ -759,6 +913,19 @@ class KineticLabApp {
       hasControls = true;
     };
 
+    const addKey = (label, currentCode, onChange) => {
+      addSep();
+      const grp = document.createElement('div');
+      grp.className = 'sub-group';
+      const lbl = document.createElement('span');
+      lbl.className = 'sub-label';
+      lbl.textContent = label;
+      grp.appendChild(lbl);
+      grp.appendChild(this._createKeybindControl(currentCode, onChange));
+      box.appendChild(grp);
+      hasControls = true;
+    };
+
     const t = this.activeTool;
 
     if (t === 'bomb') {
@@ -798,6 +965,15 @@ class KineticLabApp {
         this.toolOpts.tntSize,
         (v) => (this.toolOpts.tntSize = v)
       );
+      addKey('遠隔起爆', this.toolOpts.tntKey, (v) => {
+        this.toolOpts.tntKey = v;
+        this._renderSubOptions();
+      });
+    } else if (t === 'laser') {
+      addKey('照射キー', this.toolOpts.laserKey, (v) => {
+        this.toolOpts.laserKey = v;
+        this._renderSubOptions();
+      });
     } else if (t === 'boom') {
       addRange('威力', 0.4, 3.0, 0.1, this.toolOpts.boomPower, (v) => `${v.toFixed(1)}x`, (v) => {
         this.toolOpts.boomPower = v;
@@ -867,7 +1043,7 @@ class KineticLabApp {
         this.toolOpts.pinBreakable = v;
       });
       if (this.toolOpts.pinBreakable) {
-        addRange('壊れる強さ', 4, 40, 1, this.toolOpts.pinBreakStrength, (v) => `${Math.round(v)}`, (v) => {
+        addRange('壊れる強さ', 0.2, 10.0, 0.2, this.toolOpts.pinBreakStrength, (v) => v.toFixed(1), (v) => {
           this.toolOpts.pinBreakStrength = v;
         });
       }
@@ -876,7 +1052,7 @@ class KineticLabApp {
         this.toolOpts.boltBreakable = v;
       });
       if (this.toolOpts.boltBreakable) {
-        addRange('壊れる強さ', 4, 40, 1, this.toolOpts.boltBreakStrength, (v) => `${Math.round(v)}`, (v) => {
+        addRange('壊れる強さ', 0.2, 10.0, 0.2, this.toolOpts.boltBreakStrength, (v) => v.toFixed(1), (v) => {
           this.toolOpts.boltBreakStrength = v;
         });
       }
@@ -941,7 +1117,7 @@ class KineticLabApp {
         );
       }
     } else if (t === 'gear') {
-      addRange('クリック歯数', 6, 36, 1, this.toolOpts.gearTeeth, (v) => `${v}枚`, (v) => {
+      addRange('クリック歯数', 6, 60, 1, this.toolOpts.gearTeeth, (v) => `${v}枚`, (v) => {
         this.toolOpts.gearTeeth = v;
       });
       addRange('回転速度', -12, 12, 0.5, this.toolOpts.gearSpeed, (v) => `${v.toFixed(1)}`, (v) => {
@@ -1017,16 +1193,45 @@ class KineticLabApp {
           this.toolOpts.spawnerInterval = v;
         });
       }
+      addKey('発射キー', this.toolOpts.spawnerKey, (v) => {
+        this.toolOpts.spawnerKey = v;
+        this._renderSubOptions();
+      });
+    } else if (t === 'thruster') {
+      addRange('推力', 150, 2600, 50, this.toolOpts.thrusterThrust, (v) => `${Math.round(v)}`, (v) => {
+        this.toolOpts.thrusterThrust = v;
+      });
+      addKey('噴射キー', this.toolOpts.thrusterKey, (v) => {
+        this.toolOpts.thrusterKey = v;
+        if (v) this.toolOpts.thrusterAlwaysOn = false;
+        this._renderSubOptions();
+      });
+      if (!this.toolOpts.thrusterKey) {
+        addToggle('常時噴射', this.toolOpts.thrusterAlwaysOn, (v) => {
+          this.toolOpts.thrusterAlwaysOn = v;
+        });
+      }
     } else if (t === 'car') {
       addChips(
-        '向き',
+        '操縦',
         [
-          { val: 1, label: '右へ走行' },
-          { val: -1, label: '左へ走行' },
+          { val: 'auto', label: '自動走行' },
+          { val: 'arrows', label: '矢印キー (←→↓)' },
         ],
-        this.toolOpts.carDir,
-        (v) => (this.toolOpts.carDir = v)
+        this.toolOpts.carDriveMode,
+        (v) => (this.toolOpts.carDriveMode = v)
       );
+      if (this.toolOpts.carDriveMode === 'auto') {
+        addChips(
+          '向き',
+          [
+            { val: 1, label: '右へ走行' },
+            { val: -1, label: '左へ走行' },
+          ],
+          this.toolOpts.carDir,
+          (v) => (this.toolOpts.carDir = v)
+        );
+      }
       addRange('速度', 4, 24, 1, this.toolOpts.carSpeed, (v) => `${v}`, (v) => {
         this.toolOpts.carSpeed = v;
       });
@@ -1049,6 +1254,7 @@ class KineticLabApp {
   }
 
   selectBody(body) {
+    this._cancelKeyRecording();
     if (body?.sb?.isBoundary) body = null;
     this.selectedConstraint = null;
     this.selectedBodies.clear();
@@ -1062,6 +1268,7 @@ class KineticLabApp {
   }
 
   selectBodies(bodies) {
+    this._cancelKeyRecording();
     this.selectedConstraint = null;
     this.selectedBodies.clear();
     for (const b of bodies) {
@@ -1074,6 +1281,7 @@ class KineticLabApp {
   }
 
   selectConstraint(constraint) {
+    this._cancelKeyRecording();
     this.selectedBodies.clear();
     this.selectedBody = null;
     this.selectedConstraint = constraint && !constraint._sbRemoved ? constraint : null;
@@ -1264,12 +1472,31 @@ class KineticLabApp {
             targetBody.sb.motorRadPerSec = v;
           }
         );
+        addToggleRow('軸ブレーキ', Boolean(targetBody.sb.motorBrake), (next) => {
+          targetBody.sb.motorBrake = next;
+        });
+        const addPinKey = (label, prop) => {
+          const row = document.createElement('div');
+          row.className = 'insp-row-inline';
+          row.innerHTML = `<span class="insp-label">${label}</span>`;
+          row.appendChild(
+            this._createKeybindControl(targetBody.sb[prop] || '', (code) => {
+              targetBody.sb[prop] = code;
+              this._renderInspector();
+              this._renderControlsHUD();
+            })
+          );
+          container.appendChild(row);
+        };
+        addPinKey('正転キー', 'keyForward');
+        addPinKey('逆転キー', 'keyReverse');
+        addPinKey('ブレーキキー', 'keyBrake');
       }
       addToggleRow('負荷で壊れる', Boolean(sb.breakable), (next) => {
         sb.breakable = next;
       });
       if (sb.breakable) {
-        addRangeRow('壊れる強さ', 4, 40, 1, sb.breakStretch ?? 14, (v) => `${Math.round(v)}`, (v) => {
+        addRangeRow('壊れる強さ', 0.2, 10.0, 0.2, sb.breakStretch ?? 1.6, (v) => v.toFixed(1), (v) => {
           sb.breakStretch = v;
         });
       }
@@ -1282,7 +1509,7 @@ class KineticLabApp {
         if (sb.companion?.sb) sb.companion.sb.breakable = next;
       });
       if (sb.breakable) {
-        addRangeRow('壊れる強さ', 4, 40, 1, sb.breakStretch ?? 14, (v) => `${Math.round(v)}`, (v) => {
+        addRangeRow('壊れる強さ', 0.2, 10.0, 0.2, sb.breakStretch ?? 1.6, (v) => v.toFixed(1), (v) => {
           sb.breakStretch = v;
           if (sb.companion?.sb) sb.companion.sb.breakStretch = v;
         });
@@ -1444,6 +1671,82 @@ class KineticLabApp {
       addBatchRange('一括 摩擦係数', 0, 1, 0.02, avgFric, (v) => v.toFixed(2), (v) => {
         for (const b of list) b.friction = v;
       });
+
+      // Batch Collision Layers (A/B/C/D)
+      const layerRow = document.createElement('div');
+      layerRow.className = 'insp-row-inline';
+      layerRow.innerHTML = '<span class="insp-label">衝突レイヤー</span>';
+      const lGrp = document.createElement('div');
+      lGrp.className = 'layer-group';
+      const labels = ['A', 'B', 'C', 'D'];
+      labels.forEach((lbl, idx) => {
+        const bit = 1 << idx;
+        const allOn = list.every((b) => ((b.sb.layerMask ?? 1) & bit) !== 0);
+        const lb = document.createElement('button');
+        lb.type = 'button';
+        lb.className = `layer-btn${allOn ? ' on' : ''}`;
+        lb.textContent = lbl;
+        lb.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          for (const b of list) {
+            const cur = b.sb.layerMask ?? 1;
+            const next = allOn ? cur & ~bit : cur | bit;
+            setBodyLayerMask(b, next);
+          }
+          this._renderInspector();
+        });
+        lGrp.appendChild(lb);
+      });
+      layerRow.appendChild(lGrp);
+      container.appendChild(layerRow);
+
+      // Batch Key Controls for groups containing wheels/gears or thrusters (e.g. Cars / Rockets!)
+      const driveBodies = list.filter((b) => b.sb?.kind === 'wheel' || b.sb?.kind === 'gear');
+      const thrusterBodies = list.filter((b) => b.sb?.kind === 'thruster');
+      if (driveBodies.length > 0 || thrusterBodies.length > 0) {
+        const sec = document.createElement('div');
+        sec.className = 'insp-section-title';
+        sec.textContent = '操縦キー（一括設定）';
+        container.appendChild(sec);
+
+        const addBatchKey = (label, targets, prop) => {
+          const row = document.createElement('div');
+          row.className = 'insp-row-inline';
+          row.innerHTML = `<span class="insp-label">${label}</span>`;
+          const cur = targets[0]?.sb?.[prop] || '';
+          row.appendChild(
+            this._createKeybindControl(cur, (code) => {
+              for (const t of targets) {
+                t.sb[prop] = code;
+                if (prop === 'keyActivate' && code && t.sb.kind === 'thruster') {
+                  t.sb.alwaysOn = false;
+                }
+              }
+              this._renderInspector();
+              this._renderControlsHUD();
+            })
+          );
+          container.appendChild(row);
+        };
+
+        if (driveBodies.length > 0) {
+          const avgSpd =
+            driveBodies.reduce((s, b) => s + Math.abs(b.sb.motorRadPerSec || 0), 0) / driveBodies.length;
+          addBatchRange('一括 モーター速度', 0, 24, 0.5, avgSpd || 12, (v) => `${v.toFixed(1)}`, (v) => {
+            for (const d of driveBodies) {
+              const sign = d.sb.motorRadPerSec < 0 && !d.sb.keyForward && !d.sb.keyReverse ? -1 : 1;
+              d.sb.motorRadPerSec = sign * v;
+            }
+          });
+          addBatchKey('前進 / 正転', driveBodies, 'keyForward');
+          addBatchKey('後退 / 逆転', driveBodies, 'keyReverse');
+          addBatchKey('ブレーキ', driveBodies, 'keyBrake');
+        }
+        if (thrusterBodies.length > 0) {
+          addBatchKey('スラスター噴射', thrusterBodies, 'keyActivate');
+        }
+      }
       return;
     }
 
@@ -1502,6 +1805,27 @@ class KineticLabApp {
       container.appendChild(row);
     };
 
+    const addSection = (title) => {
+      const sec = document.createElement('div');
+      sec.className = 'insp-section-title';
+      sec.textContent = title;
+      container.appendChild(sec);
+    };
+
+    const addKeyRow = (label, currentCode, onChange) => {
+      const row = document.createElement('div');
+      row.className = 'insp-row-inline';
+      row.innerHTML = `<span class="insp-label">${label}</span>`;
+      row.appendChild(
+        this._createKeybindControl(currentCode || '', (code) => {
+          onChange(code);
+          this._renderInspector();
+          this._renderControlsHUD();
+        })
+      );
+      container.appendChild(row);
+    };
+
     if (sb.groupId) {
       const members = this._getGroupMembers(sb.groupId);
       if (members.length > 1) {
@@ -1522,10 +1846,13 @@ class KineticLabApp {
       }
     }
 
-    // Static / Dynamic lock (skip gears since gears use center axle)
-    if (sb.kind !== 'gear' && sb.kind !== 'blackhole' && sb.kind !== 'spawner') {
+    // Static / Dynamic lock (skip gears & blackholes; spawners can be unfrozen for vehicle cannons!)
+    if (sb.kind !== 'gear' && sb.kind !== 'blackhole') {
       addToggleRow('空間に固定 (Static)', body.isStatic, (next) => {
         Body.setStatic(body, next);
+        if (sb.kind === 'spawner') {
+          body.isSensor = next;
+        }
       });
     }
 
@@ -1563,7 +1890,97 @@ class KineticLabApp {
       });
     }
 
-    // Gizmo-specific parameters (motor speed also available on any dynamic body mounted on an axle pin!)
+    // Algodoo-style Collision Layers (A / B / C / D): objects sharing >=1 layer collide
+    if (!body.isSensor) {
+      const layerRow = document.createElement('div');
+      layerRow.className = 'insp-row-inline';
+      layerRow.innerHTML = '<span class="insp-label">衝突レイヤー</span>';
+      const lGrp = document.createElement('div');
+      lGrp.className = 'layer-group';
+      ['A', 'B', 'C', 'D'].forEach((lbl, idx) => {
+        const bit = 1 << idx;
+        const isOn = ((sb.layerMask ?? 1) & bit) !== 0;
+        const lb = document.createElement('button');
+        lb.type = 'button';
+        lb.className = `layer-btn${isOn ? ' on' : ''}`;
+        lb.textContent = lbl;
+        lb.title = `衝突レイヤー ${lbl}（共通レイヤーを持つ物体同士が衝突）`;
+        lb.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          const cur = sb.layerMask ?? 1;
+          setBodyLayerMask(body, isOn ? cur & ~bit : cur | bit);
+          this._renderInspector();
+        });
+        lGrp.appendChild(lb);
+      });
+      layerRow.appendChild(lGrp);
+      container.appendChild(layerRow);
+    }
+
+    // Direct Velocity X / Y (px/s) & Angular Velocity (rad/s) display & editor for dynamic bodies
+    if (!body.isStatic && !body.isSensor) {
+      const velWrap = document.createElement('div');
+      velWrap.className = 'insp-row';
+      const velHead = document.createElement('div');
+      velHead.className = 'insp-row-inline';
+      velHead.innerHTML = '<span class="insp-label">速度 / 回転速度</span>';
+      const stopBtn = document.createElement('button');
+      stopBtn.type = 'button';
+      stopBtn.className = 'insp-toggle';
+      stopBtn.textContent = '静止 (0)';
+      stopBtn.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        Body.setVelocity(body, { x: 0, y: 0 });
+        Body.setAngularVelocity(body, 0);
+        this._renderInspector();
+      });
+      velHead.appendChild(stopBtn);
+      velWrap.appendChild(velHead);
+
+      const grid = document.createElement('div');
+      grid.className = 'vel-grid';
+
+      const makeVelInput = (idKey, lblText, initVal, onCommit) => {
+        const cell = document.createElement('div');
+        cell.className = 'vel-field';
+        const l = document.createElement('label');
+        l.textContent = lblText;
+        const inp = document.createElement('input');
+        inp.type = 'number';
+        inp.step = idKey === 'omega' ? '0.5' : '20';
+        inp.className = 'insp-num-input';
+        inp.dataset.velKey = idKey;
+        inp.value = initVal;
+        inp.addEventListener('change', () => {
+          const v = parseFloat(inp.value);
+          if (Number.isFinite(v)) onCommit(v);
+        });
+        cell.appendChild(l);
+        cell.appendChild(inp);
+        grid.appendChild(cell);
+      };
+
+      const vxPx = Math.round(body.velocity.x * FIXED_HZ);
+      const vyPx = Math.round(body.velocity.y * FIXED_HZ);
+      const omegaRad = (body.angularVelocity * FIXED_HZ).toFixed(1);
+
+      makeVelInput('vx', 'X (px/s)', vxPx, (v) => {
+        Body.setVelocity(body, { x: v / FIXED_HZ, y: body.velocity.y });
+      });
+      makeVelInput('vy', 'Y (px/s)', vyPx, (v) => {
+        Body.setVelocity(body, { x: body.velocity.x, y: v / FIXED_HZ });
+      });
+      makeVelInput('omega', '回転 (r/s)', omegaRad, (v) => {
+        Body.setAngularVelocity(body, v / FIXED_HZ);
+      });
+
+      velWrap.appendChild(grid);
+      container.appendChild(velWrap);
+    }
+
+    // Gizmo-specific parameters (motor speed & brake available on any dynamic body mounted on an axle pin)
     const hasAxlePin =
       !body.isStatic &&
       Composite.allConstraints(this.engine.world).some(
@@ -1573,8 +1990,8 @@ class KineticLabApp {
     if (sb.kind === 'gear' || sb.kind === 'wheel' || hasAxlePin) {
       addRangeRow(
         '軸モーター速度',
-        -16,
-        16,
+        -24,
+        24,
         0.5,
         sb.motorRadPerSec || 0,
         (v) => `${v.toFixed(1)} rad/s`,
@@ -1582,6 +1999,43 @@ class KineticLabApp {
           sb.motorRadPerSec = v;
         }
       );
+      addToggleRow('軸ブレーキ', Boolean(sb.motorBrake), (next) => {
+        sb.motorBrake = next;
+      });
+      addSection('キー操作');
+      addKeyRow(sb.kind === 'wheel' ? '前進キー' : '正転キー', sb.keyForward, (code) => {
+        sb.keyForward = code;
+      });
+      addKeyRow(sb.kind === 'wheel' ? '後退キー' : '逆転キー', sb.keyReverse, (code) => {
+        sb.keyReverse = code;
+      });
+      addKeyRow('ブレーキキー', sb.keyBrake, (code) => {
+        sb.keyBrake = code;
+      });
+    }
+
+    if (sb.kind === 'thruster') {
+      addRangeRow(
+        '推力 (スラスト)',
+        150,
+        2600,
+        50,
+        sb.thrust ?? 900,
+        (v) => `${Math.round(v)}`,
+        (v) => {
+          sb.thrust = v;
+        }
+      );
+      addSection('キー操作');
+      addKeyRow('噴射キー', sb.keyActivate, (code) => {
+        sb.keyActivate = code;
+        if (code) sb.alwaysOn = false;
+      });
+      if (!sb.keyActivate) {
+        addToggleRow('常時噴射', Boolean(sb.alwaysOn), (next) => {
+          sb.alwaysOn = next;
+        });
+      }
     }
 
     if (sb.kind === 'conveyor') {
@@ -1596,6 +2050,13 @@ class KineticLabApp {
           sb.conveyorSpeed = v;
         }
       );
+      addSection('キー操作');
+      addKeyRow('順送キー', sb.keyForward, (code) => {
+        sb.keyForward = code;
+      });
+      addKeyRow('逆送キー', sb.keyReverse, (code) => {
+        sb.keyReverse = code;
+      });
     }
 
     if (sb.kind === 'bouncer') {
@@ -1613,8 +2074,14 @@ class KineticLabApp {
     }
 
     if (sb.kind === 'laser') {
-      addToggleRow('レーザー照射', sb.laserActive, (next) => {
-        sb.laserActive = next;
+      if (!sb.keyActivate) {
+        addToggleRow('レーザー照射', sb.laserActive, (next) => {
+          sb.laserActive = next;
+        });
+      }
+      addSection('キー操作');
+      addKeyRow('照射キー', sb.keyActivate, (code) => {
+        sb.keyActivate = code;
       });
     }
 
@@ -1642,6 +2109,10 @@ class KineticLabApp {
           sb.blastRadius = v;
         }
       );
+      addSection('キー操作');
+      addKeyRow('遠隔起爆キー', sb.keyActivate, (code) => {
+        sb.keyActivate = code;
+      });
     }
 
     if (sb.kind === 'bomb') {
@@ -1725,6 +2196,10 @@ class KineticLabApp {
           sb.pullAccel = (sb.gravityMode === 'repel' ? -1 : 1) * v;
         }
       );
+      addSection('キー操作');
+      addKeyRow('発動キー', sb.keyActivate, (code) => {
+        sb.keyActivate = code;
+      });
     }
 
     if (sb.kind === 'spawner') {
@@ -1812,6 +2287,10 @@ class KineticLabApp {
           }
         );
       }
+      addSection('キー操作');
+      addKeyRow('発射キー', sb.keyActivate, (code) => {
+        sb.keyActivate = code;
+      });
     }
   }
 
@@ -1829,6 +2308,7 @@ class KineticLabApp {
         this.vfx.spawnRing(c.position.x, c.position.y, '#38bdf8', 24);
       }
       this.selectBodies(copies);
+      this._renderControlsHUD();
       if (copies.length > 1) {
         this.showToast(`${copies.length}個の物体を複製しました`);
       }
@@ -1842,6 +2322,7 @@ class KineticLabApp {
       this.sim.removeConstraintSafely(c);
       this.sound.playSnap();
       this._renderInspector();
+      this._renderControlsHUD();
       this.showToast('制約を削除しました');
       return;
     }
@@ -1851,6 +2332,7 @@ class KineticLabApp {
     for (const b of list) {
       this.sim.removeBodySafely(b);
     }
+    this._renderControlsHUD();
     this.sound.playClick();
     if (list.length > 1) {
       this.showToast(`${list.length}個の物体を削除しました`);
@@ -1940,6 +2422,10 @@ class KineticLabApp {
 
   togglePause() {
     this.paused = !this.paused;
+    if (this.paused) {
+      this.sim.clearKeys();
+      this._updateControlsHUDPressed();
+    }
     const btn = document.getElementById('btn-play-pause');
     btn.classList.toggle('paused', this.paused);
     document.getElementById('play-icon').innerHTML = this.paused ? ICONS.play : ICONS.pause;
@@ -1986,17 +2472,20 @@ class KineticLabApp {
 
   loadStage(presetId, notify = true) {
     this.currentPreset = presetId;
+    this._cancelKeyRecording();
     this._releaseGrab();
     this.selectBody(null);
     this.accumulator = 0;
     Composite.clear(this.engine.world, false);
     this.water.clear();
     this.vfx.clear();
+    this.sim.clearKeys();
     this.sim.resetStats();
 
     this.sim.boundaries = createArenaBoundaries(this.engine.world, ARENA_W, ARENA_H);
     loadPreset(this.engine.world, presetId, ARENA_W, ARENA_H, this.water);
     this._updateHUD();
+    this._renderControlsHUD();
 
     if (notify) {
       const meta = PRESETS.find((p) => p.id === presetId);
@@ -2042,12 +2531,48 @@ class KineticLabApp {
 
   _bindInputs() {
     this._bindFavDragEvents();
+    window.addEventListener('pointerdown', (e) => {
+      if (this.recordingKey && !e.target.closest('.key-btn')) {
+        this._cancelKeyRecording();
+      }
+    });
     window.addEventListener('blur', () => {
       this.shiftDown = false;
+      this.sim.clearKeys();
+      this._updateControlsHUDPressed();
     });
     window.addEventListener('keydown', (e) => {
+      // 1-click keybind recorder takes top priority!
+      if (this.recordingKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.code === 'Escape') {
+          this._cancelKeyRecording();
+          this.showToast('キー割当をキャンセルしました');
+          return;
+        }
+        const { onChange } = this.recordingKey;
+        this.recordingKey = null;
+        this.sound.unlock();
+        this.sound.playAttach();
+        onChange(e.code);
+        this._renderControlsHUD();
+        this.showToast(`キー設定: [${formatKeyCode(e.code)}]`);
+        return;
+      }
+
       if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
       if (e.key === 'Shift') this.shiftDown = true;
+
+      // Shortcut conflict protection: while simulation is running, keys bound to scene gizmos
+      // pilot the gizmos instead of triggering editor hotkeys (D/R/V/G/E/1-6/Space etc.)!
+      if (!this.paused && this.sim.getBoundKeySummary().has(e.code)) {
+        e.preventDefault();
+        this.sound.unlock();
+        this.sim.setKeyState(e.code, true);
+        this._updateControlsHUDPressed();
+        return;
+      }
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -2092,6 +2617,10 @@ class KineticLabApp {
 
     window.addEventListener('keyup', (e) => {
       if (e.key === 'Shift') this.shiftDown = false;
+      if (this.sim.activeKeys.has(e.code)) {
+        this.sim.setKeyState(e.code, false);
+        this._updateControlsHUDPressed();
+      }
     });
 
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -2327,6 +2856,7 @@ class KineticLabApp {
       this._releaseGrab();
       this.dragStartWorld = null;
       this.dragStartBody = null;
+      this.thrusterHostBody = null;
       this.beltStartGear = null;
     };
 
@@ -2364,7 +2894,7 @@ class KineticLabApp {
     }
 
     // Holding Shift while dragging beams/gizmos snaps angle cleanly to 15-degree increments!
-    if (['wall', 'conveyor', 'bouncer', 'void', 'laser', 'spawner'].includes(tool)) {
+    if (['wall', 'conveyor', 'bouncer', 'void', 'laser', 'spawner', 'thruster'].includes(tool)) {
       const dist = Math.hypot(dx, dy);
       if (dist < 4) return { pt: rawEnd, constrained: false };
       const step = Math.PI / 12; // 15 degrees
@@ -2471,6 +3001,7 @@ class KineticLabApp {
         this.sound.playClick();
       }
       this.sim.removeBodySafely(target);
+      this._renderControlsHUD();
       return;
     }
 
@@ -2607,6 +3138,13 @@ class KineticLabApp {
         this.dragStartBody = g;
         return;
       }
+      if (tool === 'thruster') {
+        const host = this._queryBodyAt(pt, false);
+        this.thrusterHostBody = host;
+        this.dragStartWorld = host ? { x: pt.x, y: pt.y } : this._snapPt(pt);
+        this.dragStartBody = host;
+        return;
+      }
       const bodyUnder = tool === 'spring' || tool === 'rope' ? this._queryBodyAt(pt, false) : null;
       const startPt = bodyUnder ? { x: pt.x, y: pt.y } : this._snapPt(pt);
       this.dragStartWorld = startPt;
@@ -2723,21 +3261,21 @@ class KineticLabApp {
     if (tool === 'ball' || tool === 'metalBall' || tool === 'gear') {
       const isDrag = dist > 12;
       if (tool === 'ball') {
-        const r = isDrag ? Math.max(10, Math.min(130, dist)) : 22;
+        const r = isDrag ? Math.max(10, Math.min(400, dist)) : 22;
         Composite.add(
           this.engine.world,
           createSuperBall(start.x, start.y, r, { restitution: this.toolOpts.ballRestitution })
         );
       } else if (tool === 'metalBall') {
-        const r = isDrag ? Math.max(10, Math.min(130, dist)) : 26;
+        const r = isDrag ? Math.max(10, Math.min(400, dist)) : 26;
         Composite.add(
           this.engine.world,
           createHeavyBall(start.x, start.y, r, { restitution: this.toolOpts.metalBallRestitution })
         );
       } else {
-        // Constant-module gear: drag sets radius -> tooth count adapts automatically while tooth size stays constant!
+        // Constant-module gear up to 100 teeth (~R=455px)!
         if (isDrag) {
-          const r = Math.max(24, Math.min(220, dist));
+          const r = Math.max(24, Math.min(455, dist));
           createGear(this.engine.world, start.x, start.y, r, null, this.toolOpts.gearSpeed);
         } else {
           createGear(this.engine.world, start.x, start.y, 48, this.toolOpts.gearTeeth, this.toolOpts.gearSpeed);
@@ -2796,9 +3334,35 @@ class KineticLabApp {
     }
 
     if (tool === 'laser') {
-      Composite.add(this.engine.world, createLaserEmitter(start.x, start.y, angle));
+      Composite.add(
+        this.engine.world,
+        createLaserEmitter(start.x, start.y, angle, {
+          keyActivate: this.toolOpts.laserKey,
+        })
+      );
       this.sound.playSpawn();
       this.vfx.spawnRing(start.x, start.y, '#ff2e63', 34);
+      this._renderControlsHUD();
+      return;
+    }
+
+    if (tool === 'thruster') {
+      const dir = dist > 10 ? angle : -Math.PI / 2;
+      const host = this.thrusterHostBody && !this.thrusterHostBody.sb?._removed ? this.thrusterHostBody : null;
+      createThruster(this.engine.world, start.x, start.y, dir, {
+        hostBody: host,
+        thrust: this.toolOpts.thrusterThrust,
+        alwaysOn: this.toolOpts.thrusterKey ? false : this.toolOpts.thrusterAlwaysOn,
+        keyActivate: this.toolOpts.thrusterKey,
+      });
+      this.sound.playAttach();
+      this.vfx.spawnRing(start.x, start.y, '#fb923c', 32);
+      if (host) {
+        this.showToast(`スラスターを ${host.sb?.label || '物体'} に溶接取付しました`);
+      } else {
+        this.showToast('スラスターを配置しました');
+      }
+      this._renderControlsHUD();
       return;
     }
 
@@ -2812,10 +3376,12 @@ class KineticLabApp {
           launchSpeed: this.toolOpts.spawnerLaunchSpeed,
           waterAmount: this.toolOpts.spawnerWaterAmount,
           waterRadius: this.toolOpts.waterRadius,
+          keyActivate: this.toolOpts.spawnerKey,
         })
       );
       this.sound.playSpawn();
       this.vfx.spawnRing(start.x, start.y, '#818cf8', 34);
+      this._renderControlsHUD();
     }
   }
 
@@ -2831,8 +3397,10 @@ class KineticLabApp {
           createTNT(pt.x, pt.y, this.toolOpts.tntSize, {
             power: this.toolOpts.tntPower,
             radius: this.toolOpts.tntRadius,
+            keyActivate: this.toolOpts.tntKey,
           })
         );
+        this._renderControlsHUD();
         break;
       case 'bomb':
         Composite.add(
@@ -2863,7 +3431,17 @@ class KineticLabApp {
         createRagdoll(world, pt.x, pt.y, 0.95);
         break;
       case 'car':
-        createCar(world, pt.x, pt.y, this.toolOpts.carDir, this.toolOpts.carSpeed);
+        createCar(
+          world,
+          pt.x,
+          pt.y,
+          this.toolOpts.carDir,
+          this.toolOpts.carSpeed,
+          this.toolOpts.carDriveMode === 'arrows'
+            ? { keyForward: 'ArrowRight', keyReverse: 'ArrowLeft', keyBrake: 'ArrowDown' }
+            : {}
+        );
+        this._renderControlsHUD();
         break;
       default:
         return;
@@ -2885,6 +3463,7 @@ class KineticLabApp {
       this._updateHUD();
       if (this.selectedConstraint || this.selectedBodies.size > 0) {
         this._pruneSelectedBodies();
+        this._syncLiveVelocityReadout();
       }
     }
 
@@ -2912,15 +3491,14 @@ class KineticLabApp {
     // Deterministic fixed-timestep accumulator (always 120Hz = 8.333ms per step!)
     if (!this.paused && this.vfx.hitstopTimer <= 0) {
       this.accumulator += rawDt * this.timeScale;
-      // Cap catch-up substeps to avoid spiral of death on background tabs
       let steps = 0;
-      while (this.accumulator >= FIXED_DT && steps < 8) {
+      while (this.accumulator >= FIXED_DT && steps < 12) {
         Engine.update(this.engine, FIXED_MS);
         this.sim.update(FIXED_DT);
         this.accumulator -= FIXED_DT;
         steps++;
       }
-      if (steps >= 8) this.accumulator = 0;
+      if (steps >= 12) this.accumulator = 0;
     } else if (this.paused) {
       this.sim.computeLaserPreview();
     }
@@ -2964,6 +3542,7 @@ class KineticLabApp {
       beltStartGear: this.beltStartGear,
       beltEndGear,
       beltToothed: this.toolOpts.beltToothed,
+      thrusterHostBody: this.isPointerDown && this.activeTool === 'thruster' ? this.thrusterHostBody : null,
       dragPreview:
         this.isPointerDown && this.dragStartWorld
           ? { start: this.dragStartWorld, end: constrainedRes.pt, tool: this.activeTool }
@@ -2974,9 +3553,21 @@ class KineticLabApp {
     requestAnimationFrame((t) => this._loop(t));
   }
 
+  _syncLiveVelocityReadout() {
+    const b = this.selectedBody;
+    if (!b || b.isStatic || b.isSensor || b.sb?._removed) return;
+    const vxEl = document.querySelector('#insp-body input[data-vel-key="vx"]');
+    const vyEl = document.querySelector('#insp-body input[data-vel-key="vy"]');
+    const omEl = document.querySelector('#insp-body input[data-vel-key="omega"]');
+    if (vxEl && document.activeElement !== vxEl) vxEl.value = Math.round(b.velocity.x * FIXED_HZ);
+    if (vyEl && document.activeElement !== vyEl) vyEl.value = Math.round(b.velocity.y * FIXED_HZ);
+    if (omEl && document.activeElement !== omEl) omEl.value = (b.angularVelocity * FIXED_HZ).toFixed(1);
+  }
+
   _updateHUD() {
     document.getElementById('hud-fps').textContent = this.currentFps;
     document.getElementById('hud-bodies').textContent = this.sim.getDynamicBodyCount();
+    this._renderControlsHUD();
   }
 }
 

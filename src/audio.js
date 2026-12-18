@@ -8,6 +8,7 @@ export class SoundEngine {
     this.noiseBuffer = null;
     this.lastImpactTime = 0;
     this.lastLaserTime = 0;
+    this.lastThrusterTime = 0;
     this.activeVoices = 0;
     this.maxVoices = 24;
   }
@@ -281,6 +282,33 @@ export class SoundEngine {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.075);
+  }
+
+  playThrusterTick(power = 1.0) {
+    if (!this._canPlay() || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastThrusterTime < 0.065) return;
+    this.lastThrusterTime = now;
+    this._trackVoice(0.11);
+
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(340 + Math.random() * 140, now);
+    bp.Q.value = 0.8;
+
+    const gain = this.ctx.createGain();
+    const vol = Math.min(0.22, 0.12 * Math.max(0.4, power));
+    gain.gain.setValueAtTime(0.01, now);
+    gain.gain.linearRampToValueAtTime(vol, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+
+    noise.connect(bp);
+    bp.connect(gain);
+    gain.connect(this.masterGain);
+    noise.start(now);
+    noise.stop(now + 0.105);
   }
 
   playSpawn() {

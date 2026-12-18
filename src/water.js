@@ -152,7 +152,7 @@ export class WaterSystem {
 
     for (let bi = 0; bi < bodies.length; bi++) {
       const b = bodies[bi];
-      if (b.sb?.kind === 'blackhole') {
+      if (b.sb?.kind === 'blackhole' && b.sb.isFiring !== false) {
         const hx = b.position.x;
         const hy = b.position.y;
         const maxR = b.sb.pullRadius;
@@ -426,11 +426,14 @@ export class WaterSystem {
         if (sb.kind === 'conveyor') {
           p.x += nx * pen;
           p.y += ny * pen;
-          const dirX = Math.cos(body.angle);
-          const dirY = Math.sin(body.angle);
-          const beltPxPerSec = sb.conveyorSpeed * 60;
-          p.px -= dirX * beltPxPerSec * dt * 0.14;
-          p.py -= dirY * beltPxPerSec * dt * 0.14;
+          const eff = sb.activeSpeed ?? sb.conveyorSpeed;
+          if (Math.abs(eff) > 0.01) {
+            const dirX = Math.cos(body.angle);
+            const dirY = Math.sin(body.angle);
+            const beltPxPerSec = eff * 60;
+            p.px -= dirX * beltPxPerSec * dt * 0.14;
+            p.py -= dirY * beltPxPerSec * dt * 0.14;
+          }
           continue;
         }
 

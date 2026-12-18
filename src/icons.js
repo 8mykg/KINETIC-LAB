@@ -57,6 +57,7 @@ export const ICONS = {
   bouncer: svg('<rect x="3" y="14" width="18" height="6" rx="2"/><polyline points="8 10 12 5 16 10"/><line x1="12" y1="5" x2="12" y2="12"/>'),
   spawner: svg('<rect x="3" y="5" width="13" height="14" rx="2"/><polyline points="16 9 21 12 16 15"/><line x1="7" y1="12" x2="12" y2="12"/><line x1="9.5" y1="9.5" x2="9.5" y2="14.5"/>'),
   void: svg('<rect x="3" y="6" width="18" height="12" rx="2.5" stroke-dasharray="3 2"/><line x1="9" y1="9.5" x2="15" y2="14.5"/><line x1="15" y1="9.5" x2="9" y2="14.5"/>'),
+  thruster: svg('<path d="M9 6h6l2 5-1.5 5h-7L7 11l2-5z"/><path d="M10 16l-1 4 3-2 3 2-1-4"/><line x1="12" y1="2.5" x2="12" y2="6"/>'),
   ragdoll: svg('<circle cx="12" cy="5" r="2.5"/><line x1="12" y1="7.5" x2="12" y2="14.5"/><line x1="7" y1="10.5" x2="17" y2="10.5"/><line x1="12" y1="14.5" x2="8.5" y2="21"/><line x1="12" y1="14.5" x2="15.5" y2="21"/>'),
   car: svg('<path d="M4 14l2-5h10l3 5v3H4v-3z"/><circle cx="7.5" cy="17.5" r="2.2"/><circle cx="16.5" cy="17.5" r="2.2"/>'),
 };

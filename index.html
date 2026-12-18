@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
-  <link rel="stylesheet" href="./style.css?v=5" />
+  <link rel="stylesheet" href="./style.css?v=9" />
 </head>
 <body>
   <canvas id="sandbox-canvas"></canvas>
@@ -26,11 +26,9 @@
 
       <button id="btn-step" class="ctrl-btn icon-only" title="1ステップ進める (.)"></button>
 
-      <div class="segmented" title="シミュレーション再生速度（物理精度は120Hz固定）">
-        <button class="seg-btn" data-speed="0.1">0.1x</button>
-        <button class="seg-btn" data-speed="0.25">0.25x</button>
-        <button class="seg-btn" data-speed="0.5">0.5x</button>
-        <button class="seg-btn active" data-speed="1">1x</button>
+      <div class="speed-control" title="シミュレーション速度 (0.05x〜2.00x / 120Hz固定物理)">
+        <input id="speed-slider" class="speed-slider" type="range" min="0.05" max="2.0" step="0.05" value="1.0" />
+        <button id="btn-speed-reset" class="speed-badge" type="button" title="クリックで 1.00x に戻す">1.00x</button>
       </div>
 
       <button id="btn-gravity" class="ctrl-btn" title="重力設定（プリセット＆スライダー）" aria-expanded="false">
@@ -50,7 +48,7 @@
 
     <div class="preset-controls">
       <select id="preset-select" class="preset-select" title="シーン / サンプル選択"></select>
-      <button id="btn-reload" class="ctrl-btn" title="現在のシーンをリセット (R)">
+      <button id="btn-reload" class="ctrl-btn" title="選択中のサンプル/シーンを初期状態からやり直す (R)">
         <span id="reload-icon" class="icon-slot"></span>
         <span>リセット</span>
       </button>
@@ -142,6 +140,12 @@
     </div>
   </div>
 
+  <!-- Live Bound-Keys Control HUD (Bottom Left, shown when any gizmo has a key binding) -->
+  <aside id="controls-hud" class="controls-hud glass-panel hidden" aria-label="操縦キー一覧">
+    <div class="controls-hud-title">操縦キー</div>
+    <div id="controls-hud-list" class="controls-hud-list"></div>
+  </aside>
+
   <!-- Controls Help Pill (Bottom Right) -->
   <div class="help-pill glass-panel">
     <span><kbd>V</kbd> 選択 / 掴む　<kbd>1-6</kbd> お気に入り</span>
@@ -158,17 +162,17 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/audio.js": "./src/audio.js?v=5",
-      "./src/entities.js": "./src/entities.js?v=5",
-      "./src/icons.js": "./src/icons.js?v=5",
-      "./src/presets.js": "./src/presets.js?v=5",
-      "./src/renderer.js": "./src/renderer.js?v=5",
-      "./src/simulation.js": "./src/simulation.js?v=5",
-      "./src/vfx.js": "./src/vfx.js?v=5",
-      "./src/water.js": "./src/water.js?v=5"
+      "./src/audio.js": "./src/audio.js?v=9",
+      "./src/entities.js": "./src/entities.js?v=9",
+      "./src/icons.js": "./src/icons.js?v=9",
+      "./src/presets.js": "./src/presets.js?v=9",
+      "./src/renderer.js": "./src/renderer.js?v=9",
+      "./src/simulation.js": "./src/simulation.js?v=9",
+      "./src/vfx.js": "./src/vfx.js?v=9",
+      "./src/water.js": "./src/water.js?v=9"
     }
   }
   </script>
-  <script type="module" src="./src/main.js?v=5"></script>
+  <script type="module" src="./src/main.js?v=9"></script>
 </body>
 </html>

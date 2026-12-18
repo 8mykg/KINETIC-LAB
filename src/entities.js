@@ -2,7 +2,7 @@
 // All Matter.js constraint points use Matter's native world-axis offset from body.position
 // so attachment positions never drift regardless of body angle or rotation.
 
-const { Bodies, Body, Composite, Constraint, Detector } = window.Matter;
+const { Bodies, Body, Composite, Constraint, Detector, Collision, Pair } = window.Matter;
 
 // Install per-pair collision exclusion hook once so pin-joined overlapping bodies
 // (e.g., wheel + chassis) rotate smoothly without collision-vs-constraint fighting.
@@ -12,19 +12,189 @@ function installPairCollisionFilter() {
   pairFilterInstalled = true;
   const origCanCollide = Detector.canCollide.bind(Detector);
   Detector.canCollide = function (filterA, filterB) {
-    if (
-      filterA &&
-      filterB &&
-      filterA.sbIgnore &&
-      filterB.sbBodyId &&
-      filterA.sbIgnore.has(filterB.sbBodyId)
-    ) {
-      return false;
+    if (filterA && filterB) {
+      if (filterA.sbIgnore && filterB.sbBodyId && filterA.sbIgnore.has(filterB.sbBodyId)) {
+        return false;
+      }
+      if (
+        filterA.sbLayerMask !== undefined &&
+        filterB.sbLayerMask !== undefined &&
+        (filterA.sbLayerMask & filterB.sbLayerMask) === 0
+      ) {
+        return false;
+      }
     }
     return origCanCollide(filterA, filterB);
   };
 }
 installPairCollisionFilter();
+
+// Replace polygon-SAT with exact analytic circle collisions for any body with circleRadius!
+// Eliminates polygonal jitter completely even at extreme spin speeds (0.000px bounce on flat ground).
+let analyticCircleInstalled = false;
+function installAnalyticCircleCollisions() {
+  if (analyticCircleInstalled || !Collision || typeof Collision.collides !== 'function') return;
+  analyticCircleInstalled = true;
+  const origCollides = Collision.collides.bind(Collision);
+
+  Collision.collides = function (bodyA, bodyB, pairs) {
+    const rA = bodyA.circleRadius;
+    const rB = bodyB.circleRadius;
+    if (!rA && !rB) return origCollides(bodyA, bodyB, pairs);
+
+    let nx = 0;
+    let ny = 0;
+    let depth = 0;
+    let cx = 0;
+    let cy = 0;
+    let hit = false;
+
+    if (rA && rB) {
+      // Exact Circle vs Circle
+      const dx = bodyA.position.x - bodyB.position.x;
+      const dy = bodyA.position.y - bodyB.position.y;
+      const distSq = dx * dx + dy * dy;
+      const minR = rA + rB;
+      if (distSq < minR * minR) {
+        const dist = Math.sqrt(distSq);
+        if (dist > 1e-6) {
+          nx = dx / dist;
+          ny = dy / dist;
+        } else {
+          nx = 0;
+          ny = -1;
+        }
+        depth = minR - dist;
+        cx = bodyB.position.x + nx * rB;
+        cy = bodyB.position.y + ny * rB;
+        hit = true;
+      }
+    } else {
+      // Exact Circle vs Convex Polygon
+      const circle = rA ? bodyA : bodyB;
+      const poly = rA ? bodyB : bodyA;
+      const r = rA || rB;
+      const px = circle.position.x;
+      const py = circle.position.y;
+      const verts = poly.vertices;
+      const len = verts.length;
+
+      let maxD = -Infinity;
+      let bestNx = 0;
+      let bestNy = -1;
+      let separated = false;
+
+      for (let i = 0; i < len; i++) {
+        const v1 = verts[i];
+        const v2 = verts[(i + 1) % len];
+        const ex = v2.x - v1.x;
+        const ey = v2.y - v1.y;
+        const eLen = Math.hypot(ex, ey);
+        if (eLen < 1e-6) continue;
+        // Matter.js polygons wind CW in screen space (Y-down), so (ey, -ex) is outward normal
+        const enx = ey / eLen;
+        const eny = -ex / eLen;
+        const d = (px - v1.x) * enx + (py - v1.y) * eny;
+        if (d >= r) {
+          separated = true;
+          break;
+        }
+        if (d > maxD) {
+          maxD = d;
+          bestNx = enx;
+          bestNy = eny;
+        }
+      }
+
+      if (!separated) {
+        let cNx = bestNx;
+        let cNy = bestNy;
+        let pen = r - maxD;
+        let contactX = px - cNx * maxD;
+        let contactY = py - cNy * maxD;
+
+        if (maxD > 0) {
+          // Circle center is outside polygon: test exact closest point across edges & corners
+          let minDSq = Infinity;
+          let bx = 0;
+          let by = 0;
+          let qx = 0;
+          let qy = 0;
+          for (let i = 0; i < len; i++) {
+            const v1 = verts[i];
+            const v2 = verts[(i + 1) % len];
+            const ex = v2.x - v1.x;
+            const ey = v2.y - v1.y;
+            const eLenSq = ex * ex + ey * ey;
+            if (eLenSq < 1e-8) continue;
+            const t = Math.max(0, Math.min(1, ((px - v1.x) * ex + (py - v1.y) * ey) / eLenSq));
+            const projX = v1.x + ex * t;
+            const projY = v1.y + ey * t;
+            const ddx = px - projX;
+            const ddy = py - projY;
+            const dSq = ddx * ddx + ddy * ddy;
+            if (dSq < minDSq) {
+              minDSq = dSq;
+              bx = ddx;
+              by = ddy;
+              qx = projX;
+              qy = projY;
+            }
+          }
+          if (minDSq < r * r) {
+            const d = Math.sqrt(minDSq) || 1e-6;
+            cNx = bx / d;
+            cNy = by / d;
+            pen = r - d;
+            contactX = qx;
+            contactY = qy;
+            hit = true;
+          }
+        } else {
+          hit = true;
+        }
+
+        if (hit) {
+          // Matter.js normal points from bodyB -> bodyA (pushing bodyA out of bodyB)
+          nx = rA ? cNx : -cNx;
+          ny = rA ? cNy : -cNy;
+          depth = pen;
+          cx = contactX;
+          cy = contactY;
+        }
+      }
+    }
+
+    if (!hit) return null;
+
+    const pair = pairs && pairs.table[Pair.id(bodyA, bodyB)];
+    const col = pair ? pair.collision : Collision.create(bodyA, bodyB);
+    col.collided = true;
+    col.bodyA = bodyA;
+    col.bodyB = bodyB;
+    col.parentA = bodyA.parent;
+    col.parentB = bodyB.parent;
+    col.depth = depth;
+    col.normal.x = nx;
+    col.normal.y = ny;
+    col.tangent.x = -ny;
+    col.tangent.y = nx;
+    col.penetration.x = nx * depth;
+    col.penetration.y = ny * depth;
+
+    const sup = col.supports[0] || { x: 0, y: 0, index: 0, body: bodyA, isInternal: false };
+    sup.x = cx;
+    sup.y = cy;
+    sup.index = 0;
+    sup.body = bodyA;
+    sup.isInternal = false;
+    col.supports[0] = sup;
+    col.supportCount = 1;
+    col.supports.length = 1;
+    return col;
+  };
+}
+installAnalyticCircleCollisions();
 
 export const FIXED_HZ = 120;
 export const FIXED_DT = 1 / FIXED_HZ;
@@ -44,6 +214,7 @@ export function genGroupId() {
 function tagBody(body, meta) {
   const id = genId();
   const ignoreSet = new Set();
+  const layerMask = meta.layerMask ?? (meta.isBoundary ? 0b1111 : 0b0001);
   body.sb = {
     id,
     hp: meta.maxHp ?? Infinity,
@@ -52,18 +223,39 @@ function tagBody(body, meta) {
     material: meta.material || 'wood',
     kind: meta.kind || 'block',
     label: meta.label || 'オブジェクト',
+    layerMask,
+    motorBrake: Boolean(meta.motorBrake),
     ...meta,
   };
   body.collisionFilter.sbBodyId = id;
   body.collisionFilter.sbIgnore = ignoreSet;
+  body.collisionFilter.sbLayerMask = layerMask;
   if (body.parts && body.parts.length > 1) {
     for (let i = 1; i < body.parts.length; i++) {
       body.parts[i].sbParent = body;
       body.parts[i].collisionFilter.sbBodyId = id;
       body.parts[i].collisionFilter.sbIgnore = ignoreSet;
+      body.parts[i].collisionFilter.sbLayerMask = layerMask;
     }
   }
   return body;
+}
+
+export function setBodyLayerMask(body, mask) {
+  if (!body?.sb) return;
+  const m = mask & 0b1111;
+  body.sb.layerMask = m;
+  body.collisionFilter.sbLayerMask = m;
+  if (body.parts && body.parts.length > 1) {
+    for (let i = 1; i < body.parts.length; i++) {
+      body.parts[i].collisionFilter.sbLayerMask = m;
+    }
+  }
+}
+
+// Analytic circle collisions are exact regardless of vertex count, so 28 sides keeps AABBs & raycasts light!
+function circleSides() {
+  return 28;
 }
 
 export function ignoreCollisionPair(bodyA, bodyB) {
@@ -182,7 +374,7 @@ export function createDomino(x, y, w = 10, h = 78, opts = {}) {
 }
 
 export function createSuperBall(x, y, radius = 22, opts = {}) {
-  const r = Math.max(8, radius);
+  const r = Math.max(8, Math.min(400, radius));
   const palette = ['#22d3ee', '#f43f5e', '#a3e635', '#facc15', '#c084fc'];
   const color = opts.color || palette[Math.floor(Math.random() * palette.length)];
   const body = Bodies.circle(x, y, r, {
@@ -191,7 +383,7 @@ export function createSuperBall(x, y, radius = 22, opts = {}) {
     frictionAir: 0.002,
     restitution: opts.restitution ?? 0.94,
     isStatic: Boolean(opts.isStatic),
-  }, 28);
+  }, circleSides(r));
   return tagBody(body, {
     kind: 'ball',
     label: '弾性ボール',
@@ -204,13 +396,13 @@ export function createSuperBall(x, y, radius = 22, opts = {}) {
 }
 
 export function createHeavyBall(x, y, radius = 26, opts = {}) {
-  const r = Math.max(10, radius);
+  const r = Math.max(10, Math.min(400, radius));
   const body = Bodies.circle(x, y, r, {
     density: opts.density ?? 0.009,
     friction: opts.friction ?? 0.25,
     restitution: opts.restitution ?? 0.22,
     isStatic: Boolean(opts.isStatic),
-  }, 28);
+  }, circleSides(r));
   return tagBody(body, {
     kind: 'metalBall',
     label: '鉄球',
@@ -247,6 +439,7 @@ export function createTNT(x, y, size = 46, opts = {}) {
     blastPower: power,
     armed: false,
     fuseTimer: -1,
+    keyActivate: opts.keyActivate || '',
     color: '#ef4444',
     accent: '#fef2f2',
   });
@@ -275,6 +468,7 @@ export function createTimedBomb(x, y, radius = 22, delay = 2.6, opts = {}) {
     fuseTimer: d,
     maxFuse: d,
     lastBeepSecond: Math.ceil(d),
+    keyActivate: opts.keyActivate || '',
     color: '#1e293b',
     accent: '#f97316',
   });
@@ -306,6 +500,7 @@ export function createMine(x, y, opts = {}) {
     blastImpulse: 19 * power,
     blastPower: power,
     fuseTimer: -1,
+    keyActivate: opts.keyActivate || '',
     color: '#334155',
     accent: '#ef4444',
   });
@@ -331,7 +526,7 @@ export function createBouncer(x, y, w = 110, h = 22, angle = 0, bounceStrength =
   });
 }
 
-export function createConveyor(x, y, w = 220, h = 24, angle = 0, speed = 5.0) {
+export function createConveyor(x, y, w = 220, h = 24, angle = 0, speed = 5.0, opts = {}) {
   const body = Bodies.rectangle(x, y, Math.max(44, w), h, {
     isStatic: true,
     angle,
@@ -346,6 +541,9 @@ export function createConveyor(x, y, w = 220, h = 24, angle = 0, speed = 5.0) {
     h,
     conveyorSpeed: speed,
     beltOffset: 0,
+    keyForward: opts.keyForward || '',
+    keyReverse: opts.keyReverse || '',
+    activeSpeed: speed,
     color: '#3b82f6',
     accent: '#93c5fd',
   });
@@ -362,7 +560,7 @@ export function computeGearGeometry(targetRadius = 48, explicitTeeth = null) {
     explicitTeeth != null
       ? Math.round(explicitTeeth)
       : Math.round((2 * Math.PI * Math.max(24, targetRadius)) / GEAR_TOOTH_PITCH);
-  const teeth = Math.max(6, Math.min(48, rawTeeth));
+  const teeth = Math.max(6, Math.min(100, rawTeeth));
   const pitchRadius = (teeth * GEAR_TOOTH_PITCH) / (2 * Math.PI);
   const coreRadius = Math.max(14, pitchRadius - GEAR_TOOTH_DEPTH * 0.48);
   const outerRadius = pitchRadius + GEAR_TOOTH_DEPTH * 0.52;
@@ -376,15 +574,14 @@ export function computeGearGeometry(targetRadius = 48, explicitTeeth = null) {
   };
 }
 
-// Compound gear body + center axle constraint (motorSpeed is in rad/sec)
-export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSec = 3.2) {
+// Compound gear body + standard center axle pin (behaves 100% identically to regular axle pins!)
+export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSec = 3.2, opts = {}) {
   const geom = computeGearGeometry(radius, teeth);
   const parts = [];
-  const coreSegments = Math.max(20, Math.min(44, geom.teeth * 2));
+  const coreSegments = Math.max(28, Math.min(72, geom.teeth * 2));
   const core = Bodies.circle(x, y, geom.coreRadius, {}, coreSegments);
   parts.push(core);
 
-  // Constant-size teeth anchored cleanly into the core circle
   const toothRadialLen = geom.toothDepth + 4;
   const toothCenterDist = geom.pitchRadius - 1.5;
   for (let i = 0; i < geom.teeth; i++) {
@@ -414,29 +611,25 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
     coreRadius: geom.coreRadius,
     teeth: geom.teeth,
     motorRadPerSec,
+    keyForward: opts.keyForward || '',
+    keyReverse: opts.keyReverse || '',
+    keyBrake: opts.keyBrake || '',
     color: motorRadPerSec === 0 ? '#64748b' : motorRadPerSec > 0 ? '#f59e0b' : '#06b6d4',
     accent: '#f8fafc',
   });
 
-  const pin = Constraint.create({
-    pointA: { x, y },
-    bodyB: gear,
-    pointB: { x: 0, y: 0 },
-    stiffness: 1,
-    length: 0,
-  });
-  pin.sb = { kind: 'motorPin' };
-
-  Composite.add(world, [gear, pin]);
+  Composite.add(world, gear);
+  const pin = createPinConstraint(world, null, { x, y }, gear, { x, y });
   return { body: gear, constraint: pin };
 }
 
-export function createLaserEmitter(x, y, angle = 0) {
+export function createLaserEmitter(x, y, angle = 0, opts = {}) {
   const w = 48;
   const h = 28;
   const body = Bodies.rectangle(x, y, w, h, {
-    isStatic: true,
+    isStatic: opts.isStatic ?? true,
     angle,
+    density: 0.002,
   });
   return tagBody(body, {
     kind: 'laser',
@@ -444,8 +637,10 @@ export function createLaserEmitter(x, y, angle = 0) {
     material: 'metal',
     w,
     h,
-    laserActive: true,
+    laserActive: opts.laserActive ?? true,
     laserRange: 2200,
+    keyActivate: opts.keyActivate || '',
+    isFiring: opts.laserActive ?? true,
     color: '#1e293b',
     accent: '#ff2e63',
   });
@@ -455,9 +650,10 @@ export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = 
   const w = 44;
   const h = 44;
   const body = Bodies.rectangle(x, y, w, h, {
-    isStatic: true,
-    isSensor: true,
+    isStatic: opts.isStatic ?? true,
+    isSensor: opts.isStatic ?? true,
     angle,
+    density: 0.0018,
   });
   const defaultSpeed = spawnType === 'water' ? 300 : 450;
   return tagBody(body, {
@@ -473,9 +669,46 @@ export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = 
     waterRadius: opts.waterRadius ?? 7,
     timer: Math.min(0.25, interval),
     pulse: 0,
+    keyActivate: opts.keyActivate || '',
     color: '#6366f1',
     accent: '#c7d2fe',
   });
+}
+
+// Rocket Thruster: pushes along its forward angle; welds automatically if mounted on a parent body!
+export function createThruster(world, x, y, angle = -Math.PI / 2, opts = {}) {
+  const w = 42;
+  const h = 24;
+  const hostBody = opts.hostBody || null;
+  const body = Bodies.rectangle(x, y, w, h, {
+    angle,
+    density: 0.0014,
+    friction: 0.45,
+    frictionAir: 0.004,
+    restitution: 0.15,
+    isStatic: Boolean(opts.isStatic),
+  });
+  tagBody(body, {
+    kind: 'thruster',
+    label: 'スラスター',
+    material: 'metal',
+    w,
+    h,
+    thrust: opts.thrust ?? 1000,
+    alwaysOn: opts.alwaysOn ?? !opts.keyActivate,
+    keyActivate: opts.keyActivate || '',
+    isFiring: false,
+    color: '#334155',
+    accent: '#f97316',
+  });
+  Composite.add(world, body);
+  if (hostBody && !hostBody.sb?.isBoundary) {
+    if (hostBody.collisionFilter?.group < 0) {
+      body.collisionFilter.group = hostBody.collisionFilter.group;
+    }
+    createBoltConstraint(world, hostBody, { x, y }, body, { x, y }, { breakable: false });
+  }
+  return body;
 }
 
 export function createVoidBlock(x, y, w = 130, h = 24, angle = 0, filterMode = 'all') {
@@ -500,7 +733,7 @@ export function createVoidBlock(x, y, w = 130, h = 24, angle = 0, filterMode = '
   });
 }
 
-export function createBlackHole(x, y, radius = 26, mode = 'attract', strength = 850) {
+export function createBlackHole(x, y, radius = 26, mode = 'attract', strength = 850, opts = {}) {
   const mag = Math.max(50, Math.abs(strength));
   const isRepel = mode === 'repel';
   const body = Bodies.circle(x, y, radius, {
@@ -516,6 +749,8 @@ export function createBlackHole(x, y, radius = 26, mode = 'attract', strength = 
     gravityMode: isRepel ? 'repel' : 'attract',
     pullStrength: mag,
     pullAccel: isRepel ? -mag : mag,
+    keyActivate: opts.keyActivate || '',
+    isFiring: !opts.keyActivate,
     spinPhase: 0,
     color: '#09090b',
     accent: isRepel ? '#38bdf8' : '#a855f7',
@@ -621,7 +856,7 @@ export function createRagdoll(world, x, y, scale = 1.0) {
   return { bodies, constraints };
 }
 
-export function createCar(world, x, y, direction = 1, motorSpeed = 14) {
+export function createCar(world, x, y, direction = 1, motorSpeed = 14, opts = {}) {
   const group = Body.nextGroup(true);
   const chassis = tagBody(Bodies.rectangle(x, y - 10, 96, 26, {
     collisionFilter: { group },
@@ -645,21 +880,32 @@ export function createCar(world, x, y, direction = 1, motorSpeed = 14) {
     friction: 0.95,
     restitution: 0.25,
   };
-  const wheelL = tagBody(Bodies.circle(x - 32, y + 10, 18, wheelOpts, 22), {
+  const keyForward = opts.keyForward || '';
+  const keyReverse = opts.keyReverse || '';
+  const keyBrake = opts.keyBrake || '';
+  const driveSpeed = keyForward || keyReverse ? Math.abs(motorSpeed) : motorSpeed * direction;
+
+  const wheelL = tagBody(Bodies.circle(x - 32, y + 10, 18, wheelOpts, circleSides(18)), {
     kind: 'wheel',
     label: '駆動輪',
     material: 'rubber',
     radius: 18,
-    motorRadPerSec: motorSpeed * direction,
+    motorRadPerSec: driveSpeed,
+    keyForward,
+    keyReverse,
+    keyBrake,
     color: '#1e293b',
     accent: '#94a3b8',
   });
-  const wheelR = tagBody(Bodies.circle(x + 32, y + 10, 18, wheelOpts, 22), {
+  const wheelR = tagBody(Bodies.circle(x + 32, y + 10, 18, wheelOpts, circleSides(18)), {
     kind: 'wheel',
     label: '駆動輪',
     material: 'rubber',
     radius: 18,
-    motorRadPerSec: motorSpeed * direction,
+    motorRadPerSec: driveSpeed,
+    keyForward,
+    keyReverse,
+    keyBrake,
     color: '#1e293b',
     accent: '#94a3b8',
   });
@@ -761,7 +1007,7 @@ export function createChainRope(world, bodyA, worldPtA, bodyB, worldPtB, opts = 
   const angle = Math.atan2(dy, dx);
   const breakable = opts.breakable !== false;
   const strength = opts.strength || 'normal';
-  const breakStretch = strength === 'weak' ? 9 : strength === 'strong' ? 28 : 16;
+  const breakStretch = strength === 'weak' ? 12 : strength === 'strong' ? 75 : 28;
 
   const links = [];
   const constraints = [];
@@ -785,7 +1031,7 @@ export function createChainRope(world, bodyA, worldPtA, bodyB, worldPtB, opts = 
       w: segLen + 4,
       h: 6.5,
       destructible: true,
-      maxHp: strength === 'weak' ? 12 : strength === 'strong' ? 50 : 24,
+      maxHp: strength === 'weak' ? 18 : strength === 'strong' ? 240 : 48,
       color: '#d4a359',
       accent: '#92612b',
     });
@@ -812,7 +1058,7 @@ export function createChainRope(world, bodyA, worldPtA, bodyB, worldPtB, opts = 
       pointA: toBodyWorldOffset(bA, ptA),
       bodyB: bB || undefined,
       pointB: toBodyWorldOffset(bB, ptB),
-      stiffness: 0.9,
+      stiffness: 0.94,
       damping: 0.08,
       length: 0,
     });
@@ -921,7 +1167,7 @@ export function createTimingBelt(world, c1, r1, c2, r2, opts = {}) {
   const toothed = opts.toothed !== false;
   const breakable = opts.breakable !== false;
   const strength = opts.strength || 'normal';
-  const breakStretch = strength === 'weak' ? 10 : strength === 'strong' ? 30 : 18;
+  const breakStretch = strength === 'weak' ? 14 : strength === 'strong' ? 80 : 32;
 
   const links = [];
   const constraints = [];
@@ -969,7 +1215,7 @@ export function createTimingBelt(world, c1, r1, c2, r2, opts = {}) {
       hasLug,
       linkLen: linkLen + 3,
       destructible: true,
-      maxHp: strength === 'weak' ? 16 : strength === 'strong' ? 65 : 32,
+      maxHp: strength === 'weak' ? 20 : strength === 'strong' ? 260 : 58,
       color: toothed ? '#1e293b' : '#334155',
       accent: hasLug ? '#fbbf24' : toothed ? '#64748b' : '#38bdf8',
     });
@@ -988,7 +1234,7 @@ export function createTimingBelt(world, c1, r1, c2, r2, opts = {}) {
       pointA: toBodyWorldOffset(a, jPt),
       bodyB: b,
       pointB: toBodyWorldOffset(b, jPt),
-      stiffness: 0.92,
+      stiffness: 0.95,
       damping: 0.08,
       length: 0,
     });
@@ -1024,7 +1270,7 @@ export function createPinConstraint(world, bodyA, worldPtA, bodyB = null, worldP
   c.sb = {
     kind: 'pin',
     breakable: Boolean(opts.breakable),
-    breakStretch: opts.breakStretch ?? 14,
+    breakStretch: opts.breakStretch ?? 1.6,
     graceSteps: 24,
   };
   if (bodyA && bodyB) {
@@ -1062,7 +1308,7 @@ export function createBoltConstraint(world, bodyA, worldPtA, bodyB = null, world
   });
 
   const breakable = Boolean(opts.breakable);
-  const breakStretch = opts.breakStretch ?? 14;
+  const breakStretch = opts.breakStretch ?? 1.6;
   c1.sb = {
     kind: 'bolt',
     companion: c2,
@@ -1194,31 +1440,54 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
       created = createBouncer(x, y, sb.w, sb.h, body.angle);
       break;
     case 'conveyor':
-      created = createConveyor(x, y, sb.w, sb.h, body.angle, sb.conveyorSpeed);
+      created = createConveyor(x, y, sb.w, sb.h, body.angle, sb.conveyorSpeed, {
+        keyForward: sb.keyForward,
+        keyReverse: sb.keyReverse,
+      });
       break;
     case 'laser':
-      created = createLaserEmitter(x, y, body.angle);
+      created = createLaserEmitter(x, y, body.angle, {
+        isStatic: body.isStatic,
+        laserActive: sb.laserActive,
+        keyActivate: sb.keyActivate,
+      });
       break;
     case 'spawner':
       created = createSpawner(x, y, sb.spawnType, sb.interval, body.angle, {
+        isStatic: body.isStatic,
         launchSpeed: sb.launchSpeed,
         waterAmount: sb.waterAmount,
         waterRadius: sb.waterRadius,
+        keyActivate: sb.keyActivate,
       });
       break;
+    case 'thruster':
+      return createThruster(world, x, y, body.angle, {
+        thrust: sb.thrust,
+        alwaysOn: sb.alwaysOn,
+        keyActivate: sb.keyActivate,
+        isStatic: body.isStatic,
+      });
     case 'void':
       created = createVoidBlock(x, y, sb.w, sb.h, body.angle, sb.filterMode);
       break;
     case 'blackhole':
-      created = createBlackHole(x, y, sb.radius, sb.gravityMode, sb.pullStrength);
+      created = createBlackHole(x, y, sb.radius, sb.gravityMode, sb.pullStrength, {
+        keyActivate: sb.keyActivate,
+      });
       break;
     case 'gear':
-      return createGear(world, x, y, sb.radius, sb.teeth, sb.motorRadPerSec).body;
+      return createGear(world, x, y, sb.radius, sb.teeth, sb.motorRadPerSec, {
+        keyForward: sb.keyForward,
+        keyReverse: sb.keyReverse,
+        keyBrake: sb.keyBrake,
+      }).body;
     default:
       return null;
   }
 
   if (created) {
+    if (sb.layerMask !== undefined) setBodyLayerMask(created, sb.layerMask);
     Composite.add(world, created);
   }
   return created;

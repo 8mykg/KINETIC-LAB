@@ -255,6 +255,50 @@ export class VFXSystem {
     }
   }
 
+  spawnThrusterExhaust(x, y, dirX, dirY, power = 1.0) {
+    // Emit bright jet flame + trailing smoke opposite to thrust direction
+    const exX = -dirX;
+    const exY = -dirY;
+    const spd = (240 + Math.random() * 220) * Math.min(1.8, 0.6 + power * 0.5);
+    const spread = (Math.random() - 0.5) * 0.36;
+    const cos = Math.cos(spread);
+    const sin = Math.sin(spread);
+    const vx = (exX * cos - exY * sin) * spd;
+    const vy = (exX * sin + exY * cos) * spd;
+
+    this._pushParticle({
+      x: x + (Math.random() - 0.5) * 4,
+      y: y + (Math.random() - 0.5) * 4,
+      vx,
+      vy,
+      size: (5 + Math.random() * 6) * Math.min(1.5, 0.7 + power * 0.35),
+      color: Math.random() > 0.38 ? '#fde047' : '#fb923c',
+      life: 0.12 + Math.random() * 0.1,
+      maxLife: 0.22,
+      gravity: -40,
+      drag: 0.9,
+      shape: 'circle',
+      glow: true,
+    });
+
+    if (Math.random() < 0.4) {
+      this._pushParticle({
+        x,
+        y,
+        vx: vx * 0.45,
+        vy: vy * 0.45,
+        size: 6 + Math.random() * 7,
+        color: '#475569',
+        life: 0.32 + Math.random() * 0.25,
+        maxLife: 0.57,
+        gravity: -45,
+        drag: 0.93,
+        shape: 'smoke',
+        glow: false,
+      });
+    }
+  }
+
   spawnVortexParticle(cx, cy, radius) {
     const ang = Math.random() * Math.PI * 2;
     const dist = radius * (0.45 + Math.random() * 0.55);

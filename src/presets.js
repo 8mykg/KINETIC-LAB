@@ -16,17 +16,20 @@ import {
   createGear,
   createLaserEmitter,
   createSpawner,
+  createThruster,
   createRagdoll,
   createCar,
   createWall,
   createRopeConstraint,
   createSpringConstraint,
+  createBoltConstraint,
 } from './entities.js';
 
 const { Composite, Body } = window.Matter;
 
 export const PRESETS = [
   { id: 'empty', name: '新規キャンバス（まっさら）', desc: 'ゼロから自由に設計・実験する' },
+  { id: 'rc_arena', name: 'サンプル: 操縦ロケット＆武装カー', desc: '矢印キー走行・↑ブースト・Wロケット・X砲撃・Bリモコン爆破' },
   { id: 'water_wheel', name: 'サンプル: 水槽＆水車テスト', desc: '水で回る水車、浮く木箱、沈む鉄球の実験場' },
   { id: 'domino_tnt', name: 'サンプル: ドミノ＆TNT連鎖', desc: '鉄球がドミノを倒して地雷・TNTタワーを連鎖爆破' },
   { id: 'gear_factory', name: 'サンプル: 歯車＆コンベア工場', desc: 'モーター歯車とベルトの無限カラクリ' },
@@ -39,6 +42,62 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null) {
   const cx = arenaW / 2;
 
   if (presetId === 'empty') {
+    return;
+  }
+
+  if (presetId === 'rc_arena') {
+    // 1. Key-controlled Armed RC Car (Left/Right drive, Down brake, Up rocket boost, X cannon!)
+    const car = createCar(world, cx - 220, floorY - 52, 1, 16, {
+      keyForward: 'ArrowRight',
+      keyReverse: 'ArrowLeft',
+      keyBrake: 'ArrowDown',
+    });
+    const chassis = car.bodies[0];
+    // Rear rocket booster welded onto chassis!
+    const booster = createThruster(world, cx - 282, floorY - 64, 0, {
+      hostBody: chassis,
+      thrust: 700,
+      alwaysOn: false,
+      keyActivate: 'ArrowUp',
+    });
+    booster.collisionFilter.group = chassis.collisionFilter.group;
+    booster.sb.groupId = chassis.sb.groupId;
+    booster.sb.groupName = '武装RCカー';
+    for (const cb of car.bodies) cb.sb.groupName = '武装RCカー';
+
+    // Top-mounted steel-ball cannon welded onto chassis!
+    const cannon = createSpawner(cx - 210, floorY - 98, 'metalBall', 0.4, -0.18, {
+      isStatic: false,
+      launchSpeed: 760,
+      keyActivate: 'KeyX',
+    });
+    cannon.collisionFilter.group = chassis.collisionFilter.group;
+    cannon.sb.groupId = chassis.sb.groupId;
+    cannon.sb.groupName = '武装RCカー';
+    Composite.add(world, cannon);
+    createBoltConstraint(world, chassis, { x: cx - 210, y: floorY - 76 }, cannon, { x: cx - 210, y: floorY - 76 });
+
+    // 2. Vertical Launch Rocket on the left (W key liftoff!)
+    const rocketBody = createWoodBox(cx - 460, floorY - 92, 44, 110);
+    Composite.add(world, rocketBody);
+    const rocketThruster = createThruster(world, cx - 460, floorY - 38, -Math.PI / 2, {
+      hostBody: rocketBody,
+      thrust: 1000,
+      alwaysOn: false,
+      keyActivate: 'KeyW',
+    });
+    rocketBody.sb.label = 'ロケット胴体';
+    rocketThruster.sb.label = 'ロケットエンジン';
+
+    // 3. Stunt Ramp + Target Tower with Remote-Detonated TNT (B key!)
+    Composite.add(world, [
+      createWall(cx + 20, floorY - 46, 190, 20, -0.24),
+      createGlassPane(cx + 290, floorY - 92, 18, 180),
+      createWoodBox(cx + 365, floorY - 28, 52, 52),
+      createTNT(cx + 365, floorY - 82, 48, { power: 1.4, radius: 260, keyActivate: 'KeyB' }),
+      createWoodBox(cx + 365, floorY - 134, 52, 52),
+      createGlassPane(cx + 435, floorY - 92, 18, 180),
+    ]);
     return;
   }
 

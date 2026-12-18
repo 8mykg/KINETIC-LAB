@@ -316,6 +316,9 @@ export class SandboxRenderer {
       case 'void':
         this._drawVoidBlock(ctx, sb);
         break;
+      case 'thruster':
+        this._drawThruster(ctx, sb);
+        break;
       case 'ragdollPart':
         this._drawRagdollPart(ctx, sb);
         break;
@@ -684,11 +687,12 @@ export class SandboxRenderer {
     this._roundRect(ctx, -w / 2 + 4, -h / 2 + 2, w - 8, h - 4, h / 2 - 2);
     ctx.clip();
 
-    const dir = conveyorSpeed >= 0 ? 1 : -1;
+    const dir = (sb.activeSpeed ?? conveyorSpeed) >= 0 ? 1 : -1;
+    const isMoving = Math.abs(sb.activeSpeed ?? conveyorSpeed) > 0.01;
     const spacing = 28;
     const offset = ((beltOffset % spacing) + spacing) % spacing;
 
-    ctx.strokeStyle = '#60a5fa';
+    ctx.strokeStyle = isMoving ? '#60a5fa' : 'rgba(100, 116, 139, 0.55)';
     ctx.lineWidth = 2.2;
     for (let x = -w / 2 - spacing + offset; x <= w / 2 + spacing; x += spacing) {
       ctx.beginPath();
@@ -779,18 +783,92 @@ export class SandboxRenderer {
     ctx.fillStyle = '#334155';
     ctx.fillRect(w / 2 - 6, -7, 10, 14);
 
-    if (sb.laserActive) {
+    const active = sb.isFiring !== undefined ? sb.isFiring : sb.laserActive;
+    if (active) {
       ctx.shadowColor = '#ff2e63';
       ctx.shadowBlur = 14;
     }
-    ctx.fillStyle = sb.laserActive ? '#ff2e63' : '#475569';
+    ctx.fillStyle = active ? '#ff2e63' : '#475569';
     ctx.beginPath();
     ctx.arc(w / 2 + 3, 0, 5, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.shadowBlur = 0;
-    ctx.fillStyle = sb.laserActive ? '#fb7185' : '#64748b';
+    ctx.fillStyle = active ? '#fb7185' : '#64748b';
     ctx.fillRect(-w / 2 + 8, -3, w * 0.45, 6);
+  }
+
+  _drawThruster(ctx, sb) {
+    const { w, h, isFiring } = sb;
+
+    // Flickering multi-layer jet exhaust cone when firing!
+    if (isFiring) {
+      const flicker = 0.85 + Math.sin(this.time * 68) * 0.18 + Math.random() * 0.16;
+      const flameLen = (24 + (sb.thrust || 900) * 0.024) * flicker;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+
+      // Outer orange-red plume
+      const grad = ctx.createLinearGradient(-w / 2 - 4, 0, -w / 2 - 4 - flameLen, 0);
+      grad.addColorStop(0, 'rgba(255, 245, 200, 0.95)');
+      grad.addColorStop(0.35, 'rgba(251, 146, 60, 0.85)');
+      grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(-w / 2 - 4, -h * 0.36);
+      ctx.lineTo(-w / 2 - 4 - flameLen, 0);
+      ctx.lineTo(-w / 2 - 4, h * 0.36);
+      ctx.closePath();
+      ctx.fill();
+
+      // Inner white-hot shock diamond core
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.beginPath();
+      ctx.moveTo(-w / 2 - 4, -h * 0.18);
+      ctx.lineTo(-w / 2 - 4 - flameLen * 0.48, 0);
+      ctx.lineTo(-w / 2 - 4, h * 0.18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Rear bell nozzle (exhaust side = -x)
+    ctx.fillStyle = '#1e293b';
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-w / 2 + 4, -h * 0.3);
+    ctx.lineTo(-w / 2 - 6, -h * 0.48);
+    ctx.lineTo(-w / 2 - 6, h * 0.48);
+    ctx.lineTo(-w / 2 + 4, h * 0.3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Main thruster casing
+    this._roundRect(ctx, -w / 2 + 3, -h / 2, w - 3, h, 5);
+    const bodyGrad = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
+    bodyGrad.addColorStop(0, '#64748b');
+    bodyGrad.addColorStop(0.5, '#334155');
+    bodyGrad.addColorStop(1, '#1e293b');
+    ctx.fillStyle = bodyGrad;
+    ctx.fill();
+    ctx.strokeStyle = isFiring ? '#fb923c' : '#94a3b8';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    // Accent heat band
+    ctx.fillStyle = isFiring ? '#f97316' : '#ea580c';
+    ctx.fillRect(-w / 2 + 8, -h / 2 + 2, 7, h - 4);
+
+    // Forward thrust chevron arrow (+x)
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(2, -5);
+    ctx.lineTo(9, 0);
+    ctx.lineTo(2, 5);
+    ctx.stroke();
   }
 
   _drawSpawner(ctx, sb) {
@@ -883,9 +961,16 @@ export class SandboxRenderer {
     const { x, y } = body.position;
     const sb = body.sb;
     const r = sb.radius;
+    const isActive = sb.isFiring !== false;
     const isRepel = sb.gravityMode === 'repel';
     const primary = isRepel ? '#38bdf8' : '#a855f7';
-    const ringRgba = isRepel ? 'rgba(56, 189, 248, 0.28)' : 'rgba(168, 85, 247, 0.24)';
+    const ringRgba = isRepel
+      ? isActive
+        ? 'rgba(56, 189, 248, 0.28)'
+        : 'rgba(56, 189, 248, 0.1)'
+      : isActive
+      ? 'rgba(168, 85, 247, 0.24)'
+      : 'rgba(168, 85, 247, 0.09)';
 
     ctx.save();
     ctx.setLineDash([6, 8]);
@@ -896,20 +981,22 @@ export class SandboxRenderer {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    const grad = ctx.createRadialGradient(x, y, r * 0.7, x, y, r * 2.8);
-    if (isRepel) {
-      grad.addColorStop(0, 'rgba(56, 189, 248, 0.88)');
-      grad.addColorStop(0.45, 'rgba(129, 140, 248, 0.34)');
-      grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-    } else {
-      grad.addColorStop(0, 'rgba(168, 85, 247, 0.9)');
-      grad.addColorStop(0.45, 'rgba(59, 130, 246, 0.35)');
-      grad.addColorStop(1, 'rgba(59, 130, 246, 0)');
+    if (isActive) {
+      const grad = ctx.createRadialGradient(x, y, r * 0.7, x, y, r * 2.8);
+      if (isRepel) {
+        grad.addColorStop(0, 'rgba(56, 189, 248, 0.88)');
+        grad.addColorStop(0.45, 'rgba(129, 140, 248, 0.34)');
+        grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      } else {
+        grad.addColorStop(0, 'rgba(168, 85, 247, 0.9)');
+        grad.addColorStop(0.45, 'rgba(59, 130, 246, 0.35)');
+        grad.addColorStop(1, 'rgba(59, 130, 246, 0)');
+      }
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, r * 2.8, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(x, y, r * 2.8, 0, Math.PI * 2);
-    ctx.fill();
 
     ctx.translate(x, y);
     ctx.rotate(isRepel ? -sb.spinPhase : sb.spinPhase);
@@ -1109,7 +1196,8 @@ export class SandboxRenderer {
       const cx = pB.x;
       const cy = pB.y;
       const motor = c.bodyB?.sb?.motorRadPerSec || c.bodyA?.sb?.motorRadPerSec || 0;
-      const isMotor = kind === 'motorPin' || Math.abs(motor) > 0.01;
+      const isBrake = Boolean(c.bodyB?.sb?.motorBrake || c.bodyA?.sb?.motorBrake);
+      const isMotor = Math.abs(motor) > 0.01;
       if (isSelected) {
         ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = 2;
@@ -1119,11 +1207,19 @@ export class SandboxRenderer {
         ctx.stroke();
         ctx.setLineDash([]);
       }
-      ctx.fillStyle = isMotor ? (motor >= 0 ? '#fbbf24' : '#22d3ee') : c.sb.breakable ? '#fb923c' : '#e2e8f0';
+      ctx.fillStyle = isBrake
+        ? '#f43f5e'
+        : isMotor
+        ? motor >= 0
+          ? '#fbbf24'
+          : '#22d3ee'
+        : c.sb.breakable
+        ? '#fb923c'
+        : '#e2e8f0';
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(cx, cy, isMotor ? 5.5 : 5.2, 0, Math.PI * 2);
+      ctx.arc(cx, cy, isMotor || isBrake ? 5.5 : 5.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       if (c.bodyA && c.bodyB) {
@@ -1353,7 +1449,7 @@ export class SandboxRenderer {
       } else if (tool === 'ball' || tool === 'metalBall') {
         const r = Math.hypot(end.x - start.x, end.y - start.y);
         if (r > 10) {
-          const clamped = Math.max(10, Math.min(130, r));
+          const clamped = Math.max(10, Math.min(400, r));
           ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
           ctx.strokeStyle = '#38bdf8';
           ctx.lineWidth = 1.6;
@@ -1429,22 +1525,64 @@ export class SandboxRenderer {
         const deg = Math.round((angle * 180) / Math.PI);
         const snapTag = uiState.shiftConstrained ? ' (15°)' : '';
         this._drawDimensionTag(ctx, cx, cy - 12, `${Math.round(len)}px  ${deg}°${snapTag}`);
-      } else if (tool === 'laser' || tool === 'spawner') {
+      } else if (tool === 'laser' || tool === 'spawner' || tool === 'thruster') {
         const angle = Math.atan2(end.y - start.y, end.x - start.x);
-        ctx.strokeStyle = tool === 'laser' ? 'rgba(255, 46, 99, 0.75)' : 'rgba(129, 140, 248, 0.85)';
-        ctx.lineWidth = 2.2;
+        const col =
+          tool === 'laser'
+            ? 'rgba(255, 46, 99, 0.75)'
+            : tool === 'thruster'
+            ? 'rgba(251, 146, 60, 0.9)'
+            : 'rgba(129, 140, 248, 0.85)';
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.4;
         ctx.setLineDash([8, 6]);
         ctx.beginPath();
         ctx.moveTo(start.x, start.y);
-        ctx.lineTo(start.x + Math.cos(angle) * 260, start.y + Math.sin(angle) * 260);
+        const rayLen = tool === 'thruster' ? 120 : 260;
+        ctx.lineTo(start.x + Math.cos(angle) * rayLen, start.y + Math.sin(angle) * rayLen);
         ctx.stroke();
+        ctx.setLineDash([]);
 
-        ctx.fillStyle = tool === 'laser' ? '#ff2e63' : '#818cf8';
+        if (tool === 'thruster') {
+          // Arrowhead pointing in forward thrust direction
+          const tx = start.x + Math.cos(angle) * rayLen;
+          const ty = start.y + Math.sin(angle) * rayLen;
+          ctx.save();
+          ctx.translate(tx, ty);
+          ctx.rotate(angle);
+          ctx.fillStyle = '#fb923c';
+          ctx.beginPath();
+          ctx.moveTo(6, 0);
+          ctx.lineTo(-8, -6);
+          ctx.lineTo(-8, 6);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+
+          // Highlight host body that will be welded
+          if (uiState.thrusterHostBody) {
+            const hb = uiState.thrusterHostBody;
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([5, 4]);
+            ctx.strokeRect(
+              hb.bounds.min.x - 3,
+              hb.bounds.min.y - 3,
+              hb.bounds.max.x - hb.bounds.min.x + 6,
+              hb.bounds.max.y - hb.bounds.min.y + 6
+            );
+            ctx.setLineDash([]);
+          }
+        }
+
+        ctx.fillStyle = tool === 'laser' ? '#ff2e63' : tool === 'thruster' ? '#fb923c' : '#818cf8';
         ctx.beginPath();
         ctx.arc(start.x, start.y, 9, 0, Math.PI * 2);
         ctx.fill();
         const deg = Math.round((angle * 180) / Math.PI);
-        this._drawDimensionTag(ctx, start.x, start.y - 12, `${deg}°`);
+        const snapTag = uiState.shiftConstrained ? ' (15°)' : '';
+        const hostTag = tool === 'thruster' && uiState.thrusterHostBody ? ' · 溶接取付' : '';
+        this._drawDimensionTag(ctx, start.x, start.y - 14, `${deg}°${snapTag}${hostTag}`);
       }
       ctx.restore();
     }
