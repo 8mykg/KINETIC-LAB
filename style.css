@@ -63,11 +63,12 @@ html, body {
   left: 12px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   padding: 6px 10px;
   border-radius: var(--radius);
   z-index: 20;
-  max-width: calc(100vw - 250px);
+  width: fit-content;
+  max-width: calc(100vw - 268px);
   flex-wrap: wrap;
 }
 
@@ -137,6 +138,34 @@ html, body {
 
 .ctrl-btn:active {
   transform: scale(0.96);
+}
+
+.ctrl-btn:disabled {
+  opacity: 0.34;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.hidden {
+  display: none !important;
+}
+
+body.json-dragover::after {
+  content: 'JSON シーンファイルをドロップして読み込む';
+  position: fixed;
+  inset: 14px;
+  border: 2px dashed var(--accent);
+  border-radius: 16px;
+  background: rgba(10, 15, 28, 0.72);
+  color: #e0f2fe;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 60;
+  pointer-events: none;
 }
 
 .ctrl-btn.primary {
@@ -445,7 +474,12 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+}
+
+.insp-row-inline > .insp-label {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .insp-label {
@@ -475,9 +509,10 @@ html, body {
   color: var(--text-muted);
   font-size: 11px;
   font-weight: 700;
-  padding: 4px 10px;
+  padding: 4px 8px;
   border-radius: 6px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .insp-toggle.on {
@@ -707,7 +742,7 @@ html, body {
   gap: 8px;
   z-index: 20;
   width: max-content;
-  max-width: min(calc(100vw - 24px), max(640px, calc(100vw - 472px)));
+  max-width: min(calc(100vw - 24px), max(620px, calc(100vw - 496px)));
   pointer-events: none;
 }
 

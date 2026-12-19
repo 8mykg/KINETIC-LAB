@@ -1,0 +1,237 @@
+# KINETIC LAB 2D — 技術仕様書 (SPEC.md)
+
+> **AI 開発・保守ルール（必読）**
+> 1. 新機能の追加・既存機能の改修・バグ修正を行う際は、**必ず最初に本 `SPEC.md` を参照**し、物理ループ順序・データ構造・ゼロアロケーション制約・相転移暴発防止策を破壊しない設計とすること。
+> 2. コードベース（プロパティ・実行順序・ファイル構成・制約ルール・キャッシュバージョン等）に変更を加えた際は、**コードの変更と同時に必ず本 `SPEC.md` も最新の状態へ自動更新すること**。
+
+---
+
+## 1. ファイル構成と役割
+
+ビルドツール不要（Zero-Build）の静的 HTML / CSS / ES Modules 構成（GitHub Pages `main` ブランチ直配信対応）。物理演算コアはローカル同梱の Matter.js `0.20.0` を使用する。
+
+| ファイルパス | 担当領域・役割 |
+| :--- | :--- |
+| `index.html` | アプリケーション DOM 骨格（トップバー、Undo/Redo ＆ JSON 保存/読込ボタン、FPS/物体数 HUD、重力ポップオーバー、右インスペクタ、下部お気に入り＆カテゴライズドツールバー、左下ライブ操縦キー HUD、右下ショートカット一覧）および ES Modules `importmap`（現在 `?v=17` キャッシュバスター管理）。 |
+| `style.css` | ダークラボ / CAD 風グラスモーフィズム UI スタイル。`.bottom-stack`（`width: max-content` と左右 HUD 非干渉 `max-width`）によるボトムドック自動整列、インスペクタ、サーモ切替、キー録音ボタン、JSON ドロップオーバーレイ（`body.json-dragover`）等のレイアウト定義。 |
+| `vendor/matter.min.js` | Matter.js `0.20.0` 本体（`window.Matter` としてグローバル公開）。 |
+| `src/main.js` | アプリ全体の統括コントローラ（`KineticLabApp`）。`requestAnimationFrame` ループと 120Hz 固定ステップアキュムレータ管理、マウス／ホイール／キーボード入力、Undo/Redo（`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`・一時停止編集後の実行前自動チェックポイント）、全選択（`Ctrl+A`）、シーン JSON 保存／読込／ドラッグ＆ドロップ（`Ctrl+S` / `Ctrl+O`）、スナップ（`G`）、範囲選択（`Shift+ドラッグ`）、お気に入り（`localStorage`）、事前設定バー（`#sub-options`）、インスペクタ（単体・複数一括・制約編集）、ワンクリックキー録音、ライブ操縦 HUD 更新を担当。 |
+| `src/serializer.js` | 完全可逆シーンシリアライザ／デシリアライザ（`serializeScene`, `deserializeScene`, `SCENE_FORMAT_VERSION = 1`）および最大 50 世代の Undo/Redo 履歴マネージャ（`HistoryManager`）。全剛体・複合パーツ（歯車・ベルト・車両・ラグドール・ロープ）・接続制約（2本ペアの固定ボルト含む）・個別衝突除外 `sbIgnore`・衝突レイヤー・物体内 2D 温度グリッド `tGrid`・SPH 流体粒子（水＆溶融金属＋個別温度）を欠損ゼロで往復復元。 |
+| `src/entities.js` | 全剛体・ギミック・複合オブジェクト（車両・ラグドール・物理ロープ・タイミング/フラットベルト）・接続制約（バネ・直線ワイヤー・軸ピン・2点剛結ボルト）のファクトリ関数群。加えて以下のエンジン拡張フック＆共通ヘルパーを提供：<br>• `installPairCollisionFilter()`（`Detector.canCollide` フック：`sbIgnore` ペア除外＆衝突レイヤー `A/B/C/D` 判定）<br>• `installAnalyticCircleCollisions()`（`Collision.collides` フック：多角形近似を排した数学的真円衝突）<br>• `setBodyStaticSafe()`（`Static <-> Dynamic` 安全変換）<br>• `stabilizePhaseSpawnedBody()`（相転移生成剛体の反復めり込み解消＆初期速度制限）<br>• `reconstructPartBody()` / `assignBodyExplicitId()` / `ensureCountersAbove()`（デシリアライズ用の複合パーツ・ID 完全復元）<br>• 2D 温度グリッド（`tGrid`）初期化・座標変換・エネルギー保存熱注入ヘルパー群。 |
+| `src/simulation.js` | 120Hz 固定タイムステップ物理拡張エンジン（`SandboxSimulation`）。衝突開始／継続イベント処理（法線相対速度ベースの決定論的ダメージ・音・火花・消滅ブロック・バウンサー・コンベア・接触局所熱伝導）、モーター軸／ブレーキ、キー連動操縦、ロケットスラスター、バーナー／冷却器、爆発・連鎖起爆、スポナー、レーザー照射、重力特異点、物体内 2D 熱拡散・非接触熱輻射＆上昇対流・木材燃焼／延焼・氷融解（水粒子生成）・金属融解（`1280°C+` 溶融金属流体生成）、破断制約チェックを担当。 |
+| `src/water.js` | ゼロアロケーション 2D SPH 粒子流体エンジン（`WaterSystem`）。水（`water`）と溶融金属（`moltenMetal`）の2流体および粒子ごとの個別温度 `p.temp` を統合管理。120Hz ループの2回に1回（厳密な固定 60Hz）で更新し、Double Density Relaxation (DDR)、流体間粘性＆熱伝導、剛体との双方向衝突・アルキメデス浮力・水車トルク・エネルギー保存熱交換、`100°C` 沸騰蒸発、`960°C` 未満での溶融金属再凝固（固体鉄ブロック生成）、相転移時の流体退避（`evacuateParticlesFromBody`）、3パス流体描画（＋サーモ表示）を担当。 |
+| `src/renderer.js` | Canvas 2D カスタムレンダラ（`SandboxRenderer`）。カメラ変換（パン・ズーム・距離減衰シェイク）、グリッド、広大地面（目盛り付き）、全剛体・ギミックのベクター描画、物体内 2D 温度グリッドに基づく局所炭化・黒体赤熱発光・霜エッジ、FLIR 風サーモグラフィオーバーレイ（セル補間グラデーション・`lo..hi°C` バッジ・インスペクタ自動退避スケールバー）、`Constraint.pointAWorld/BWorld` によるズレゼロの制約描画、作図ドラッグプレビューを担当。 |
+| `src/vfx.js` | パーティクル・衝撃波リング・爆発発光・煙・炎・蒸気・熱ジェット・破片エフェクトおよび視野内距離減衰カメラシェイク管理（`VFXSystem`）。 |
+| `src/audio.js` | Web Audio API プロシージャル効果音シンセサイザ（`SoundEngine`）。外部音声ファイル無しで衝突音（素材別）、爆発音（距離ローパス減衰）、ガラス／木材破砕、バネ／ピン装着、破断音、レーザー、スラスター、蒸気ジュッ音（`playSizzle`）、燃焼／冷却ジェット音を生成（同時発音数上限・コンプレッサ保護付き）。 |
+| `src/icons.js` | 絵文字ゼロ（Zero-Emoji）を徹底するための統一 `1.8px` ストローク SVG アイコン定義（`ICONS`）。 |
+| `src/presets.js` | 初期状態 `empty`（まっさら）および各種実験サンプルシーン（`thermal_lab`, `rc_arena`, `water_wheel`, `domino_tnt`, `gear_factory`, `laser_fortress`, `ragdoll_park`）の構築ロジック。 |
+| `TODO.md` | ユーザー向けロードマップ・実装済みチェックリスト・今後のアイデアメモ。 |
+| `SPEC.md` | 本ドキュメント（AI・開発者向け技術仕様・不変条件リファレンス）。 |
+
+---
+
+## 2. 120Hz 物理ループの厳密な実行順序と依存関係
+
+再生速度（`timeScale: 0.05x〜2.00x`）やフレームレート変動に一切依存せず、同じ高さからの落下ダメージや爆発・熱伝導が常に完全一致するよう、**物理刻み幅は常に `FIXED_HZ = 120`（`FIXED_DT = 1/120 s`, `FIXED_MS = 8.333... ms`）で固定**されている。
+
+```text
+requestAnimationFrame(_loop(now)) [src/main.js]
+ ├── 1. FPS 計測 & 0.3s ごとの HUD / インスペクタ速度・温度ライブ表示同期
+ ├── 2. 水ツール長押し時の連続注水 (water.spawnStream)
+ ├── 3. VFX パーティクル更新 (vfx.update)
+ ├── 4. 物理アキュムレータ更新 (実行中かつ hitstopTimer <= 0 の場合)
+ │    accumulator += rawDt * timeScale
+ │    while (accumulator >= FIXED_DT && steps < 12):   // 最大1フレーム12サブステップでスパイラル防止
+ │     │
+ │     ├── [Step A] Matter.Engine.update(engine, FIXED_MS)
+ │     │     ├── 重力・外力による剛体 Verlet 速度・位置積分
+ │     │     ├── Broadphase & Detector.canCollide フック
+ │     │     │     ├── sbIgnore ペア除外（ピン／ボルト結合体や隣接ロープ節の自己衝突抑止）
+ │     │     │     └── sbLayerMask ビット積判定（共通衝突レイヤー A/B/C/D を持たない組を除外）
+ │     │     ├── Narrowphase & Collision.collides フック
+ │     │     │     └── circleRadius を持つ剛体（ボール・鉄球・車輪・爆弾等）を解析的真円で厳密判定
+ │     │     ├── Constraint ソルバ反復（positionIterations: 10, velocityIterations: 8）
+ │     │     ├── collisionStart イベント発火 -> sim._handleCollisionStart(pair)
+ │     │     │     ├── 法線相対速度 normalSpeed (60Hz換算正規化) 算出
+ │     │     │     ├── 消滅ブロック (void)・バウンサー (bouncer)・感圧地雷 (mine) 即時反応
+ │     │     │     └── 衝撃音・火花・決定論的衝突ダメージ (damageBody -> shatterBody / igniteExplosive)
+ │     │     └── collisionActive イベント発火 -> sim._handleCollisionActive(pair)
+ │     │           ├── 消滅ブロック・コンベア搬送速度付与 (_applyConveyor)
+ │     │           └── 接触点における局所セル間のエネルギー保存熱伝導 & 燃焼接触延焼 (_conductHeatPair)
+ │     │
+ │     └── [Step B] sim.update(FIXED_DT) [src/simulation.js]
+ │           ├── B-1. 相転移生成直後の猶予フレーム速度キャップ (spawnGraceSteps > 0 の剛体を <= 240px/s に制限)
+ │           ├── B-2. 全剛体逆順ループ:
+ │           │     ├── 地雷起動タイマー・バウンサー/消滅ブロック発光減衰
+ │           │     ├── コンベア有効速度更新（キー操作対応）
+ │           │     ├── 軸モーター駆動 & 軸ブレーキ（hasActiveAxleConstraint 検証付き・外れた車輪の空転防止）
+ │           │     ├── スラスター推進力 (Body.applyForce)・噴射VFX/SFX・水ジェットウォッシュ・排気熱コーン
+ │           │     ├── 熱源／冷却器 (_updateThermalEmitter):
+ │           │     │     ├── 本体温度の滑らかな加熱／冷却
+ │           │     │     ├── コーン内剛体の局所セル加熱／冷却 (_applyConeThermal)
+ │           │     │     └── コーン内流体粒子の加熱（100°C沸騰へ）／冷却（<=-4°C 局所クラスタ氷結＋相転移安定化）
+ │           │     ├── 爆薬のリモコン起爆判定 (justPressedKeys) & 導火線カウントダウン -> detonate()
+ │           │     ├── スポナー射出（母体速度継承・動的スポナーは銃口オフセット 48px で自爆回避）
+ │           │     ├── 重力特異点吸引／反発 (_updateBlackHole)
+ │           │     ├── レーザー照射 (_updateLaser: sbIgnore / 同一負グループ除外・局所セル集中加熱・焼灼ダメージ)
+ │           │     ├── 剛体ごとの熱シミュレーション (_updateBodyThermal):
+ │           │     │     ├── 物体内 2D 温度グリッド熱拡散 (_diffuseBodyGrid, ゼロGC tBuf 使用)
+ │           │     │     ├── 最高温セル基準の自然発火 (木材 >=260°C) & 爆薬熱暴走 (>=210°C)
+ │           │     │     ├── 表面積／熱容量比 (surfaceCoolRate) に基づくサイズ別大気放熱
+ │           │     │     ├── 燃焼セル局所発熱・炎VFX・燃料消費・燃え尽き炭化破砕
+ │           │     │     ├── 非接触の熱輻射 & 上昇気流対流 (_radiateHeatFromBody)
+ │           │     │     ├── 氷の融解 (>0°C: 潜熱吸収・段階縮小・2°C 実SPH水粒子滴下)
+ │           │     │     ├── 金属の融解 (>=1280°C: 潜熱吸収・段階縮小・1330°C+ 溶融金属SPH粒子滴下)
+ │           │     │     └── ガラスの熱衝撃破砕 (maxTemp > 720°C または 内部温度差 > 420°C)
+ │           │     └── マップ外落下オブジェクトの安全削除 (y > 4000 || |x| > 98000)
+ │           ├── B-3. エッジトリガーキー消費 (justPressedKeys.clear())
+ │           ├── B-4. 破断可能制約（ピン・ボルト・バネ・ロープ・ベルト）の伸び判定と切断 (_updateBreakableConstraints)
+ │           ├── B-5. 2D SPH 流体ステップ (water.stepFrom120Hz(floorY)) — 2サブステップに1回 = 固定 60Hz 実行:
+ │           │     ├── 1. 重力 & 重力特異点外力
+ │           │     ├── 2. ゼロアロケーション空間ハッシュ構築 (hashHead / hashNext)
+ │           │     ├── 3. 流体間粘性インパルス（溶融金属は高粘性）& 流体粒子間の熱伝導
+ │           │     ├── 4. 位置予測 (px, py 保存 -> x, y 更新)
+ │           │     ├── 5. Double Density Relaxation (DDR 圧力・近傍圧力位置補正)
+ │           │     ├── 6. 地面・剛体衝突解決 (_resolveRigidCollisions):
+ │           │     │     ├── 消滅ブロック吸収・バウンサー跳ね上げ・コンベア搬送
+ │           │     │     ├── 床と剛体底面に挟まれた粒子の横逃がし（油圧ジャッキ暴発防止）
+ │           │     │     ├── 流体粒子 ⇔ 剛体局所セル間のエネルギー保存熱交換 & 100°C 潜熱沸騰
+ │           │     │     ├── 剛体ごとの流体反力インパルス集計・上限キャップ適用 (Body.setVelocity 1回/剛体)
+ │           │     │     └── アルキメデス浮力 & 水中減衰
+ │           │     ├── 7. Verlet 速度導出・粒子放熱・100°C 到達水粒子の蒸気化
+ │           │     └── 8. 960°C 未満に冷えた溶融金属クラスタの再凝固（固体鉄生成＋相転移安定化）
+ │           └── B-6. 流体ステップ後の猶予フレーム速度再キャップ (spawnGraceSteps > 0 の剛体を保護)
+ │
+ ├── 5. 一時停止中はレーザープレビューのみ再計算 (sim.computeLaserPreview)
+ └── 6. 画面描画 (renderer.render(rawDt, uiState)) [src/renderer.js]
+```
+
+---
+
+## 3. 主要データ構造とプロパティ一覧
+
+### 3.1 剛体メタデータ `body.sb` および `body.collisionFilter`
+
+すべてのサンドボックス剛体は `tagBody(body, meta)` を通じて生成され、`body.sb` に以下のプロパティを持つ。複合剛体（歯車・ベルト節など `body.parts.length > 1`）の子パーツには `part.sbParent = body` が設定され、常にルート剛体へ解決される。
+
+| プロパティ | 型 | 説明 |
+| :--- | :--- | :--- |
+| `id` | `number` | 一意の連番エンティティ ID (`genId()`)。 |
+| `kind` | `string` | `'wood' \| 'ice' \| 'metal' \| 'glass' \| 'domino' \| 'ball' \| 'metalBall' \| 'tnt' \| 'bomb' \| 'mine' \| 'wall' \| 'bouncer' \| 'conveyor' \| 'gear' \| 'beltLink' \| 'ropeLink' \| 'laser' \| 'thermal' \| 'spawner' \| 'thruster' \| 'void' \| 'blackhole' \| 'ragdollPart' \| 'carBody' \| 'wheel' \| 'ground'` |
+| `label` | `string` | インスペクタ・トースト用の日本語表示名。 |
+| `material` | `string` | `'wood' \| 'ice' \| 'metal' \| 'gear' \| 'glass' \| 'stone' \| 'rubber'`（効果音・熱物性テーブルのキー）。 |
+| `w`, `h`, `radius` | `number?` | 矩形の幅・高さ、または円形オブジェクトの半径（px）。 |
+| `groupId`, `groupName` | `number?`, `string?` | グループ ID と名称。同一 `groupId` の物体はワンクリックで一括選択（再クリックで個別パーツへドリルダウン）。 |
+| `layerMask` | `number` | 4bit 衝突レイヤーマスク（`A=1, B=2, C=4, D=8`、通常物体初期値 `0b0001`、地面 `0b1111`）。`setBodyLayerMask()` で `collisionFilter.sbLayerMask` と同期。 |
+| `destructible` | `boolean` | 衝撃・爆風・レーザーで破壊可能か。 |
+| `hp`, `maxHp` | `number` | 現在耐久値と最大耐久値。 |
+| `explosive`, `_ignited`, `fuseTimer`, `maxFuse`, `blastPower`, `blastRadius`, `blastImpulse` | 各種 | 爆薬系（`tnt`, `bomb`, `mine`）の起爆フラグ、残り秒数、独立した威力倍率と爆風半径。 |
+| `motorRadPerSec`, `motorBrake` | `number`, `boolean` | 軸モーター目標角速度（rad/s）と軸ブレーキ ON/OFF。 |
+| `keyForward`, `keyReverse`, `keyBrake`, `keyActivate` | `string` | `KeyboardEvent.code` 形式（例: `'ArrowRight'`, `'KeyW'`）のキーバインド。未設定は `''`。 |
+| `isFiring` | `boolean` | スラスター・レーザー・熱源・重力特異点の現在フレーム作動状態。 |
+| `baseDensity` | `number` | `Static` 化で `body.density` が `Infinity` になっても保持される本来の有限密度。 |
+| `temp`, `minTemp`, `maxTemp` | `number` | 全セルの平均温度・最低温度・最高温度（°C）。環境温度 `AMBIENT_TEMP = 20`。 |
+| `tNx`, `tNy` | `number` | 物体内 2D 温度グリッドの分割数（各軸 `1〜8`、約 `24px` ピッチ）。 |
+| `tGrid`, `tBuf` | `Float32Array` | 長さ `tNx * tNy` の局所セル温度配列と、熱拡散計算用のゼロ GC スクラッチ配列。 |
+| `conductivity`, `specificHeat` | `number` | 熱伝導率と比熱。 |
+| `thermalMass`, `tCellThermalMass` | `number` | 物体の総熱容量（`Area * baseDensity * specificHeat`）および 1セルあたり熱容量。 |
+| `surfaceCoolRate` | `number` | 周囲長／熱容量比から算出されるサイズ依存の大気放熱係数（大質量金属ほど冷めにくい）。 |
+| `flammable`, `ignitionTemp`, `burning`, `burnFuel` | 各種 | 可燃フラグ、発火温度（木材 `260°C` / 爆薬 `210°C`）、燃焼中フラグ、残り燃料（`1.0 -> 0.0`）。 |
+| `meltTemp`, `meltProgress`, `meltDropAccum` | `number` | 融点（氷 `0°C` / 金属 `1280°C`）、融解進行度（`0..1`）、流体粒子生成アキュムレータ。 |
+| `spawnGraceSteps` | `number?` | 流体からの相転移（氷結・再凝固）直後のインパルス・速度暴発抑止猶予ステップ数。 |
+| `_removed` | `boolean?` | `removeBodySafely()` 済みフラグ（二重削除・参照残りを防止）。 |
+
+**`body.collisionFilter` 拡張プロパティ:**
+- `sbBodyId: number` — `body.sb.id` と同一。
+- `sbIgnore: Set<number>` — 衝突を除外する相手 `sbBodyId` の集合（ピン・ボルト結合ペア、隣接ロープ／ベルト節）。
+- `sbLayerMask: number` — `(filterA.sbLayerMask & filterB.sbLayerMask) === 0` のペアは衝突しない。
+
+### 3.2 接続制約メタデータ `constraint.sb`
+
+| `kind` | 構造・特徴 | 主なプロパティ |
+| :--- | :--- | :--- |
+| `'spring'` | 伸縮バネ | `breakable: boolean`, `breakStretch: number` (px), `graceSteps: number` |
+| `'rope'` | 直線ワイヤー | `breakable: boolean`, `breakStretch: number` (px), `graceSteps: number` |
+| `'pin'` | 回転自由な軸ピン | `breakable: boolean`, `breakStretch: number` (`0.2〜10.0`), `graceSteps: number` |
+| `'bolt'` / `'boltAux'` | 回転ロック固定ボルト（`±20px` の2本ペア制約） | 主制約 `'bolt'` が `companion` に副制約 `'boltAux'` を保持（削除・破断時は両方同時削除）。 |
+| `'chainLink'` | 多関節物理ロープの節間ジョイント | `breakable`, `breakStretch`, `graceSteps` |
+| `'beltLink'` | タイミング／フラットベルトの節間ジョイント | `breakable`, `breakStretch`, `graceSteps` |
+| `'joint'` / `'suspension'` | ラグドール関節・車両サスペンション | 内部構造用（直接クリック選択対象外）。 |
+
+### 3.3 SPH 流体粒子 `water.particles[i]`
+
+| プロパティ | 型 | 説明 |
+| :--- | :--- | :--- |
+| `x`, `y` | `number` | 現在ワールド座標（px）。 |
+| `px`, `py` | `number` | 直前 60Hz ステップ座標（Verlet 速度導出用）。 |
+| `vx`, `vy` | `number` | 速度（px/s）。最大 `MAX_SPEED = 1450` にクランプ。 |
+| `r` | `number` | 粒子半径（標準 `7` px、溶融金属 `7.5` px）。 |
+| `rho`, `rhoNear` | `number` | DDR 密度・近傍密度。 |
+| `type` | `'water' \| 'moltenMetal'` | 流体種別（水または高粘性・高温発光する溶融金属）。 |
+| `temp` | `number` | 粒子ごとの個別温度（°C）。水は `>= 100°C` で蒸気化して消滅、冷却器で `<= -4°C` になると氷結。溶融金属は `< 960°C` で固体鉄ブロックへ再凝固。 |
+
+### 3.4 シーン JSON スキーマ (`SCENE_FORMAT_VERSION = 1`) & `HistoryManager`
+
+`serializeScene(engine, water, meta)` が生成するスナップショット（Undo/Redo スタック要素および保存 `.json` 共通フォーマット）：
+
+| トップレベルキー | 型 | 内容 |
+| :--- | :--- | :--- |
+| `app`, `version`, `timestamp` | `string`, `number`, `number` | `'KINETIC_LAB_2D'`, `1`, 保存時刻ミリ秒。 |
+| `gravity` | `{ x: number, y: number }` | ワールド重力ベクトル。 |
+| `camera` | `{ x: number, y: number, zoom: number } \| null` | 視点座標とズーム倍率（JSON ファイル読込時は視点も復元、Undo/Redo 時はユーザーの現在視点を維持）。 |
+| `bodies` | `Array<BodySnapshot>` | `ground` / 境界を除く全剛体の `{ id, kind, x, y, angle, vx, vy, omega, isStatic, isSensor, friction, frictionAir, restitution, density, cfGroup, ignoreIds, sb }`。`sb.tGrid` は数値配列、`hp`/`maxHp` の無限大は `null` として格納。 |
+| `constraints` | `Array<ConstraintSnapshot>` | 全 `c.sb` 制約の `{ bodyAId, pointA, bodyBId, pointB, stiffness, damping, length, companionIdx, sb }`。 |
+| `fluids` | `Array<[x, y, vx, vy, r, isMolten, temp]>` | 全 SPH 流体粒子のコンパクト 7 要素タプル配列（`isMolten`: `0=water`, `1=moltenMetal`）。 |
+
+---
+
+## 4. 絶対に守るべき設計上の制約・地雷ポイント
+
+### 4.1 120Hz 決定論と速度スケーリング (`STEP_SCALE`)
+- `Engine.update` には**必ず固定値 `FIXED_MS` (`1000 / 120`)** を渡すこと。可変 `dt` や `dt * timeScale` を `Engine.update` に直接渡してはならない（再生速度で落下ダメージやバネ挙動が変わるバグの原因となる）。
+- Matter.js の `body.velocity` は「1ステップ（1/120秒）あたりの移動 px」である。60Hz 基準の速度定数を設定する際は `STEP_SCALE` (`60 / 120 = 0.5`) を掛け、px/s へ変換する際は `FIXED_HZ` (`120`) を掛けること。
+
+### 4.2 Matter.js `Constraint` オフセットの非逆回転ルール
+- `Constraint.create({ bodyA, pointA })` の `pointA` / `pointB` はローカル回転座標ではなく**「現在の `body.position` からのワールド軸オフセット（`worldPt - body.position`）」**を渡す仕様である（Matter.js 側が毎ステップ角度差分だけ回転させる）。生成時に `-body.angle` で逆回転させると回転箱への接続位置がズレるため、必ず `toBodyWorldOffset(body, worldPt)` を使うこと。
+- 制約の描画・破断距離計算には必ず `Constraint.pointAWorld(c)` / `Constraint.pointBWorld(c)` を使うこと。
+
+### 4.3 `Static <-> Dynamic` 変換時の `Infinity` 汚染防止
+- `isStatic: true` で初期生成された剛体（スポナー、レーザー、熱源、固定壁、Static ON で描いたブロック等）は `mass = Infinity, inertia = Infinity, density = Infinity, _original = null` となっている。
+- これに素の `Matter.Body.setStatic(body, false)` を呼ぶと `mass: Infinity` のまま動的化され、`0 * Infinity = NaN` で物理ソルバが即座に破綻する。**必ず `setBodyStaticSafe(body, isStatic)` を経由させること**（内部でローカル頂点から正確な有限質量と慣性モーメント `Vertices.inertia(localVerts, mass) * 4` を再構築する）。
+- また `duplicateBody()` でも `body.density` が `Infinity` の場合にそのまま渡さないよう `Number.isFinite(body.density)` ガードを維持すること。
+
+### 4.4 ゼロアロケーション SPH 流体ルール
+- `src/water.js` の `update()` ループ内では、毎フレームの配列／オブジェクト新規生成を極力避け、事前確保済みの `Int32Array` / `Float32Array`（`hashHead`, `hashNext`, `nbIdx`, `nbNx`, `nbNy`, `nbQ`）を再利用すること。
+- 上限 `HARD_SAFETY_CAP = 6000` に達した際は新規スポーンをスキップするだけで、**既存の水粒子を勝手に古い順削除（リサイクル）してはならない**（「水出しすぎると一部消える」現象の防止）。
+- 配列から粒子を `splice` 削除した後のループでは、キャッシュした旧要素数 `n` ではなく必ず最新の `particles.length` を参照すること。
+
+### 4.5 流体 ⇔ 剛体 相転移（氷結・溶融金属凝固）の暴発防止 5 原則
+柔らかい SPH 流体粒子が硬い剛体（氷キューブ・凝固鉄インゴット）へ変化する際、座標重なりによる発砲（超高速射出）を防ぐため以下の5層防御を**すべて維持**すること：
+1. **空間局所クラスタリング**：コーン全体から離れた粒子を平均座標にしてはならない。必ずシード粒子から半径 `26〜32px` 以内の近傍粒子のみをクラスタ化して重心に生成すること。
+2. **反復めり込み解消 (`stabilizePhaseSpawnedBody`)**：動的剛体との解消を先に行い、**静的壁・床との解消を各反復の最後に実行**して薄い容器壁の貫通を防ぐこと。横方向に挟まれた場合は上方の自由表面へ段階リフトし、さらに隣接する動的剛体にも一時的な `spawnGraceSteps` を付与する。
+   - **地雷注意**：`Matter.Collision.collides(a, b)` は分離軸の所有側によって戻り値の `col.bodyA` / `col.bodyB` を内部で入れ替える場合がある。押し出し方向を決める際は必ず `(newBody.position - other.position) · col.normal` の符号で外向きを判定すること。
+3. **Verlet 速度ゼロの流体退避 (`evacuateParticlesFromBody`)**：新剛体と重なった周囲の流体粒子を外へ押し出す際、**`p.x, p.y` と同時に `p.px, p.py` にも同じ移動量を加算**し、`(x - px) / dt` による `900px/s` の擬似水弾化を防ぐこと。また横押し出し先が静的壁に入る場合は剛体上端（自由表面）へ逃がすこと。
+4. **床挟み粒子の横逃がし＆剛体ごとの流体反力上限キャップ**：剛体底面と地面の間に粒子が挟まれた際（`pinchedAgainstFloor`）は粒子を左右へ逃がし、上向き油圧ジャッキ反力をゼロにすること。また流体→剛体の速度変化 `sumDvX, sumDvY` は粒子ごとに `Body.setVelocity` せず、**1剛体につき1ステップあたり1回・上限キャップ付きで適用**すること。
+5. **前後猶予キャップ (`spawnGraceSteps`)**：生成直後の約24ステップは `sim.update` の冒頭（`Engine.update` 直後）と末尾（`water.stepFrom120Hz` 直後）の両方で速度・角速度を穏やかにクランプすること。
+
+### 4.6 解析的真円衝突とスケーリング同期
+- 円形剛体（`ball`, `metalBall`, `wheel`, `bomb`, ラグドール頭部）は `body.circleRadius` により解析的真円衝突フックが適用され、高速回転時も多角形頂点ガタつき `0.000px` を保証している。
+- 融解などで円形剛体に `Body.scale(body, f, f)` を適用する際は、`sb.radius` と `body.circleRadius` が二重縮小または不整合にならないよう注意すること（Matter.js の `Body.scale` は内部で `body.circleRadius` を自動スケールする）。
+
+### 4.7 熱グリッド (`tGrid`) のエネルギー保存と CFL 安定条件
+- 物体への局所加熱・冷却は直接 `sb.temp` だけを書き換えず、必ず `addHeatAtWorld(body, wx, wy, heatJoules)`（または全体均一設定時は `setBodyUniformTemp(body, temp)`）を使い、`tGrid` と統計値（`temp`, `minTemp`, `maxTemp`）の整合性を保つこと。
+- `_diffuseBodyGrid` の拡散係数 `alpha` は 2次元陽解法の数値発散を防ぐため **必ず `alpha <= 0.22`（`< 0.25`）にクランプ**すること。
+- 非可燃の高温金属に `spawnFire()`（炎パーティクル）を出してはならない（金属は黒体赤熱発光と `1280°C` 以上の溶融金属流体化のみで表現する）。
+
+### 4.8 UI・アセット・キャッシュバスター規約
+- **絵文字禁止（Zero-Emoji）**：HTML / Canvas / トースト / ラベルのすべてにおいて Unicode 絵文字を一切使用せず、`src/icons.js` のベクター SVG または図形描画を使用すること。
+- **初期状態**：起動時は必ず `empty`（まっさらな新規キャンバス）で開始し、右上 HUD は **`FPS` と `物体` の2項目のみ**とすること。
+- **ショートカット競合保護**：`Ctrl` / `Cmd` 修飾キー付きグローバル操作（`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`, `Ctrl+S`, `Ctrl+O`, `Ctrl+A`）を最優先で処理した上で、シミュレーション実行中（`!this.paused`）は、`sim.getBoundKeySummary()` に登録されている単キー操縦バインド（例: `WASD` や矢印キー）を単キーエディタショートカット（`D`, `R`, `V`, `G`, `T`, `E`, `1-6`, `Space` 等）より先に捕捉してギミック操作へ優先ルーティングすること。
+- **ES Module キャッシュバスター**：JS または CSS を更新した際は、`index.html` 内の `style.css?v=N`、`importmap` 内の全モジュール `?v=N`、および `src/main.js?v=N` のバージョン番号（現在 `?v=17`）を必ず同時にインクリメントすること。
+
+### 4.9 シーン直列化・Undo/Redo の不変条件（地雷ポイント）
+- **`Infinity` の JSON `null` 化対策**：`JSON.stringify` は `Infinity` を `null` に変換する。復元時に `Number(null) === 0` と誤認すると非破壊剛体（`hp: Infinity`）が即座に耐久 0 で粉砕されるため、`maxHp: null` / `hp: null` は必ず `Infinity` へ戻し、`density` も `Static` 時の `Infinity` ではなく有限の `sb.baseDensity` を保存すること。
+- **回転済み剛体への制約オフセット復元順序**：Matter.js の `c.pointA` / `c.pointB` は現在角度におけるワールド軸オフセットであるため、デシリアライズ時は **① `angle: 0` で剛体を生成 → ② `Body.setAngle(body, snap.angle)` で回転適用 → ③ `setBodyStaticSafe(body, snap.isStatic)` → ④ 保存された `pointA, pointB` をそのまま `Constraint.create` に渡す** 順序を厳守すること（`< 0.0001px` 精度で接続位置が完全一致する）。
+- **歯車の二重ピン防止 (`skipPin: true`) & ボルト副制約ペア再結合 (`companionIdx`)**：`createGear` は通常ワールド固定ピンを自動生成するため、復元時は必ず `{ skipPin: true }` を渡して制約リスト側からのみピンを復元すること。また固定ボルトの主制約 `'bolt'` と副制約 `'boltAux'` の `sb.companion` 双方向リンクは `companionIdx` で復元すること。
+- **ID カウンタ追い越し & 負の衝突グループ再採番**：復元完了時に必ず `ensureCountersAbove(maxEntityId, maxGroupId)` を呼んで以後の新規生成 ID 重複を防ぎ、車両やラグドール用の負の `collisionFilter.group` は `Body.nextGroup(true)` で一意な負グループへ再マップすること。
+- **1 操作 = 1 Undo チェックポイント原則**：連続注水・右クリック連続消去・インスペクタや重力スライダーのドラッグ・一時停止中のドラッグ移動では毎フレーム履歴を積まず、**変更開始直前の 1 スナップショットのみ**を記録すること（未移動の単クリック選択や空振り右クリックでは履歴を積まない）。また一時停止中に編集（`editedWhilePaused = true`）してから再生を再開する瞬間に自動で実行前チェックポイントを 1 つ積み、爆発・崩壊後も `Ctrl+Z` 一発で再生直前の設計状態へ巻き戻せるように維持すること。

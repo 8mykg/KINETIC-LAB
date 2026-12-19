@@ -11,6 +11,7 @@ import {
   addHeatAtWorld,
   syncBodyTempStats,
   thermalCellToWorld,
+  stabilizePhaseSpawnedBody,
   restoreCollisionPairIfUnpinned,
   createSuperBall,
   createWoodBox,
@@ -483,6 +484,22 @@ export class SandboxSimulation {
       const sb = body.sb;
       if (!sb || sb._removed) continue;
 
+      // Phase-transition spawn grace window: caps any residual solver impulse right after solidification!
+      if (sb.spawnGraceSteps > 0) {
+        sb.spawnGraceSteps--;
+        if (!body.isStatic) {
+          const maxGraceSpd = 2.0; // 240 px/s at 120Hz
+          const spd = Math.hypot(body.velocity.x, body.velocity.y);
+          if (spd > maxGraceSpd) {
+            const s = maxGraceSpd / spd;
+            Body.setVelocity(body, { x: body.velocity.x * s, y: body.velocity.y * s });
+          }
+          if (Math.abs(body.angularVelocity) > 0.07) {
+            Body.setAngularVelocity(body, Math.sign(body.angularVelocity) * 0.07);
+          }
+        }
+      }
+
       if (sb.isMine && sb.armDelay > 0) {
         sb.armDelay = Math.max(0, sb.armDelay - dt);
       }
@@ -665,6 +682,22 @@ export class SandboxSimulation {
     if (this.water && this.water.count > 0) {
       const floorY = this.boundaries?.[0]?.sb?.floorY ?? 792;
       this.water.stepFrom120Hz(floorY);
+    }
+
+    // Post-fluid grace velocity clamp so newly solidified bodies stay calm leaving the step
+    const postBodies = Composite.allBodies(this.world);
+    for (let i = 0; i < postBodies.length; i++) {
+      const b = postBodies[i];
+      if (!b.isStatic && b.sb?.spawnGraceSteps > 0) {
+        const spd = Math.hypot(b.velocity.x, b.velocity.y);
+        if (spd > 2.0) {
+          const s = 2.0 / spd;
+          Body.setVelocity(b, { x: b.velocity.x * s, y: b.velocity.y * s });
+        }
+        if (Math.abs(b.angularVelocity) > 0.07) {
+          Body.setAngularVelocity(b, Math.sign(b.angularVelocity) * 0.07);
+        }
+      }
     }
   }
 
@@ -1211,7 +1244,7 @@ export class SandboxSimulation {
         if (sb.radius && sb.radius > 11) {
           Body.scale(body, factor, factor);
           sb.radius *= factor;
-          if (body.circleRadius) body.circleRadius *= factor;
+          if (body.circleRadius) body.circleRadius = sb.radius;
         } else if (sb.w && sb.h && sb.w > 16 && sb.h > 16) {
           Body.scale(body, factor, factor);
           sb.w *= factor;
@@ -1339,7 +1372,7 @@ export class SandboxSimulation {
     if (this.water && this.water.count > 0) {
       const particles = this.water.particles;
       sb._freezeCooldown = Math.max(0, (sb._freezeCooldown || 0) - dt);
-      const frozenHits = [];
+      let freezeSeedIdx = -1;
       for (let i = particles.length - 1; i >= 0; i--) {
         const p = particles[i];
         const dx = p.x - nozX;
@@ -1362,30 +1395,66 @@ export class SandboxSimulation {
           // Cryo cooler chills water drops (freezes into solid ice once p.temp <= -4°C!)
           // and rapidly quenches molten metal so it solidifies!
           p.temp = Math.max(-60, p.temp - 190 * power * falloff * dt);
-          if (p.type === 'water' && p.temp <= -4 && sb._freezeCooldown <= 0 && frozenHits.length < 4) {
-            frozenHits.push(i);
+          if (freezeSeedIdx === -1 && p.type === 'water' && p.temp <= -4 && sb._freezeCooldown <= 0) {
+            freezeSeedIdx = i;
           }
         }
       }
 
-      // Freeze clusters of supercooled water drops (<= -4°C) into solid ice cubes!
-      if (isCooler && frozenHits.length >= 4 && this.getDynamicBodyCount() < MAX_DYNAMIC_BODIES) {
-        let avgX = 0;
-        let avgY = 0;
-        for (const idx of frozenHits) {
-          avgX += particles[idx].x;
-          avgY += particles[idx].y;
+      // Freeze a spatially LOCALIZED cluster (<= 26px radius) of supercooled water drops into a solid ice cube,
+      // then depenetrate against rigid neighbors AND evacuate overlapping fluid particles cleanly!
+      if (isCooler && freezeSeedIdx !== -1 && this.getDynamicBodyCount() < MAX_DYNAMIC_BODIES) {
+        const seed = particles[freezeSeedIdx];
+        const cluster = [freezeSeedIdx];
+        const clusterRSq = 26 * 26;
+        for (let i = 0; i < particles.length; i++) {
+          if (i === freezeSeedIdx) continue;
+          const o = particles[i];
+          if (o.type === 'water' && o.temp <= 0) {
+            const dx = o.x - seed.x;
+            const dy = o.y - seed.y;
+            if (dx * dx + dy * dy <= clusterRSq) {
+              cluster.push(i);
+              if (cluster.length >= 5) break;
+            }
+          }
         }
-        avgX /= frozenHits.length;
-        avgY /= frozenHits.length;
-        for (const idx of frozenHits) {
-          particles.splice(idx, 1);
+
+        if (cluster.length >= 4) {
+          let avgX = 0;
+          let avgY = 0;
+          let avgVx = 0;
+          let avgVy = 0;
+          for (const idx of cluster) {
+            avgX += particles[idx].x;
+            avgY += particles[idx].y;
+            avgVx += particles[idx].vx;
+            avgVy += particles[idx].vy;
+          }
+          avgX /= cluster.length;
+          avgY /= cluster.length;
+          avgVx /= cluster.length;
+          avgVy /= cluster.length;
+
+          cluster.sort((a, b) => b - a);
+          for (const idx of cluster) {
+            particles.splice(idx, 1);
+          }
+
+          const floorY = this.boundaries?.[0]?.sb?.floorY ?? 792;
+          const cube = createIceBlock(avgX, avgY, 24, 24, { temp: -28 });
+          Composite.add(this.world, cube);
+          stabilizePhaseSpawnedBody(
+            this.world,
+            cube,
+            { x: avgVx / FIXED_HZ, y: avgVy / FIXED_HZ },
+            24
+          );
+          this.water.evacuateParticlesFromBody(cube, 2.0, floorY);
+          this.vfx.spawnRing(cube.position.x, cube.position.y, '#67e8f9', 22);
+          this.sound.playAttach();
+          sb._freezeCooldown = 0.28;
         }
-        const cube = createIceBlock(avgX, avgY, 24, 24, { temp: -28 });
-        Composite.add(this.world, cube);
-        this.vfx.spawnRing(avgX, avgY, '#67e8f9', 22);
-        this.sound.playAttach();
-        sb._freezeCooldown = 0.28;
       }
     }
   }

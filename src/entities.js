@@ -407,8 +407,26 @@ export function genGroupId() {
   return nextGroupId++;
 }
 
+export function ensureCountersAbove(maxEntityId = 0, maxGroupId = 0) {
+  if (maxEntityId >= nextEntityId) nextEntityId = maxEntityId + 1;
+  if (maxGroupId >= nextGroupId) nextGroupId = maxGroupId + 1;
+}
+
+export function assignBodyExplicitId(body, explicitId) {
+  if (!body?.sb || !Number.isInteger(explicitId) || explicitId <= 0) return;
+  body.sb.id = explicitId;
+  body.collisionFilter.sbBodyId = explicitId;
+  if (body.parts && body.parts.length > 1) {
+    for (let i = 1; i < body.parts.length; i++) {
+      body.parts[i].collisionFilter.sbBodyId = explicitId;
+    }
+  }
+  if (explicitId >= nextEntityId) nextEntityId = explicitId + 1;
+}
+
 function tagBody(body, meta) {
-  const id = genId();
+  const id = Number.isInteger(meta.explicitId) && meta.explicitId > 0 ? meta.explicitId : genId();
+  if (id >= nextEntityId) nextEntityId = id + 1;
   const ignoreSet = new Set();
   const layerMask = meta.layerMask ?? (meta.isBoundary ? 0b1111 : 0b0001);
   const matKey = meta.material || 'wood';
@@ -540,6 +558,113 @@ export function mountBodyWithBolt(world, hostBody, body, x, y, opts = {}) {
     breakable: Boolean(opts.breakable),
     breakStretch: opts.breakStretch,
   });
+}
+
+// Safely depenetrate & velocity-cap a newly solidified rigid body (e.g. Water -> Ice or Molten -> Metal)
+// so overlapping neighbors or boundaries NEVER trigger explosive Matter.js position-solver launches!
+export function stabilizePhaseSpawnedBody(world, newBody, initStepVel = { x: 0, y: 0 }, graceSteps = 24) {
+  if (!world || !newBody) return;
+  const allBodies = Composite.allBodies(world);
+
+  const resolvePass = (staticPass) => {
+    let moved = false;
+    for (let i = 0; i < allBodies.length; i++) {
+      const other = allBodies[i];
+      if (other === newBody || other.isSensor || other.sb?._removed) continue;
+      if (Boolean(other.isStatic) !== staticPass) continue;
+
+      const bA = newBody.bounds;
+      const bB = other.bounds;
+      if (bA.max.x < bB.min.x || bA.min.x > bB.max.x || bA.max.y < bB.min.y || bA.min.y > bB.max.y) {
+        continue;
+      }
+      const col = Collision.collides(newBody, other);
+      if (!col || !col.collided || !(col.depth > 0.05)) continue;
+
+      // Note: Matter.Collision.collides may swap col.bodyA/col.bodyB internally;
+      // orient normal unambiguously from `other` toward `newBody`!
+      const dx = newBody.position.x - other.position.x;
+      const dy = newBody.position.y - other.position.y;
+      const sign = dx * col.normal.x + dy * col.normal.y >= 0 ? 1 : -1;
+      let nx = col.normal.x * sign;
+      let ny = col.normal.y * sign;
+      // Against dynamic siblings inside a container, slightly bias relief upward (-y) into free surface
+      if (!staticPass && Math.abs(nx) > 0.85 && Math.abs(ny) < 0.3) {
+        ny -= 0.35;
+        const len = Math.hypot(nx, ny) || 1;
+        nx /= len;
+        ny /= len;
+      }
+      const push = col.depth + 0.6;
+      Body.setPosition(newBody, {
+        x: newBody.position.x + nx * push,
+        y: newBody.position.y + ny * push,
+      });
+      moved = true;
+    }
+    return moved;
+  };
+
+  // Resolve dynamic overlaps first, then enforce static walls/floor LAST in every iteration
+  // so a newly formed block can NEVER be pushed through a thin container wall!
+  for (let iter = 0; iter < 6; iter++) {
+    const movedDyn = resolvePass(false);
+    const movedStat = resolvePass(true);
+    if (!movedDyn && !movedStat) break;
+  }
+
+  // If wedged horizontally in a gap narrower than newBody's width, lift upward toward the free fluid surface!
+  const hasResidualOverlap = () => {
+    const bA = newBody.bounds;
+    for (let i = 0; i < allBodies.length; i++) {
+      const other = allBodies[i];
+      if (other === newBody || other.isSensor || other.sb?._removed) continue;
+      const bB = other.bounds;
+      if (bA.max.x < bB.min.x || bA.min.x > bB.max.x || bA.max.y < bB.min.y || bA.min.y > bB.max.y) continue;
+      const col = Collision.collides(newBody, other);
+      if (col && col.collided && col.depth > 1.2) return true;
+    }
+    return false;
+  };
+
+  for (let lift = 0; lift < 6 && hasResidualOverlap(); lift++) {
+    const stepUp = (newBody.sb?.h || 24) * 0.55;
+    Body.setPosition(newBody, { x: newBody.position.x, y: newBody.position.y - stepUp });
+    resolvePass(false);
+    resolvePass(true);
+  }
+
+  // Also grant a brief impulse-cap grace window to any immediate touching dynamic neighbor
+  // so neither the newly formed crystal nor an adjacent block can ever be ejected!
+  const bFinal = newBody.bounds;
+  for (let i = 0; i < allBodies.length; i++) {
+    const other = allBodies[i];
+    if (other === newBody || other.isStatic || other.isSensor || !other.sb || other.sb._removed) continue;
+    const bB = other.bounds;
+    if (
+      bFinal.max.x + 2 >= bB.min.x &&
+      bFinal.min.x - 2 <= bB.max.x &&
+      bFinal.max.y + 2 >= bB.min.y &&
+      bFinal.min.y - 2 <= bB.max.y
+    ) {
+      other.sb.spawnGraceSteps = Math.max(other.sb.spawnGraceSteps || 0, Math.min(18, graceSteps));
+    }
+  }
+
+  // Clamp initial step velocity gently AFTER setPosition so Verlet positionPrev has zero phantom spike
+  const maxStepSpd = 0.8; // 96 px/s at 120Hz
+  let vx = Number.isFinite(initStepVel.x) ? initStepVel.x : 0;
+  let vy = Number.isFinite(initStepVel.y) ? initStepVel.y : 0;
+  const spd = Math.hypot(vx, vy);
+  if (spd > maxStepSpd) {
+    vx = (vx / spd) * maxStepSpd;
+    vy = (vy / spd) * maxStepSpd;
+  }
+  Body.setVelocity(newBody, { x: vx, y: vy });
+  Body.setAngularVelocity(newBody, 0);
+  if (newBody.sb) {
+    newBody.sb.spawnGraceSteps = graceSteps;
+  }
 }
 
 // Analytic circle collisions are exact regardless of vertex count, so 28 sides keeps AABBs & raycasts light!
@@ -942,7 +1067,7 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
   });
 
   Composite.add(world, gear);
-  const pin = createPinConstraint(world, null, { x, y }, gear, { x, y });
+  const pin = opts.skipPin ? null : createPinConstraint(world, null, { x, y }, gear, { x, y });
   return { body: gear, constraint: pin };
 }
 
@@ -1562,6 +1687,7 @@ export function createTimingBelt(world, c1, r1, c2, r2, opts = {}) {
       toothed,
       hasLug,
       linkLen: linkLen + 3,
+      initAng: ang,
       destructible: true,
       maxHp: strength === 'weak' ? 20 : strength === 'strong' ? 260 : 58,
       color: toothed ? '#1e293b' : '#334155',
@@ -1859,4 +1985,169 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
     Composite.add(world, created);
   }
   return created;
+}
+
+// Reconstruct sub-part bodies (carBody, wheel, ragdollPart, ropeLink, beltLink) during Undo/Redo & JSON load
+export function reconstructPartBody(snap) {
+  const sb = snap.sb || {};
+  const kind = snap.kind;
+  const x = snap.x;
+  const y = snap.y;
+
+  if (kind === 'carBody') {
+    const w = sb.w || 96;
+    const h = sb.h || 26;
+    const body = Bodies.rectangle(x, y, w, h, {
+      density: snap.density ?? 0.0022,
+      friction: snap.friction ?? 0.4,
+      restitution: snap.restitution ?? 0.15,
+      chamfer: { radius: 8 },
+    });
+    return tagBody(body, {
+      explicitId: snap.id,
+      kind: 'carBody',
+      label: sb.label || '車両シャーシ',
+      material: 'metal',
+      w,
+      h,
+      color: sb.color || '#f97316',
+      accent: sb.accent || '#ffedd5',
+    });
+  }
+
+  if (kind === 'wheel') {
+    const r = sb.radius || 18;
+    const body = Bodies.circle(
+      x,
+      y,
+      r,
+      {
+        density: snap.density ?? 0.003,
+        friction: snap.friction ?? 0.95,
+        restitution: snap.restitution ?? 0.25,
+      },
+      circleSides(r)
+    );
+    return tagBody(body, {
+      explicitId: snap.id,
+      kind: 'wheel',
+      label: sb.label || '駆動輪',
+      material: 'rubber',
+      radius: r,
+      motorRadPerSec: sb.motorRadPerSec ?? 0,
+      motorBrake: Boolean(sb.motorBrake),
+      keyForward: sb.keyForward || '',
+      keyReverse: sb.keyReverse || '',
+      keyBrake: sb.keyBrake || '',
+      color: sb.color || '#1e293b',
+      accent: sb.accent || '#94a3b8',
+    });
+  }
+
+  if (kind === 'ragdollPart') {
+    const common = {
+      friction: snap.friction ?? 0.45,
+      restitution: snap.restitution ?? 0.25,
+      density: snap.density ?? 0.0016,
+    };
+    if (sb.partName === 'head') {
+      const r = sb.radius || 13;
+      return tagBody(Bodies.circle(x, y, r, common, 18), {
+        explicitId: snap.id,
+        kind: 'ragdollPart',
+        label: sb.label || 'ラグドール(頭)',
+        partName: 'head',
+        material: 'rubber',
+        radius: r,
+        color: sb.color || '#fbbf24',
+        accent: sb.accent || '#1e293b',
+      });
+    }
+    const w = sb.w || 11;
+    const h = sb.h || 36;
+    const cham = Math.min(6, Math.min(w, h) * 0.35);
+    return tagBody(Bodies.rectangle(x, y, w, h, { ...common, chamfer: { radius: cham } }), {
+      explicitId: snap.id,
+      kind: 'ragdollPart',
+      label: sb.label || 'ラグドール',
+      partName: sb.partName || 'limb',
+      material: 'rubber',
+      w,
+      h,
+      color: sb.color || '#38bdf8',
+      accent: sb.accent || '#0284c7',
+    });
+  }
+
+  if (kind === 'ropeLink') {
+    const w = sb.w || 20;
+    const h = sb.h || 6.5;
+    const body = Bodies.rectangle(x, y, w, h, {
+      chamfer: { radius: 3 },
+      density: snap.density ?? 0.0014,
+      friction: snap.friction ?? 0.55,
+      frictionAir: snap.frictionAir ?? 0.008,
+      restitution: snap.restitution ?? 0.05,
+    });
+    return tagBody(body, {
+      explicitId: snap.id,
+      kind: 'ropeLink',
+      label: sb.label || 'ロープ節',
+      material: 'wood',
+      w,
+      h,
+      destructible: sb.destructible ?? true,
+      maxHp: sb.maxHp ?? 48,
+      color: sb.color || '#d4a359',
+      accent: sb.accent || '#92612b',
+    });
+  }
+
+  if (kind === 'beltLink') {
+    const toothed = sb.toothed !== false;
+    const hasLug = Boolean(sb.hasLug);
+    const linkLen = sb.linkLen || 17;
+    const initAng = sb.initAng ?? 0;
+    const band = Bodies.rectangle(x, y, linkLen, toothed ? 7 : 6.5, {
+      angle: initAng,
+      chamfer: { radius: 2 },
+    });
+    let link;
+    if (hasLug) {
+      const inx = -Math.sin(initAng);
+      const iny = Math.cos(initAng);
+      const lug = Bodies.rectangle(x + inx * 5.5, y + iny * 5.5, 9, 8, { angle: initAng });
+      link = Body.create({
+        parts: [band, lug],
+        density: snap.density ?? 0.0022,
+        friction: snap.friction ?? 0.9,
+        frictionAir: snap.frictionAir ?? 0.005,
+        restitution: snap.restitution ?? 0.05,
+      });
+    } else {
+      link = Body.create({
+        parts: [band],
+        density: snap.density ?? (toothed ? 0.0022 : 0.0018),
+        friction: snap.friction ?? (toothed ? 0.9 : 0.98),
+        frictionAir: snap.frictionAir ?? 0.005,
+        restitution: snap.restitution ?? 0.05,
+      });
+    }
+    return tagBody(link, {
+      explicitId: snap.id,
+      kind: 'beltLink',
+      label: sb.label || (toothed ? '歯付きベルト節' : 'フラットベルト節'),
+      material: 'rubber',
+      toothed,
+      hasLug,
+      linkLen,
+      initAng,
+      destructible: sb.destructible ?? true,
+      maxHp: sb.maxHp ?? 58,
+      color: sb.color || '#1e293b',
+      accent: sb.accent || '#fbbf24',
+    });
+  }
+
+  return null;
 }

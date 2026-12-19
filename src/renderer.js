@@ -787,8 +787,15 @@ export class SandboxRenderer {
     const padX = 10;
     const boxW = barW + padX * 2;
     const boxH = 42;
-    const x = inspectorOpen ? Math.max(14, viewW - boxW - 264) : viewW - boxW - 14;
-    const y = 66;
+    const x = inspectorOpen ? Math.max(14, viewW - boxW - 268) : viewW - boxW - 14;
+    let y = 66;
+    const topBar = typeof document !== 'undefined' ? document.querySelector('.top-bar') : null;
+    if (topBar) {
+      const rect = topBar.getBoundingClientRect();
+      if (x < rect.right + 10) {
+        y = Math.max(y, Math.round(rect.bottom + 10));
+      }
+    }
 
     ctx.save();
     this._roundRect(ctx, x, y, boxW, boxH, 9);

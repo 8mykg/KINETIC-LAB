@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
-  <link rel="stylesheet" href="./style.css?v=14" />
+  <link rel="stylesheet" href="./style.css?v=17" />
 </head>
 <body>
   <canvas id="sandbox-canvas"></canvas>
@@ -47,6 +47,11 @@
       </button>
 
       <button id="btn-mute" class="ctrl-btn icon-only" title="効果音 ON/OFF"></button>
+
+      <div class="divider"></div>
+
+      <button id="btn-undo" class="ctrl-btn icon-only" title="元に戻す (Ctrl+Z)" disabled></button>
+      <button id="btn-redo" class="ctrl-btn icon-only" title="やり直す (Ctrl+Y / Ctrl+Shift+Z)" disabled></button>
     </div>
 
     <div class="divider"></div>
@@ -57,7 +62,16 @@
         <span id="reload-icon" class="icon-slot"></span>
         <span>リセット</span>
       </button>
-      <button id="btn-clear-water" class="ctrl-btn" title="水粒子だけすべて消去">
+      <button id="btn-save-json" class="ctrl-btn" title="現在のシーンを JSON ファイルに保存 (Ctrl+S)">
+        <span id="save-json-icon" class="icon-slot"></span>
+        <span>保存</span>
+      </button>
+      <button id="btn-load-json" class="ctrl-btn" title="JSON ファイルからシーンを読み込む (Ctrl+O / 画面へドロップ可)">
+        <span id="load-json-icon" class="icon-slot"></span>
+        <span>読込</span>
+      </button>
+      <input id="file-load-json" type="file" accept=".json,application/json" class="hidden" />
+      <button id="btn-clear-water" class="ctrl-btn" title="水・流体粒子だけすべて消去">
         <span id="clear-water-icon" class="icon-slot"></span>
         <span>水を消去</span>
       </button>
@@ -157,6 +171,7 @@
     <span><kbd>選択+Shiftドラッグ</kbd> 範囲選択</span>
     <span><kbd>作図中Shift</kbd> 正方形 / 15°</span>
     <span><kbd>右クリック長押し</kbd> 連続消去 / 切断</span>
+    <span><kbd>Ctrl+Z/Y</kbd> 戻す/進む　<kbd>Ctrl+S/O</kbd> 保存/読込</span>
     <span><kbd>Space</kbd> 停止　<kbd>G</kbd> スナップ　<kbd>T</kbd> サーモ</span>
   </div>
 
@@ -167,17 +182,18 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/audio.js": "./src/audio.js?v=14",
-      "./src/entities.js": "./src/entities.js?v=14",
-      "./src/icons.js": "./src/icons.js?v=14",
-      "./src/presets.js": "./src/presets.js?v=14",
-      "./src/renderer.js": "./src/renderer.js?v=14",
-      "./src/simulation.js": "./src/simulation.js?v=14",
-      "./src/vfx.js": "./src/vfx.js?v=14",
-      "./src/water.js": "./src/water.js?v=14"
+      "./src/audio.js": "./src/audio.js?v=17",
+      "./src/entities.js": "./src/entities.js?v=17",
+      "./src/icons.js": "./src/icons.js?v=17",
+      "./src/presets.js": "./src/presets.js?v=17",
+      "./src/renderer.js": "./src/renderer.js?v=17",
+      "./src/serializer.js": "./src/serializer.js?v=17",
+      "./src/simulation.js": "./src/simulation.js?v=17",
+      "./src/vfx.js": "./src/vfx.js?v=17",
+      "./src/water.js": "./src/water.js?v=17"
     }
   }
   </script>
-  <script type="module" src="./src/main.js?v=14"></script>
+  <script type="module" src="./src/main.js?v=17"></script>
 </body>
 </html>

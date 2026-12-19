@@ -8,6 +8,7 @@ import { WaterSystem } from './water.js';
 import { SandboxSimulation } from './simulation.js';
 import { SandboxRenderer } from './renderer.js';
 import { PRESETS, loadPreset } from './presets.js';
+import { serializeScene, deserializeScene, HistoryManager } from './serializer.js';
 import {
   FIXED_DT,
   FIXED_HZ,
@@ -311,6 +312,20 @@ class KineticLabApp {
     this.shiftDown = false;
     this.toastTimer = null;
 
+    // Undo / Redo history & JSON import state
+    this.history = new HistoryManager(50);
+    this.editedWhilePaused = false;
+    this.eraseStrokeRecorded = false;
+    this.pausedMoveSnapshot = null;
+    this.pausedMoveStartPos = null;
+    this.liveGrabSnapshot = null;
+    this.liveGrabStartPt = null;
+    this.liveGrabCommitted = false;
+    this.inspGestureRecorded = false;
+    this.gravGestureRecorded = false;
+    this.lastImportedJsonText = null;
+    this.lastImportedName = '';
+
     this.fpsFrames = 0;
     this.fpsAccum = 0;
     this.currentFps = 60;
@@ -343,7 +358,11 @@ class KineticLabApp {
     document.getElementById('snap-icon').innerHTML = ICONS.snap;
     document.getElementById('thermo-icon').innerHTML = ICONS.thermo;
     document.getElementById('btn-mute').innerHTML = ICONS.soundOn;
+    document.getElementById('btn-undo').innerHTML = ICONS.undo;
+    document.getElementById('btn-redo').innerHTML = ICONS.redo;
     document.getElementById('reload-icon').innerHTML = ICONS.reset;
+    document.getElementById('save-json-icon').innerHTML = ICONS.saveJson;
+    document.getElementById('load-json-icon').innerHTML = ICONS.loadJson;
     document.getElementById('clear-water-icon').innerHTML = ICONS.clearWater;
     document.getElementById('clear-icon').innerHTML = ICONS.trash;
     document.getElementById('btn-cam-reset').innerHTML = ICONS.center;
@@ -427,7 +446,30 @@ class KineticLabApp {
       this.toggleGravityPopover();
     });
 
-    gravPopover.addEventListener('pointerdown', (e) => e.stopPropagation());
+    gravPopover.addEventListener('pointerdown', (e) => {
+      this.gravGestureRecorded = false;
+      e.stopPropagation();
+    });
+    gravPopover.addEventListener(
+      'input',
+      (e) => {
+        if (!this.gravGestureRecorded && e.target.matches?.('input')) {
+          this.pushUndoCheckpoint();
+          this.gravGestureRecorded = true;
+        }
+      },
+      true
+    );
+    gravPopover.addEventListener(
+      'click',
+      (e) => {
+        const btn = e.target.closest('button');
+        if (btn && gravPopover.contains(btn)) {
+          this.pushUndoCheckpoint();
+        }
+      },
+      true
+    );
 
     document.getElementById('grav-reset').addEventListener('click', () => {
       this.sound.unlock();
@@ -475,11 +517,72 @@ class KineticLabApp {
       this.showToast(nextMuted ? '効果音: OFF' : '効果音: ON');
     });
 
-    // Reload current scene
+    // Undo / Redo buttons
+    document.getElementById('btn-undo').addEventListener('click', () => {
+      this.sound.unlock();
+      this.performUndo();
+    });
+    document.getElementById('btn-redo').addEventListener('click', () => {
+      this.sound.unlock();
+      this.performRedo();
+    });
+
+    // Reload current scene (or reload last imported JSON scene)
     document.getElementById('btn-reload').addEventListener('click', () => {
       this.sound.unlock();
       this.sound.playClick();
-      this.loadStage(this.currentPreset, true);
+      this.reloadCurrentScene();
+    });
+
+    // Save / Load Scene JSON
+    document.getElementById('btn-save-json').addEventListener('click', () => {
+      this.sound.unlock();
+      this.exportSceneJSON();
+    });
+    const fileInput = document.getElementById('file-load-json');
+    document.getElementById('btn-load-json').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      fileInput.value = '';
+      fileInput.click();
+    });
+    fileInput.addEventListener('change', () => {
+      const file = fileInput.files?.[0];
+      if (file) this.importSceneJSONFile(file);
+    });
+
+    // Drag-and-drop .json scene file anywhere onto window
+    let jsonDragDepth = 0;
+    const hasFileTransfer = (e) =>
+      e.dataTransfer?.types && [...e.dataTransfer.types].includes('Files');
+    window.addEventListener('dragenter', (e) => {
+      if (!hasFileTransfer(e)) return;
+      e.preventDefault();
+      jsonDragDepth++;
+      document.body.classList.add('json-dragover');
+    });
+    window.addEventListener('dragover', (e) => {
+      if (!hasFileTransfer(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    });
+    window.addEventListener('dragleave', (e) => {
+      if (!hasFileTransfer(e)) return;
+      jsonDragDepth = Math.max(0, jsonDragDepth - 1);
+      if (jsonDragDepth === 0) {
+        document.body.classList.remove('json-dragover');
+      }
+    });
+    window.addEventListener('drop', (e) => {
+      if (!hasFileTransfer(e)) return;
+      e.preventDefault();
+      jsonDragDepth = 0;
+      document.body.classList.remove('json-dragover');
+      const file = e.dataTransfer?.files?.[0];
+      if (file) {
+        this.sound.unlock();
+        this.importSceneJSONFile(file);
+      }
     });
 
     // Clear water only
@@ -487,7 +590,10 @@ class KineticLabApp {
       this.sound.unlock();
       this.sound.playClick();
       const removed = this.water.count;
-      this.water.clear();
+      if (removed > 0) {
+        this.pushUndoCheckpoint();
+        this.water.clear();
+      }
       this.showToast(removed > 0 ? `水粒子を全消去しました（${removed}粒）` : '消去する水はありません');
     });
 
@@ -520,6 +626,34 @@ class KineticLabApp {
       this.selectBody(null);
     });
 
+    // Capture-phase Undo checkpointing for all Inspector sliders, inputs, selects, and mutating toggles
+    const inspBody = document.getElementById('insp-body');
+    const resetInspGesture = () => {
+      this.inspGestureRecorded = false;
+    };
+    inspBody.addEventListener('pointerdown', resetInspGesture, true);
+    inspBody.addEventListener('focusin', resetInspGesture, true);
+    const recordInspInputOnce = (e) => {
+      const el = e.target;
+      if (!el?.matches?.('input, select')) return;
+      if (!this.inspGestureRecorded) {
+        this.pushUndoCheckpoint();
+        this.inspGestureRecorded = true;
+      }
+    };
+    inspBody.addEventListener('input', recordInspInputOnce, true);
+    inspBody.addEventListener('change', recordInspInputOnce, true);
+    inspBody.addEventListener(
+      'click',
+      (e) => {
+        const btn = e.target.closest('button');
+        if (!btn || !inspBody.contains(btn)) return;
+        if (btn.dataset.noUndo === '1') return;
+        this.pushUndoCheckpoint();
+      },
+      true
+    );
+
     // Category tabs
     document.querySelectorAll('.tab-btn').forEach((tab) => {
       tab.addEventListener('click', () => {
@@ -535,6 +669,7 @@ class KineticLabApp {
     this._renderFavorites();
     this._renderToolList();
     this._renderSubOptions();
+    this._syncHistoryButtons();
   }
 
   _loadFavorites() {
@@ -758,13 +893,14 @@ class KineticLabApp {
     this.recordingKey = null;
   }
 
-  _createKeybindControl(currentCode, onChange) {
+  _createKeybindControl(currentCode, onChange, isWorldEdit = false) {
     const wrap = document.createElement('div');
     wrap.className = 'keybind-wrap';
 
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `key-btn${currentCode ? ' bound' : ''}`;
+    btn.dataset.noUndo = '1';
     btn.textContent = formatKeyCode(currentCode);
     btn.title = 'クリック後に割り当てたいキーを押す（Escでキャンセル）';
     btn.addEventListener('click', (e) => {
@@ -778,7 +914,7 @@ class KineticLabApp {
       this._cancelKeyRecording();
       btn.classList.add('recording');
       btn.textContent = 'キー入力...';
-      this.recordingKey = { btn, prevCode: currentCode, onChange };
+      this.recordingKey = { btn, prevCode: currentCode, onChange, isWorldEdit };
       this.showToast('割り当てるキーを押してください（Escでキャンセル）');
     });
     wrap.appendChild(btn);
@@ -787,6 +923,7 @@ class KineticLabApp {
       const clr = document.createElement('button');
       clr.type = 'button';
       clr.className = 'key-clear';
+      clr.dataset.noUndo = '1';
       clr.textContent = '×';
       clr.title = 'キー割当を解除';
       clr.addEventListener('click', (e) => {
@@ -794,6 +931,7 @@ class KineticLabApp {
         this.sound.unlock();
         this.sound.playClick();
         this._cancelKeyRecording();
+        if (isWorldEdit) this.pushUndoCheckpoint();
         onChange('');
         this._renderControlsHUD();
       });
@@ -1363,6 +1501,7 @@ class KineticLabApp {
 
   groupSelectedBodies() {
     if (this.selectedBodies.size < 2) return;
+    this.pushUndoCheckpoint();
     const gid = genGroupId();
     for (const b of this.selectedBodies) {
       b.sb.groupId = gid;
@@ -1374,6 +1513,7 @@ class KineticLabApp {
 
   ungroupSelectedBodies() {
     if (this.selectedBodies.size === 0) return;
+    this.pushUndoCheckpoint();
     for (const b of this.selectedBodies) {
       b.sb.groupId = null;
       b.sb.groupName = null;
@@ -1542,11 +1682,15 @@ class KineticLabApp {
           row.className = 'insp-row-inline';
           row.innerHTML = `<span class="insp-label">${label}</span>`;
           row.appendChild(
-            this._createKeybindControl(targetBody.sb[prop] || '', (code) => {
-              targetBody.sb[prop] = code;
-              this._renderInspector();
-              this._renderControlsHUD();
-            })
+            this._createKeybindControl(
+              targetBody.sb[prop] || '',
+              (code) => {
+                targetBody.sb[prop] = code;
+                this._renderInspector();
+                this._renderControlsHUD();
+              },
+              true
+            )
           );
           container.appendChild(row);
         };
@@ -1619,7 +1763,7 @@ class KineticLabApp {
       const container = document.getElementById('insp-body');
       container.innerHTML = '';
 
-      const addBatchButtons = (label, buttons) => {
+      const addBatchButtons = (label, buttons, noUndo = false) => {
         const row = document.createElement('div');
         row.className = 'insp-row-inline';
         row.innerHTML = `<span class="insp-label">${label}</span>`;
@@ -1630,6 +1774,7 @@ class KineticLabApp {
           const b = document.createElement('button');
           b.type = 'button';
           b.className = `insp-toggle${isActive ? ' on' : ''}`;
+          if (noUndo) b.dataset.noUndo = '1';
           b.textContent = text;
           b.addEventListener('click', () => {
             this.sound.unlock();
@@ -1643,11 +1788,11 @@ class KineticLabApp {
         container.appendChild(row);
       };
 
-      // Group / Ungroup controls
+      // Group / Ungroup controls (groupSelectedBodies/ungroupSelectedBodies record their own checkpoint)
       if (isSingleGroup) {
-        addBatchButtons('グループ', [['グループ解除', () => this.ungroupSelectedBodies(), true]]);
+        addBatchButtons('グループ', [['グループ解除', () => this.ungroupSelectedBodies(), true]], true);
       } else {
-        addBatchButtons('グループ', [['グループ化', () => this.groupSelectedBodies(), false]]);
+        addBatchButtons('グループ', [['グループ化', () => this.groupSelectedBodies(), false]], true);
       }
 
       const addBatchRange = (label, min, max, step, initVal, fmt, onChange) => {
@@ -1778,16 +1923,20 @@ class KineticLabApp {
           row.innerHTML = `<span class="insp-label">${label}</span>`;
           const cur = targets[0]?.sb?.[prop] || '';
           row.appendChild(
-            this._createKeybindControl(cur, (code) => {
-              for (const t of targets) {
-                t.sb[prop] = code;
-                if (prop === 'keyActivate' && code && t.sb.kind === 'thruster') {
-                  t.sb.alwaysOn = false;
+            this._createKeybindControl(
+              cur,
+              (code) => {
+                for (const t of targets) {
+                  t.sb[prop] = code;
+                  if (prop === 'keyActivate' && code && t.sb.kind === 'thruster') {
+                    t.sb.alwaysOn = false;
+                  }
                 }
-              }
-              this._renderInspector();
-              this._renderControlsHUD();
-            })
+                this._renderInspector();
+                this._renderControlsHUD();
+              },
+              true
+            )
           );
           container.appendChild(row);
         };
@@ -1879,11 +2028,15 @@ class KineticLabApp {
       row.className = 'insp-row-inline';
       row.innerHTML = `<span class="insp-label">${label}</span>`;
       row.appendChild(
-        this._createKeybindControl(currentCode || '', (code) => {
-          onChange(code);
-          this._renderInspector();
-          this._renderControlsHUD();
-        })
+        this._createKeybindControl(
+          currentCode || '',
+          (code) => {
+            onChange(code);
+            this._renderInspector();
+            this._renderControlsHUD();
+          },
+          true
+        )
       );
       container.appendChild(row);
     };
@@ -1897,6 +2050,7 @@ class KineticLabApp {
         const gBtn = document.createElement('button');
         gBtn.type = 'button';
         gBtn.className = 'insp-toggle on';
+        gBtn.dataset.noUndo = '1';
         gBtn.textContent = `全体を選択 (${members.length})`;
         gBtn.addEventListener('click', () => {
           this.sound.unlock();
@@ -2479,27 +2633,32 @@ class KineticLabApp {
 
   duplicateSelected() {
     if (this.selectedBodies.size === 0) return;
+    this.pushUndoCheckpoint();
     const copies = [];
     for (const b of this.selectedBodies) {
       if (b?.sb?._removed) continue;
       const copy = duplicateBody(this.engine.world, b, 36, -36);
       if (copy) copies.push(copy);
     }
-    if (copies.length > 0) {
-      this.sound.playSpawn();
-      for (const c of copies.slice(0, 6)) {
-        this.vfx.spawnRing(c.position.x, c.position.y, '#38bdf8', 24);
-      }
-      this.selectBodies(copies);
-      this._renderControlsHUD();
-      if (copies.length > 1) {
-        this.showToast(`${copies.length}個の物体を複製しました`);
-      }
+    if (copies.length === 0) {
+      this.history.popLatest();
+      this._syncHistoryButtons();
+      return;
+    }
+    this.sound.playSpawn();
+    for (const c of copies.slice(0, 6)) {
+      this.vfx.spawnRing(c.position.x, c.position.y, '#38bdf8', 24);
+    }
+    this.selectBodies(copies);
+    this._renderControlsHUD();
+    if (copies.length > 1) {
+      this.showToast(`${copies.length}個の物体を複製しました`);
     }
   }
 
   deleteSelected() {
     if (this.selectedConstraint) {
+      this.pushUndoCheckpoint();
       const c = this.selectedConstraint;
       this.selectedConstraint = null;
       this.sim.removeConstraintSafely(c);
@@ -2510,6 +2669,7 @@ class KineticLabApp {
       return;
     }
     if (this.selectedBodies.size === 0) return;
+    this.pushUndoCheckpoint();
     const list = [...this.selectedBodies];
     this.selectBody(null);
     for (const b of list) {
@@ -2611,10 +2771,17 @@ class KineticLabApp {
   }
 
   togglePause() {
+    const wasPaused = this.paused;
     this.paused = !this.paused;
     if (this.paused) {
       this.sim.clearKeys();
       this._updateControlsHUDPressed();
+    } else if (wasPaused && this.editedWhilePaused && this._hasWorldContent()) {
+      // Algodoo-style pre-run checkpoint: pressing Ctrl+Z after running a newly edited setup
+      // rewinds cleanly to the exact design state right before Play!
+      this.history.push(this._captureSnapshot());
+      this.editedWhilePaused = false;
+      this._syncHistoryButtons();
     }
     const btn = document.getElementById('btn-play-pause');
     btn.classList.toggle('paused', this.paused);
@@ -2660,7 +2827,213 @@ class KineticLabApp {
     this.renderer.camera.zoom = Math.max(0.52, fitZoom);
   }
 
+  _hasWorldContent() {
+    if (this.water.count > 0) return true;
+    for (const b of Composite.allBodies(this.engine.world)) {
+      if (b.sb && !b.sb.isBoundary && b.sb.kind !== 'ground' && !b.sb._removed) return true;
+    }
+    for (const c of Composite.allConstraints(this.engine.world)) {
+      if (c.sb && !c._sbRemoved) return true;
+    }
+    return false;
+  }
+
+  _captureSnapshot() {
+    return serializeScene(this.engine, this.water, {
+      camera: this.renderer.camera,
+    });
+  }
+
+  pushUndoCheckpoint() {
+    this.history.push(this._captureSnapshot());
+    if (this.paused) {
+      this.editedWhilePaused = true;
+    }
+    this._syncHistoryButtons();
+  }
+
+  _syncHistoryButtons() {
+    const undoBtn = document.getElementById('btn-undo');
+    const redoBtn = document.getElementById('btn-redo');
+    if (undoBtn) undoBtn.disabled = !this.history.canUndo;
+    if (redoBtn) redoBtn.disabled = !this.history.canRedo;
+  }
+
+  _restoreSnapshot(snapshot, preserveSelection = true) {
+    if (!snapshot) return null;
+    const prevSelectedIds = new Set();
+    if (preserveSelection) {
+      for (const b of this.selectedBodies) {
+        if (b?.sb?.id) prevSelectedIds.add(b.sb.id);
+      }
+    }
+
+    this._cancelKeyRecording();
+    this._releaseGrab();
+    this.selectedConstraint = null;
+    this.selectedBodies.clear();
+    this.selectedBody = null;
+    this.accumulator = 0;
+    this.vfx.clear();
+
+    const res = deserializeScene(
+      snapshot,
+      this.engine,
+      this.sim,
+      this.water,
+      ARENA_W,
+      ARENA_H
+    );
+
+    if (preserveSelection && prevSelectedIds.size > 0) {
+      const restored = [];
+      for (const id of prevSelectedIds) {
+        const found = res.idToBody.get(id);
+        if (found) restored.push(found);
+      }
+      if (restored.length > 0) {
+        this.selectBodies(restored);
+      } else {
+        this._renderInspector();
+      }
+    } else {
+      this._renderInspector();
+    }
+
+    this._syncGravityUI();
+    this._updateHUD();
+    this._renderControlsHUD();
+    this._syncHistoryButtons();
+    return res;
+  }
+
+  performUndo() {
+    if (!this.history.canUndo) {
+      this.showToast('これ以上元に戻せません');
+      return;
+    }
+    const current = this._captureSnapshot();
+    const prev = this.history.undo(current);
+    if (!prev) return;
+    this._restoreSnapshot(prev, true);
+    if (this.paused) this.editedWhilePaused = false;
+    this.sound.playClick();
+    this.showToast(`元に戻しました（残り履歴 ${this.history.undoStack.length}）`);
+  }
+
+  performRedo() {
+    if (!this.history.canRedo) {
+      this.showToast('やり直す操作はありません');
+      return;
+    }
+    const current = this._captureSnapshot();
+    const next = this.history.redo(current);
+    if (!next) return;
+    this._restoreSnapshot(next, true);
+    if (this.paused) this.editedWhilePaused = true;
+    this.sound.playClick();
+    this.showToast('やり直しました');
+  }
+
+  selectAllBodies() {
+    const all = Composite.allBodies(this.engine.world).filter(
+      (b) => b.sb && !b.sb.isBoundary && b.sb.kind !== 'ground' && !b.sb._removed
+    );
+    if (all.length === 0) {
+      this.showToast('選択できる物体がありません');
+      return;
+    }
+    this.selectBodies(all);
+    this.sound.playClick();
+    this.showToast(`全選択: ${all.length}個の物体を選択しました`);
+  }
+
+  exportSceneJSON() {
+    const data = this._captureSnapshot();
+    const json = JSON.stringify(data, null, 2);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const filename = `kinetic-lab-${stamp}.json`;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.sound.playClick();
+    this.showToast(`JSON保存: ${filename}（物体 ${data.bodies.length} / 流体 ${data.fluids.length}）`);
+    return { filename, data };
+  }
+
+  importSceneJSONText(jsonText, sourceName = 'scene.json') {
+    let parsed;
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch {
+      this.showToast('読込エラー: JSONの形式が正しくありません');
+      return false;
+    }
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.bodies)) {
+      this.showToast('読込エラー: KINETIC LAB 2D のシーンデータではありません');
+      return false;
+    }
+
+    if (this._hasWorldContent()) {
+      this.pushUndoCheckpoint();
+    }
+
+    this._restoreSnapshot(parsed, false);
+    if (
+      parsed.camera &&
+      Number.isFinite(parsed.camera.x) &&
+      Number.isFinite(parsed.camera.y) &&
+      Number.isFinite(parsed.camera.zoom)
+    ) {
+      this.renderer.camera.x = parsed.camera.x;
+      this.renderer.camera.y = parsed.camera.y;
+      this.renderer.camera.zoom = Math.min(2.8, Math.max(0.18, parsed.camera.zoom));
+    }
+
+    this.lastImportedJsonText = jsonText;
+    this.lastImportedName = sourceName;
+    this.editedWhilePaused = false;
+    this.sound.playSpawn();
+    this.showToast(
+      `JSON読込完了: ${sourceName}（物体 ${parsed.bodies.length} / 流体 ${parsed.fluids?.length || 0}）`
+    );
+    return true;
+  }
+
+  async importSceneJSONFile(file) {
+    if (!file) return false;
+    try {
+      const text = await file.text();
+      return this.importSceneJSONText(text, file.name);
+    } catch {
+      this.showToast('読込エラー: ファイルを読み取れませんでした');
+      return false;
+    }
+  }
+
+  reloadCurrentScene() {
+    if (this.lastImportedJsonText) {
+      this.importSceneJSONText(this.lastImportedJsonText, this.lastImportedName || 'scene.json');
+      return;
+    }
+    this.loadStage(this.currentPreset, true);
+  }
+
   loadStage(presetId, notify = true) {
+    if (notify && (this._hasWorldContent() || presetId !== 'empty')) {
+      this.pushUndoCheckpoint();
+    }
+    this.lastImportedJsonText = null;
+    this.lastImportedName = '';
+    this.editedWhilePaused = false;
     this.currentPreset = presetId;
     this._cancelKeyRecording();
     this._releaseGrab();
@@ -2674,8 +3047,10 @@ class KineticLabApp {
 
     this.sim.boundaries = createArenaBoundaries(this.engine.world, ARENA_W, ARENA_H);
     loadPreset(this.engine.world, presetId, ARENA_W, ARENA_H, this.water);
+    this._syncGravityUI();
     this._updateHUD();
     this._renderControlsHUD();
+    this._syncHistoryButtons();
 
     if (notify) {
       const meta = PRESETS.find((p) => p.id === presetId);
@@ -2701,6 +3076,11 @@ class KineticLabApp {
     this.pausedGrabBody = null;
     this.pausedGrabOffset = null;
     this.pausedGrabGroup = null;
+    this.pausedMoveSnapshot = null;
+    this.pausedMoveStartPos = null;
+    this.liveGrabSnapshot = null;
+    this.liveGrabStartPt = null;
+    this.liveGrabCommitted = false;
   }
 
   _queryBodiesInRect(p1, p2) {
@@ -2741,10 +3121,11 @@ class KineticLabApp {
           this.showToast('キー割当をキャンセルしました');
           return;
         }
-        const { onChange } = this.recordingKey;
+        const { onChange, isWorldEdit } = this.recordingKey;
         this.recordingKey = null;
         this.sound.unlock();
         this.sound.playAttach();
+        if (isWorldEdit) this.pushUndoCheckpoint();
         onChange(e.code);
         this._renderControlsHUD();
         this.showToast(`キー設定: [${formatKeyCode(e.code)}]`);
@@ -2753,6 +3134,50 @@ class KineticLabApp {
 
       if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
       if (e.key === 'Shift') this.shiftDown = true;
+
+      // Ctrl / Cmd shortcuts (Undo, Redo, Save JSON, Open JSON, Select All)
+      // Must intercept BEFORE bound gizmo keys so e.g. WASD cars never swallow Ctrl+S / Ctrl+A!
+      if (e.ctrlKey || e.metaKey) {
+        if (e.code === 'KeyZ') {
+          e.preventDefault();
+          this.sound.unlock();
+          if (e.shiftKey) {
+            this.performRedo();
+          } else {
+            this.performUndo();
+          }
+          return;
+        }
+        if (e.code === 'KeyY') {
+          e.preventDefault();
+          this.sound.unlock();
+          this.performRedo();
+          return;
+        }
+        if (e.code === 'KeyS') {
+          e.preventDefault();
+          this.sound.unlock();
+          this.exportSceneJSON();
+          return;
+        }
+        if (e.code === 'KeyO') {
+          e.preventDefault();
+          this.sound.unlock();
+          const fi = document.getElementById('file-load-json');
+          if (fi) {
+            fi.value = '';
+            fi.click();
+          }
+          return;
+        }
+        if (e.code === 'KeyA') {
+          e.preventDefault();
+          this.sound.unlock();
+          this.selectAllBodies();
+          return;
+        }
+        return;
+      }
 
       // Shortcut conflict protection: while simulation is running, keys bound to scene gizmos
       // pilot the gizmos instead of triggering editor hotkeys (D/R/V/G/E/1-6/Space etc.)!
@@ -2791,7 +3216,7 @@ class KineticLabApp {
         this.selectBody(null);
       } else if (e.key === 'r' || e.key === 'R') {
         this.sound.unlock();
-        this.loadStage(this.currentPreset, true);
+        this.reloadCurrentScene();
       } else if (e.key === 'v' || e.key === 'V' || e.key === 'q' || e.key === 'Q') {
         // Instant 1-key Select/Grab without losing current category tab!
         this.sound.unlock();
@@ -2945,6 +3370,18 @@ class KineticLabApp {
 
       if (this.grabConstraint) {
         this.grabConstraint.pointA = { x: worldPt.x, y: worldPt.y };
+        if (
+          !this.liveGrabCommitted &&
+          this.liveGrabSnapshot &&
+          this.liveGrabStartPt &&
+          Math.hypot(worldPt.x - this.liveGrabStartPt.x, worldPt.y - this.liveGrabStartPt.y) >
+            6 / Math.max(0.4, this.renderer.camera.zoom)
+        ) {
+          this.history.push(this.liveGrabSnapshot);
+          this.liveGrabCommitted = true;
+          this.liveGrabSnapshot = null;
+          this._syncHistoryButtons();
+        }
       } else if (this.pausedGrabGroup) {
         const rawTarget = {
           x: worldPt.x - this.pausedGrabOffset.x,
@@ -3046,6 +3483,19 @@ class KineticLabApp {
         this._onPrimaryUp(this.mouseWorld);
         this.isPointerDown = false;
       }
+      // Commit paused/static reposition checkpoint ONLY if body actually moved (>0.5px)
+      if (this.pausedGrabBody && this.pausedMoveSnapshot && this.pausedMoveStartPos) {
+        const moved = Math.hypot(
+          this.pausedGrabBody.position.x - this.pausedMoveStartPos.x,
+          this.pausedGrabBody.position.y - this.pausedMoveStartPos.y
+        );
+        if (moved > 0.5) {
+          this.history.push(this.pausedMoveSnapshot);
+          if (this.paused) this.editedWhilePaused = true;
+          this._syncHistoryButtons();
+        }
+      }
+      this.eraseStrokeRecorded = false;
       this._releaseGrab();
       this.dragStartWorld = null;
       this.dragStartBody = null;
@@ -3164,11 +3614,23 @@ class KineticLabApp {
   }
 
   _eraseAt(worldPt) {
+    // Check targets BEFORE mutating so one continuous erase stroke creates at most 1 Undo checkpoint
+    const hitC = this._queryConstraintAt(worldPt);
+    const target = !hitC ? this._queryBodyAt(worldPt, true) : null;
+    const validTarget = target && !target.sb?.isBoundary ? target : null;
+    const hasWaterNear = this.water.particles.some(
+      (p) => (p.x - worldPt.x) * (p.x - worldPt.x) + (p.y - worldPt.y) * (p.y - worldPt.y) <= 1600
+    );
+
+    if (!this.eraseStrokeRecorded && (hitC || validTarget || hasWaterNear)) {
+      this.pushUndoCheckpoint();
+      this.eraseStrokeRecorded = true;
+    }
+
     // Also erase water particles inside eraser radius
     const erasedDrops = this.water.eraseAt(worldPt.x, worldPt.y, 40);
 
     // Allow right-clicking directly on pins/bolts/springs/wires to cut them cleanly first
-    const hitC = this._queryConstraintAt(worldPt);
     if (hitC) {
       if (this.selectedConstraint === hitC) this.selectConstraint(null);
       const ctr = this._constraintAnchorCenter(hitC) || worldPt;
@@ -3178,22 +3640,26 @@ class KineticLabApp {
       return;
     }
 
-    const target = this._queryBodyAt(worldPt, true);
-    if (target && !target.sb?.isBoundary) {
-      if (this.selectedBodies.has(target)) {
-        this.selectedBodies.delete(target);
+    if (validTarget) {
+      if (this.selectedBodies.has(validTarget)) {
+        this.selectedBodies.delete(validTarget);
         this.selectedBody = this.selectedBodies.size === 1 ? [...this.selectedBodies][0] : null;
         this._renderInspector();
       }
-      const isStrand = target.sb.kind === 'ropeLink' || target.sb.kind === 'beltLink';
-      this.vfx.spawnRing(target.position.x, target.position.y, isStrand ? '#fbbf24' : '#f43f5e', isStrand ? 24 : 34);
+      const isStrand = validTarget.sb.kind === 'ropeLink' || validTarget.sb.kind === 'beltLink';
+      this.vfx.spawnRing(
+        validTarget.position.x,
+        validTarget.position.y,
+        isStrand ? '#fbbf24' : '#f43f5e',
+        isStrand ? 24 : 34
+      );
       if (isStrand) {
-        this.vfx.spawnImpactSparks(target.position.x, target.position.y, 0.7, '#fde047', 7);
+        this.vfx.spawnImpactSparks(validTarget.position.x, validTarget.position.y, 0.7, '#fde047', 7);
         this.sound.playSnap();
       } else {
         this.sound.playClick();
       }
-      this.sim.removeBodySafely(target);
+      this.sim.removeBodySafely(validTarget);
       this._renderControlsHUD();
       return;
     }
@@ -3205,6 +3671,9 @@ class KineticLabApp {
 
   _executeClickTool(tool, pt) {
     if (tool === 'boom') {
+      if (this._hasWorldContent()) {
+        this.pushUndoCheckpoint();
+      }
       const pwr = this.toolOpts.boomPower;
       this.sim.detonate(pt.x, pt.y, this.toolOpts.boomRadius, 19 * pwr, pwr);
       return;
@@ -3228,11 +3697,13 @@ class KineticLabApp {
           breakStretch: this.toolOpts.pinBreakStrength,
         };
         if (unique.length >= 2) {
+          this.pushUndoCheckpoint();
           createPinConstraint(this.engine.world, unique[0], p, unique[1], p, pinOpts);
           this.sound.playAttach();
           this.vfx.spawnRing(p.x, p.y, '#e2e8f0', 28);
           this.showToast('2物体を軸ピンで結合（干渉回避 ON）');
         } else if (unique.length === 1 && !unique[0].isStatic) {
+          this.pushUndoCheckpoint();
           createPinConstraint(this.engine.world, null, p, unique[0], p, pinOpts);
           this.sound.playAttach();
           this.vfx.spawnRing(p.x, p.y, '#e2e8f0', 28);
@@ -3244,6 +3715,7 @@ class KineticLabApp {
           breakStretch: this.toolOpts.boltBreakStrength,
         };
         if (unique.length >= 2) {
+          this.pushUndoCheckpoint();
           const [b0, b1] = unique;
           const isMountable = (b) => b.sb?.kind === 'spawner' || b.sb?.kind === 'laser' || b.sb?.kind === 'thermal';
           let autoUnfroze = null;
@@ -3269,6 +3741,7 @@ class KineticLabApp {
               : '2物体を固定ボルトで剛結（回転ロック）'
           );
         } else if (unique.length === 1 && !unique[0].isStatic) {
+          this.pushUndoCheckpoint();
           createBoltConstraint(this.engine.world, null, p, unique[0], p, boltOpts);
           this.sound.playAttach();
           this.vfx.spawnRing(p.x, p.y, '#94a3b8', 28);
@@ -3309,6 +3782,8 @@ class KineticLabApp {
       }
 
       if (this.paused || target.isStatic) {
+        this.pausedMoveSnapshot = this._captureSnapshot();
+        this.pausedMoveStartPos = { x: target.position.x, y: target.position.y };
         this.pausedGrabBody = target;
         this.pausedGrabOffset = {
           x: pt.x - target.position.x,
@@ -3318,6 +3793,9 @@ class KineticLabApp {
           this.pausedGrabGroup = [...this.selectedBodies];
         }
       } else {
+        this.liveGrabSnapshot = this._captureSnapshot();
+        this.liveGrabStartPt = { x: pt.x, y: pt.y };
+        this.liveGrabCommitted = false;
         this.grabConstraint = Constraint.create({
           pointA: { x: pt.x, y: pt.y },
           bodyB: target,
@@ -3337,6 +3815,7 @@ class KineticLabApp {
     }
 
     if (tool === 'water') {
+      this.pushUndoCheckpoint();
       const spread = 12 + this.toolOpts.waterRate * 2;
       this.water.spawnStream(pt.x, pt.y, this.toolOpts.waterRate, spread, 0, 50, this.toolOpts.waterRadius);
       this.waterPourAccum = 0;
@@ -3382,6 +3861,7 @@ class KineticLabApp {
       if (this.dragStartBody && this.dragStartBody === endBody) return;
 
       if (tool === 'spring') {
+        this.pushUndoCheckpoint();
         createSpringConstraint(this.engine.world, this.dragStartBody, start, endBody, endPt, {
           stiffness: this.toolOpts.springStiffness,
           damping: this.toolOpts.springDamping,
@@ -3390,6 +3870,7 @@ class KineticLabApp {
         });
       } else if (this.toolOpts.ropeStyle === 'wire') {
         if (!this.dragStartBody && !endBody) return;
+        this.pushUndoCheckpoint();
         const breakStretch =
           this.toolOpts.ropeStrength === 'weak' ? 10 : this.toolOpts.ropeStrength === 'strong' ? 32 : 18;
         createRopeConstraint(this.engine.world, this.dragStartBody, start, endBody, endPt, {
@@ -3398,6 +3879,7 @@ class KineticLabApp {
         });
       } else {
         // Multi-segment physical draping & breakable chain rope (can even hang in open air!)
+        this.pushUndoCheckpoint();
         createChainRope(this.engine.world, this.dragStartBody, start, endBody, endPt, {
           breakable: this.toolOpts.ropeBreakable,
           strength: this.toolOpts.ropeStrength,
@@ -3425,6 +3907,7 @@ class KineticLabApp {
       const dist = Math.hypot(c2.x - c1.x, c2.y - c1.y);
       if (dist < Math.abs(r1 - r2) + 20) return;
 
+      this.pushUndoCheckpoint();
       const created = createTimingBelt(this.engine.world, c1, r1, c2, r2, {
         toothed,
         breakable: this.toolOpts.beltBreakable,
@@ -3436,6 +3919,9 @@ class KineticLabApp {
         this.vfx.spawnRing(c2.x, c2.y, toothed ? '#fbbf24' : '#38bdf8', r2);
         const typeLbl = toothed ? '歯付きベルト' : 'フラットベルト';
         this.showToast(`${typeLbl}を装着（${created.links.length}節）`);
+      } else {
+        this.history.popLatest();
+        this._syncHistoryButtons();
       }
       return;
     }
@@ -3448,6 +3934,7 @@ class KineticLabApp {
     const angle = dist > 10 ? Math.atan2(dy, dx) : 0;
 
     if (tool === 'wood' || tool === 'ice' || tool === 'metal' || tool === 'glass') {
+      this.pushUndoCheckpoint();
       const isDrag = Math.abs(dx) > 14 || Math.abs(dy) > 14;
       const cx = isDrag ? (start.x + pt.x) / 2 : start.x;
       const cy = isDrag ? (start.y + pt.y) / 2 : start.y;
@@ -3477,6 +3964,7 @@ class KineticLabApp {
     }
 
     if (tool === 'ball' || tool === 'metalBall' || tool === 'gear') {
+      this.pushUndoCheckpoint();
       const isDrag = dist > 12;
       if (tool === 'ball') {
         const r = isDrag ? Math.max(10, Math.min(400, dist)) : 22;
@@ -3508,6 +3996,7 @@ class KineticLabApp {
     }
 
     if (tool === 'wall') {
+      this.pushUndoCheckpoint();
       const len = dist > 18 ? dist : 150;
       const cx = dist > 18 ? (start.x + pt.x) / 2 : start.x;
       const cy = dist > 18 ? (start.y + pt.y) / 2 : start.y;
@@ -3517,6 +4006,7 @@ class KineticLabApp {
     }
 
     if (tool === 'conveyor') {
+      this.pushUndoCheckpoint();
       const len = dist > 24 ? dist : 220;
       const cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
       const cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
@@ -3529,6 +4019,7 @@ class KineticLabApp {
     }
 
     if (tool === 'bouncer') {
+      this.pushUndoCheckpoint();
       const len = dist > 24 ? dist : 120;
       const cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
       const cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
@@ -3542,6 +4033,7 @@ class KineticLabApp {
     }
 
     if (tool === 'void') {
+      this.pushUndoCheckpoint();
       const len = dist > 24 ? dist : 130;
       const cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
       const cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
@@ -3555,6 +4047,7 @@ class KineticLabApp {
     }
 
     if (tool === 'laser') {
+      this.pushUndoCheckpoint();
       const host = this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
       const created = createLaserEmitter(start.x, start.y, angle, {
         isStatic: !host,
@@ -3574,6 +4067,7 @@ class KineticLabApp {
     }
 
     if (tool === 'thermal') {
+      this.pushUndoCheckpoint();
       const host = this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
       const mode = this.toolOpts.thermalMode;
       const created = createThermalEmitter(start.x, start.y, angle, {
@@ -3596,6 +4090,7 @@ class KineticLabApp {
     }
 
     if (tool === 'thruster') {
+      this.pushUndoCheckpoint();
       const dir = dist > 10 ? angle : -Math.PI / 2;
       const host = this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
       createThruster(this.engine.world, start.x, start.y, dir, {
@@ -3616,6 +4111,7 @@ class KineticLabApp {
     }
 
     if (tool === 'spawner') {
+      this.pushUndoCheckpoint();
       const dir = dist > 10 ? angle : Math.PI / 2;
       const isWater = this.toolOpts.spawnerType === 'water';
       const interval = isWater ? this.toolOpts.spawnerWaterInterval : this.toolOpts.spawnerInterval;
@@ -3641,6 +4137,8 @@ class KineticLabApp {
   }
 
   _spawnDirect(tool, pt) {
+    if (!['domino', 'tnt', 'bomb', 'mine', 'blackhole', 'ragdoll', 'car'].includes(tool)) return;
+    this.pushUndoCheckpoint();
     const world = this.engine.world;
     switch (tool) {
       case 'domino':

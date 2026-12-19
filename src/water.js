@@ -10,6 +10,7 @@ import {
   getBodyTempAtWorld,
   addHeatAtWorld,
   createMetalBlock,
+  stabilizePhaseSpawnedBody,
 } from './entities.js';
 
 const { Body, Composite } = window.Matter;
@@ -413,14 +414,20 @@ export class WaterSystem {
         if (cluster.length >= 3 || seed.temp < 860) {
           let sx = 0;
           let sy = 0;
+          let svx = 0;
+          let svy = 0;
           let sTemp = 0;
           for (const idx of cluster) {
             sx += particles[idx].x;
             sy += particles[idx].y;
+            svx += particles[idx].vx;
+            svy += particles[idx].vy;
             sTemp += particles[idx].temp;
           }
           sx /= cluster.length;
           sy /= cluster.length;
+          svx /= cluster.length;
+          svy /= cluster.length;
           sTemp /= cluster.length;
 
           // Remove clustered drops in descending index order
@@ -432,11 +439,101 @@ export class WaterSystem {
           const size = Math.min(44, Math.max(18, Math.round(13 + Math.sqrt(cluster.length) * 10)));
           const ingot = createMetalBlock(sx, sy, size, Math.round(size * 0.78), { temp: sTemp });
           Composite.add(this.engine.world, ingot);
-          this.vfx?.spawnSteam(sx, sy, 0.55);
+          stabilizePhaseSpawnedBody(
+            this.engine.world,
+            ingot,
+            { x: svx / FIXED_HZ, y: svy / FIXED_HZ },
+            24
+          );
+          this.evacuateParticlesFromBody(ingot, 2.0, floorY);
+          this.vfx?.spawnSteam(ingot.position.x, ingot.position.y, 0.55);
           this.sound?.playAttach();
           this._solidifyCooldown = 0.14;
         }
       }
+    }
+  }
+
+  // Gently displace remaining fluid particles out of a newly solidified rigid body
+  // while shifting BOTH (x,y) and (px,py) equally (zero artificial Verlet velocity!)
+  // AND never tunneling displaced particles through thin static container walls!
+  evacuateParticlesFromBody(body, margin = 2.0, floorY = null) {
+    if (!body?.sb || this.particles.length === 0) return;
+    const bnd = body.bounds;
+    const parts = body.parts.length > 1 ? body.parts.slice(1) : [body];
+    const particles = this.particles;
+    const allBodies = Composite.allBodies(this.engine.world);
+    const statics = [];
+    let limY = floorY;
+    for (let i = 0; i < allBodies.length; i++) {
+      const sb = allBodies[i];
+      if (sb.sb?.isBoundary && limY === null) limY = sb.sb.floorY ?? 792;
+      if (sb.isStatic && !sb.isSensor && !sb.sb?.isBoundary && !sb.sb?._removed) {
+        statics.push(sb);
+      }
+    }
+    if (limY === null) limY = 792;
+
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      const r = p.r + margin;
+      if (
+        p.x + r < bnd.min.x ||
+        p.x - r > bnd.max.x ||
+        p.y + r < bnd.min.y ||
+        p.y - r > bnd.max.y
+      ) {
+        continue;
+      }
+      let hit = null;
+      for (let pi = 0; pi < parts.length; pi++) {
+        const res = circleConvexPenetration(p.x, p.y, r, parts[pi].vertices);
+        if (res && (!hit || res.pen > hit.pen)) {
+          hit = res;
+        }
+      }
+      if (!hit) continue;
+
+      let sx = hit.nx * (hit.pen + 0.5);
+      let sy = hit.ny * (hit.pen + 0.5);
+      // Never push fluid below the solid ground plane; deflect upward instead
+      if (p.y + sy > limY - p.r) {
+        sy = bnd.min.y - p.r - 0.5 - p.y;
+        sx = 0;
+      } else {
+        // Check if horizontal push would tunnel into a static container wall; if so, lift above body instead!
+        const candX = p.x + sx;
+        const candY = p.y + sy;
+        for (let si = 0; si < statics.length; si++) {
+          const st = statics[si];
+          const sbnd = st.bounds;
+          if (
+            candX + p.r < sbnd.min.x ||
+            candX - p.r > sbnd.max.x ||
+            candY + p.r < sbnd.min.y ||
+            candY - p.r > sbnd.max.y
+          ) {
+            continue;
+          }
+          const stParts = st.parts.length > 1 ? st.parts.slice(1) : [st];
+          let wallHit = false;
+          for (let spi = 0; spi < stParts.length; spi++) {
+            if (circleConvexPenetration(candX, candY, p.r, stParts[spi].vertices)) {
+              wallHit = true;
+              break;
+            }
+          }
+          if (wallHit) {
+            sx = 0;
+            sy = bnd.min.y - p.r - 0.5 - p.y;
+            break;
+          }
+        }
+      }
+      p.x += sx;
+      p.y += sy;
+      p.px += sx;
+      p.py += sy;
     }
   }
 
@@ -484,6 +581,10 @@ export class WaterSystem {
 
       const bvx = body.velocity.x * FIXED_HZ;
       const bvy = body.velocity.y * FIXED_HZ;
+      let bodyHits = 0;
+      let sumDvX = 0;
+      let sumDvY = 0;
+      let sumDOmega = 0;
 
       for (let i = 0; i < n; i++) {
         if (toRemove.has(i)) continue;
@@ -554,8 +655,27 @@ export class WaterSystem {
           continue;
         }
 
-        p.x += nx * pen;
-        p.y += ny * pen;
+        const limitY = floorY - r;
+        const pinchedAgainstFloor = ny > 0.35 && p.y + ny * pen > limitY + 0.5;
+        if (pinchedAgainstFloor) {
+          // Particle is squeezed between body underside & solid floor:
+          // slide horizontally out from under the block instead of hydraulic-jacking the block skyward!
+          const side = p.x >= body.position.x ? 1 : -1;
+          const slide = Math.min(9, pen * 0.9 + 1.5);
+          p.x += side * slide;
+          p.px += side * slide * 0.88;
+          p.y = limitY;
+          if (p.py > limitY) p.py = limitY;
+        } else {
+          p.x += nx * pen;
+          p.y += ny * pen;
+          // Prevent deep penetration corrections from turning into supersonic SPH bullets!
+          if (pen > 2.2) {
+            const dampShift = (pen - 2.2) * 0.88;
+            p.px += nx * dampShift;
+            p.py += ny * dampShift;
+          }
+        }
 
         // Conserved thermal exchange between fluid particle (with real p.temp!) and local solid cell!
         const isMolten = p.type === 'moltenMetal';
@@ -600,35 +720,66 @@ export class WaterSystem {
         }
 
         if (!body.isStatic) {
-          contactCounts.set(body, (contactCounts.get(body) || 0) + 1);
+          bodyHits++;
 
           const pvx = (p.x - p.px) / dt;
           const pvy = (p.y - p.py) / dt;
           const relVn = (pvx - bvx) * nx + (pvy - bvy) * ny;
 
           const waterMass = 0.09;
-          const invBodyMass = body.inverseMass || 0;
-          const impulseScalar = Math.max(0, -relVn * 0.015 + pen * 0.22) * waterMass;
-          const impX = -nx * impulseScalar;
-          const impY = -ny * impulseScalar;
+          const invBodyMass = Math.min(0.42, body.inverseMass || 0);
+          const graceScale = sb.spawnGraceSteps > 0 ? 0.12 : 1.0;
+          const clampedApproach = Math.min(280, Math.max(0, -relVn));
+          // Floor-pinched drops must not jack the body upward; non-pinched penetration push stops ratcheting once moving away
+          const penTerm = pinchedAgainstFloor ? 0 : Math.min(3.0, pen) * 0.16;
+          const impulseScalar = (clampedApproach * 0.015 + penTerm) * waterMass * graceScale;
+          let impX = -nx * impulseScalar;
+          let impY = -ny * impulseScalar;
+          // Prevent static penetration term from ratcheting a body beyond gentle buoyancy speed
+          if (clampedApproach < 25) {
+            if (impY < 0 && body.velocity.y < -0.9) impY = 0;
+            if (Math.abs(impX) > 0 && Math.sign(impX) === Math.sign(body.velocity.x) && Math.abs(body.velocity.x) > 0.9) {
+              impX = 0;
+            }
+          }
 
-          Body.setVelocity(body, {
-            x: body.velocity.x + impX * invBodyMass * STEP_SCALE * 18,
-            y: body.velocity.y + impY * invBodyMass * STEP_SCALE * 18,
-          });
+          sumDvX += impX * invBodyMass * STEP_SCALE * 18;
+          sumDvY += impY * invBodyMass * STEP_SCALE * 18;
 
           const rx = p.x - body.position.x;
           const ry = p.y - body.position.y;
           const torque = rx * impY - ry * impX;
           if (body.inverseInertia) {
-            Body.setAngularVelocity(
-              body,
-              body.angularVelocity + torque * body.inverseInertia * STEP_SCALE * 34
-            );
+            const maxInvI = Math.min(0.0012, body.inverseInertia);
+            sumDOmega += torque * maxInvI * STEP_SCALE * 34 * graceScale;
           }
 
           p.px -= bvx * dt * 0.25;
           p.py -= bvy * dt * 0.25;
+        }
+      }
+
+      // Apply accumulated fluid impulse ONCE per body with a strict per-tick velocity-delta cap
+      // (eliminates 40-drop additive railgun launches on submerged ice cubes & light blocks!)
+      if (!body.isStatic && bodyHits > 0) {
+        contactCounts.set(body, bodyHits);
+        const maxDv = sb.spawnGraceSteps > 0 ? 0.24 : 1.4;
+        const dvMag = Math.hypot(sumDvX, sumDvY);
+        if (dvMag > maxDv) {
+          const s = maxDv / dvMag;
+          sumDvX *= s;
+          sumDvY *= s;
+        }
+        const maxDOm = sb.spawnGraceSteps > 0 ? 0.015 : 0.065;
+        if (Math.abs(sumDOmega) > maxDOm) {
+          sumDOmega = Math.sign(sumDOmega) * maxDOm;
+        }
+        Body.setVelocity(body, {
+          x: body.velocity.x + sumDvX,
+          y: body.velocity.y + sumDvY,
+        });
+        if (sumDOmega !== 0) {
+          Body.setAngularVelocity(body, body.angularVelocity + sumDOmega);
         }
       }
     }
