@@ -85,7 +85,7 @@ const TOOLS = [
   { id: 'blackhole', cat: 'explosives', name: '重力特異点', hint: 'クリックで配置・ドラッグで視点移動 / 吸引または反発する重力場' },
 
   // Gizmos
-  { id: 'gear', cat: 'gizmos', name: 'モーター歯車', hint: 'ドラッグで歯サイズ一定のまま歯数・半径を変更（物体上からドラッグ/クリックで自動軸ピン取付）' },
+  { id: 'gear', cat: 'gizmos', name: '歯車', hint: 'ドラッグで歯サイズ一定のまま歯数・半径を変更（軸ピン/ボルト切替・物体上から自動取付）' },
   { id: 'belt', cat: 'gizmos', name: '駆動ベルト', hint: '2つの歯車や丸プーリー間をドラッグしてベルトを巻く（歯付き/歯なし切替可）' },
   { id: 'conveyor', cat: 'gizmos', name: 'コンベア', hint: 'ドラッグで長さ・角度を指定して搬送ベルトを設置' },
   { id: 'bouncer', cat: 'gizmos', name: 'バウンサー', hint: 'ドラッグで幅・角度を指定して高反発ジャンプ台を設置' },
@@ -260,6 +260,7 @@ class KineticLabApp {
       beltToothed: true, // true (timing belt) | false (smooth flat belt)
       beltBreakable: true,
       beltStrength: 'normal', // 'weak' | 'normal' | 'strong'
+      gearMountType: 'pin', // 'pin' (rotating axle) | 'bolt' (rotation-locked weld)
       gearSpeed: 3.2,
       gearTeeth: 12,
       conveyorSpeed: 5.0,
@@ -283,6 +284,7 @@ class KineticLabApp {
 
     // Pointer & interaction state
     this.mouseWorld = { x: ARENA_W / 2, y: ARENA_H / 2 };
+    this.activePointerId = null;
     this.isPointerDown = false;
     this.isRightErasing = false;
     this.isPanning = false;
@@ -1521,22 +1523,33 @@ class KineticLabApp {
         );
       }
     } else if (t === 'gear') {
+      addChips(
+        '中心固定',
+        [
+          { val: 'pin', label: '軸ピン (回転)' },
+          { val: 'bolt', label: 'ボルト (固定)' },
+        ],
+        this.toolOpts.gearMountType,
+        (v) => (this.toolOpts.gearMountType = v)
+      );
       addRange('クリック歯数', 6, 60, 1, this.toolOpts.gearTeeth, (v) => `${v}枚`, (v) => {
         this.toolOpts.gearTeeth = v;
       });
-      addRange('回転速度', -12, 12, 0.5, this.toolOpts.gearSpeed, (v) => `${v.toFixed(1)}`, (v) => {
-        this.toolOpts.gearSpeed = v;
-      });
-      addChips(
-        '',
-        [
-          { val: -3.2, label: '逆転' },
-          { val: 0, label: 'フリー軸' },
-          { val: 3.2, label: '正転' },
-        ],
-        this.toolOpts.gearSpeed,
-        (v) => (this.toolOpts.gearSpeed = v)
-      );
+      if (this.toolOpts.gearMountType !== 'bolt') {
+        addRange('回転速度', -12, 12, 0.5, this.toolOpts.gearSpeed, (v) => `${v.toFixed(1)}`, (v) => {
+          this.toolOpts.gearSpeed = v;
+        });
+        addChips(
+          '',
+          [
+            { val: -3.2, label: '逆転' },
+            { val: 0, label: 'フリー軸' },
+            { val: 3.2, label: '正転' },
+          ],
+          this.toolOpts.gearSpeed,
+          (v) => (this.toolOpts.gearSpeed = v)
+        );
+      }
     } else if (t === 'conveyor') {
       addRange('搬送速度', -12, 12, 0.5, this.toolOpts.conveyorSpeed, (v) => `${v.toFixed(1)}`, (v) => {
         this.toolOpts.conveyorSpeed = v;
@@ -2504,21 +2517,27 @@ class KineticLabApp {
 
     // Gizmo-specific parameters (motor speed & brake available on any dynamic body mounted on an axle pin)
     const axleInfo = !body.isStatic ? this.sim.getAxleMountInfo(body) : null;
+    const boltInfo = !body.isStatic ? this.sim.getBoltMountInfo(body) : null;
     const hasAxlePin = Boolean(axleInfo);
 
     if (sb.kind === 'gear') {
       const mountRow = document.createElement('div');
       mountRow.className = 'insp-row-inline';
-      const mountText = !axleInfo
-        ? '未固定（フリー）'
-        : axleInfo.host
-        ? `${axleInfo.host.sb?.label || '物体'} (#${axleInfo.host.sb?.id ?? '?'})`
-        : '空間に固定';
-      mountRow.innerHTML = `<span class="insp-label">軸ピン接続先</span><span class="insp-num">${mountText}</span>`;
+      let mountText = '未固定（フリー）';
+      if (axleInfo) {
+        mountText = axleInfo.host
+          ? `軸ピン (${axleInfo.host.sb?.label || '物体'} #${axleInfo.host.sb?.id ?? '?'})`
+          : '軸ピン (空間)';
+      } else if (boltInfo) {
+        mountText = boltInfo.host
+          ? `ボルト (${boltInfo.host.sb?.label || '物体'} #${boltInfo.host.sb?.id ?? '?'})`
+          : 'ボルト (空間)';
+      }
+      mountRow.innerHTML = `<span class="insp-label">中心固定</span><span class="insp-num">${mountText}</span>`;
       container.appendChild(mountRow);
     }
 
-    if (sb.kind === 'gear' || sb.kind === 'wheel' || hasAxlePin) {
+    if (sb.kind === 'wheel' || hasAxlePin) {
       addRangeRow(
         '軸モーター速度',
         -24,
@@ -3502,7 +3521,12 @@ class KineticLabApp {
 
     this.canvas.addEventListener('pointerdown', (e) => {
       this.sound.unlock();
-      this.canvas.setPointerCapture(e.pointerId);
+      this.activePointerId = e.pointerId;
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic/unsupported capture
+      }
       const rect = this.canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
@@ -3587,7 +3611,137 @@ class KineticLabApp {
       this._onPrimaryDown(worldPt);
     });
 
-    this.canvas.addEventListener('pointermove', (e) => {
+    const hasActiveCanvasGesture = () =>
+      Boolean(
+        this.isPanning ||
+          this.isPointerDown ||
+          this.isRightErasing ||
+          this.boxSelectStart ||
+          this.rotatingSelection ||
+          this.grabConstraint ||
+          this.pausedGrabBody ||
+          this.pausedGrabGroup
+      );
+
+    const endPointer = (e) => {
+      if (
+        e &&
+        e.pointerId !== undefined &&
+        this.activePointerId !== null &&
+        e.pointerId !== this.activePointerId
+      ) {
+        return;
+      }
+      if (this.activePointerId !== null) {
+        try {
+          if (this.canvas.hasPointerCapture?.(this.activePointerId)) {
+            this.canvas.releasePointerCapture(this.activePointerId);
+          }
+        } catch {
+          // Ignore
+        }
+        this.activePointerId = null;
+      }
+      if (!hasActiveCanvasGesture()) return;
+
+      if (this.rotatingSelection) {
+        const rot = this.rotatingSelection;
+        this.rotatingSelection = null;
+        this.rotateHandleHovered = false;
+        this.canvas.style.cursor = this.activeTool === 'grab' ? 'default' : 'crosshair';
+        if (Math.abs(rot.lastDelta) > 0.002) {
+          this.history.push(rot.undoSnapshot);
+          if (this.paused) this.editedWhilePaused = true;
+          this._syncHistoryButtons();
+        }
+        this._renderInspector();
+      }
+      if (this.boxSelectStart) {
+        const inside = this._queryBodiesInRect(this.boxSelectStart, this.boxSelectEnd || this.mouseWorld);
+        this.selectBodies(inside);
+        if (inside.length > 0) {
+          this.showToast(`${inside.length}個の物体を範囲選択（Deleteで一括削除 / Dで複製）`);
+        }
+        this.boxSelectStart = null;
+        this.boxSelectEnd = null;
+        this.canvas.style.cursor = this.activeTool === 'grab' ? 'default' : 'crosshair';
+      }
+      if (this.isRightErasing) {
+        this.isRightErasing = false;
+        this.canvas.style.cursor =
+          this.activeTool === 'grab'
+            ? 'default'
+            : this.activeTool === 'erase'
+            ? 'not-allowed'
+            : 'crosshair';
+      }
+      if (this.isPanning) {
+        const clickTool = this.panClickTool;
+        const clickWorld = this.panClickWorld;
+        const wasMoved = this.panMoved;
+        const fromBlank = this.panStartedFromBlank;
+
+        this.isPanning = false;
+        this.panStartedFromBlank = false;
+        this.panClickTool = null;
+        this.panClickWorld = null;
+        this.panMoved = false;
+        this.canvas.style.cursor = this.activeTool === 'grab' ? 'default' : 'crosshair';
+
+        if (fromBlank && !wasMoved) {
+          this.selectBody(null);
+        } else if (clickTool && !wasMoved && clickWorld) {
+          this._executeClickTool(clickTool, clickWorld);
+        }
+      }
+      if (this.isPointerDown) {
+        if (this.drillDownCandidate) {
+          const d = Math.hypot(
+            this.mouseWorld.x - this.drillDownCandidate.startWorld.x,
+            this.mouseWorld.y - this.drillDownCandidate.startWorld.y
+          );
+          if (d < 4 / Math.max(0.4, this.renderer.camera.zoom)) {
+            this.selectBody(this.drillDownCandidate.target);
+          }
+          this.drillDownCandidate = null;
+        }
+        this._onPrimaryUp(this.mouseWorld);
+        this.isPointerDown = false;
+      }
+      // Commit paused/static reposition checkpoint ONLY if body actually moved (>0.5px)
+      if (this.pausedGrabBody && this.pausedMoveSnapshot && this.pausedMoveStartPos) {
+        const moved = Math.hypot(
+          this.pausedGrabBody.position.x - this.pausedMoveStartPos.x,
+          this.pausedGrabBody.position.y - this.pausedMoveStartPos.y
+        );
+        if (moved > 0.5) {
+          this.history.push(this.pausedMoveSnapshot);
+          if (this.paused) this.editedWhilePaused = true;
+          this._syncHistoryButtons();
+        }
+      }
+      this.eraseStrokeRecorded = false;
+      this._releaseGrab();
+      this.dragStartWorld = null;
+      this.dragStartBody = null;
+      this.mountHostBody = null;
+      this.beltStartGear = null;
+    };
+
+    window.addEventListener('pointermove', (e) => {
+      if (this.favDrag) return;
+      // Failsafe: if real mouse button was released over UI / outside window without pointerup reaching canvas,
+      // immediately terminate any lingering pan/drag/erase/rotate gesture so it can NEVER stick!
+      if (e.isTrusted && e.pointerType === 'mouse' && e.buttons === 0 && hasActiveCanvasGesture()) {
+        endPointer();
+      }
+      if (!hasActiveCanvasGesture() && e.target !== this.canvas) {
+        this.hoveredBody = null;
+        if (this.rotateHandleHovered) {
+          this.rotateHandleHovered = false;
+        }
+        return;
+      }
       const rect = this.canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
@@ -3746,88 +3900,10 @@ class KineticLabApp {
       }
     });
 
-    const endPointer = () => {
-      if (this.rotatingSelection) {
-        const rot = this.rotatingSelection;
-        this.rotatingSelection = null;
-        this.rotateHandleHovered = false;
-        this.canvas.style.cursor = this.activeTool === 'grab' ? 'default' : 'crosshair';
-        if (Math.abs(rot.lastDelta) > 0.002) {
-          this.history.push(rot.undoSnapshot);
-          if (this.paused) this.editedWhilePaused = true;
-          this._syncHistoryButtons();
-        }
-        this._renderInspector();
-      }
-      if (this.boxSelectStart) {
-        const inside = this._queryBodiesInRect(this.boxSelectStart, this.boxSelectEnd || this.mouseWorld);
-        this.selectBodies(inside);
-        if (inside.length > 0) {
-          this.showToast(`${inside.length}個の物体を範囲選択（Deleteで一括削除 / Dで複製）`);
-        }
-        this.boxSelectStart = null;
-        this.boxSelectEnd = null;
-        this.canvas.style.cursor = this.activeTool === 'grab' ? 'default' : 'crosshair';
-      }
-      if (this.isRightErasing) {
-        this.isRightErasing = false;
-        this.canvas.style.cursor = this.activeTool === 'grab' ? 'default' : this.activeTool === 'erase' ? 'not-allowed' : 'crosshair';
-      }
-      if (this.isPanning) {
-        const clickTool = this.panClickTool;
-        const clickWorld = this.panClickWorld;
-        const wasMoved = this.panMoved;
-        const fromBlank = this.panStartedFromBlank;
-
-        this.isPanning = false;
-        this.panStartedFromBlank = false;
-        this.panClickTool = null;
-        this.panClickWorld = null;
-        this.panMoved = false;
-        this.canvas.style.cursor = this.activeTool === 'grab' ? 'default' : 'crosshair';
-
-        if (fromBlank && !wasMoved) {
-          this.selectBody(null);
-        } else if (clickTool && !wasMoved && clickWorld) {
-          this._executeClickTool(clickTool, clickWorld);
-        }
-      }
-      if (this.isPointerDown) {
-        if (this.drillDownCandidate) {
-          const d = Math.hypot(
-            this.mouseWorld.x - this.drillDownCandidate.startWorld.x,
-            this.mouseWorld.y - this.drillDownCandidate.startWorld.y
-          );
-          if (d < 4 / Math.max(0.4, this.renderer.camera.zoom)) {
-            this.selectBody(this.drillDownCandidate.target);
-          }
-          this.drillDownCandidate = null;
-        }
-        this._onPrimaryUp(this.mouseWorld);
-        this.isPointerDown = false;
-      }
-      // Commit paused/static reposition checkpoint ONLY if body actually moved (>0.5px)
-      if (this.pausedGrabBody && this.pausedMoveSnapshot && this.pausedMoveStartPos) {
-        const moved = Math.hypot(
-          this.pausedGrabBody.position.x - this.pausedMoveStartPos.x,
-          this.pausedGrabBody.position.y - this.pausedMoveStartPos.y
-        );
-        if (moved > 0.5) {
-          this.history.push(this.pausedMoveSnapshot);
-          if (this.paused) this.editedWhilePaused = true;
-          this._syncHistoryButtons();
-        }
-      }
-      this.eraseStrokeRecorded = false;
-      this._releaseGrab();
-      this.dragStartWorld = null;
-      this.dragStartBody = null;
-      this.mountHostBody = null;
-      this.beltStartGear = null;
-    };
-
-    this.canvas.addEventListener('pointerup', endPointer);
-    this.canvas.addEventListener('pointercancel', endPointer);
+    window.addEventListener('pointerup', endPointer);
+    window.addEventListener('pointercancel', endPointer);
+    window.addEventListener('blur', () => endPointer());
+    this.canvas.addEventListener('lostpointercapture', endPointer);
   }
 
   _startPan(sx, sy, fromBlank, clickTool = null, clickWorld = null) {
@@ -4357,9 +4433,11 @@ class KineticLabApp {
         );
         this.sound.playSpawn();
       } else {
-        // Constant-module gear up to 100 teeth (~R=455px), mountable onto any other body!
+        // Constant-module gear up to 100 teeth (~R=455px), mountable with axle pin OR rigid bolt!
         const host =
           this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
+        const mountType = this.toolOpts.gearMountType === 'bolt' ? 'bolt' : 'pin';
+        const motorSpd = mountType === 'bolt' ? 0 : this.toolOpts.gearSpeed;
         const res = isDrag
           ? createGear(
               this.engine.world,
@@ -4367,8 +4445,8 @@ class KineticLabApp {
               start.y,
               Math.max(24, Math.min(455, dist)),
               null,
-              this.toolOpts.gearSpeed,
-              { hostBody: host }
+              motorSpd,
+              { hostBody: host, mountType }
             )
           : createGear(
               this.engine.world,
@@ -4376,14 +4454,18 @@ class KineticLabApp {
               start.y,
               48,
               this.toolOpts.gearTeeth,
-              this.toolOpts.gearSpeed,
-              { hostBody: host }
+              motorSpd,
+              { hostBody: host, mountType }
             );
         if (res.hostBody) {
           this.sound.playAttach();
+          const attachLbl = mountType === 'bolt' ? 'ボルト取付' : '軸ピン取付';
           this.showToast(
-            `${res.body.sb.label} を ${res.hostBody.sb?.label || '物体'} に軸ピン取付しました`
+            `${res.body.sb.label} を ${res.hostBody.sb?.label || '物体'} に${attachLbl}しました`
           );
+        } else if (mountType === 'bolt') {
+          this.sound.playAttach();
+          this.showToast(`${res.body.sb.label} を空間にボルト固定しました`);
         } else {
           this.sound.playSpawn();
         }
@@ -4740,6 +4822,7 @@ class KineticLabApp {
           this.activeTool === 'thermal')
           ? this.mountHostBody
           : null,
+      gearMountType: this.toolOpts.gearMountType,
       rotateGizmo: this._computeRotateGizmo(),
       dragPreview:
         this.isPointerDown && this.dragStartWorld

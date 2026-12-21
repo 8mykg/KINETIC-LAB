@@ -35,7 +35,7 @@ export const PRESETS = [
   { id: 'rc_arena', name: 'サンプル: 操縦ロケット＆武装カー', desc: '矢印キー走行・↑ブースト・Wロケット・X砲撃・Bリモコン爆破' },
   { id: 'water_wheel', name: 'サンプル: 水槽＆水車テスト', desc: '水で回る水車、浮く木箱、沈む鉄球の実験場' },
   { id: 'domino_tnt', name: 'サンプル: ドミノ＆TNT連鎖', desc: '鉄球がドミノを倒して地雷・TNTタワーを連鎖爆破' },
-  { id: 'gear_factory', name: 'サンプル: 歯車＆コンベア工場', desc: 'モーター歯車とベルトの無限カラクリ' },
+  { id: 'gear_factory', name: 'サンプル: 歯車＆コンベア工場', desc: '歯車（モーター軸）とベルトの無限カラクリ' },
   { id: 'laser_fortress', name: 'サンプル: レーザー要塞 vs ガラス城', desc: 'レーザー焼灼＆爆破テスト' },
   { id: 'ragdoll_park', name: 'サンプル: スタント＆バネ実験場', desc: '車両・バウンサー・バネ吊り台・爆弾' },
 ];

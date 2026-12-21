@@ -1910,6 +1910,7 @@ export class SandboxRenderer {
         }
       } else if (tool === 'gear') {
         const mountHost = uiState.mountHostBody;
+        const isBolt = uiState.gearMountType === 'bolt';
         if (mountHost) {
           ctx.strokeStyle = '#38bdf8';
           ctx.lineWidth = 2;
@@ -1922,15 +1923,21 @@ export class SandboxRenderer {
           );
           ctx.setLineDash([]);
         }
-        const hostTag = mountHost ? ' · 軸ピン取付' : '';
+        const hostTag = mountHost
+          ? isBolt
+            ? ' · ボルト取付'
+            : ' · 軸ピン取付'
+          : isBolt
+          ? ' · ボルト固定'
+          : '';
         const r = Math.hypot(end.x - start.x, end.y - start.y);
         if (r > 10) {
           const geom = computeGearGeometry(r);
           ctx.save();
           ctx.translate(start.x, start.y);
           // Draw exact constant-size gear teeth preview!
-          ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
-          ctx.strokeStyle = '#fbbf24';
+          ctx.fillStyle = isBolt ? 'rgba(148, 163, 184, 0.24)' : 'rgba(245, 158, 11, 0.22)';
+          ctx.strokeStyle = isBolt ? '#94a3b8' : '#fbbf24';
           ctx.lineWidth = 1.4;
           const toothLen = geom.toothDepth + 4;
           const toothDist = geom.pitchRadius - 1.5;
@@ -1959,12 +1966,12 @@ export class SandboxRenderer {
             start.y - geom.outerRadius,
             `${geom.teeth}枚  R=${Math.round(geom.outerRadius)}${hostTag}`
           );
-        } else if (mountHost) {
-          ctx.fillStyle = '#fbbf24';
+        } else if (mountHost || isBolt) {
+          ctx.fillStyle = isBolt ? '#94a3b8' : '#fbbf24';
           ctx.beginPath();
           ctx.arc(start.x, start.y, 7, 0, Math.PI * 2);
           ctx.fill();
-          this._drawDimensionTag(ctx, start.x, start.y - 14, `歯車 · 軸ピン取付`);
+          this._drawDimensionTag(ctx, start.x, start.y - 14, `歯車${hostTag}`);
         }
       } else if (tool === 'wall' || tool === 'conveyor' || tool === 'bouncer' || tool === 'void') {
         const dx = end.x - start.x;

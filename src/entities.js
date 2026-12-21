@@ -1127,9 +1127,11 @@ export function computeGearGeometry(targetRadius = 48, explicitTeeth = null) {
   };
 }
 
-// Compound gear body + standard center axle pin (behaves 100% identically to regular axle pins!)
+// Compound gear body + center axle pin OR rigid bolt (mountable to world or another body!)
 export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSec = 3.2, opts = {}) {
   const geom = computeGearGeometry(radius, teeth);
+  const mountType = opts.mountType === 'bolt' ? 'bolt' : 'pin';
+  const effectiveMotor = mountType === 'bolt' ? 0 : motorRadPerSec;
   const parts = [];
   const coreSegments = Math.max(28, Math.min(72, geom.teeth * 2));
   const core = Bodies.circle(x, y, geom.coreRadius, {}, coreSegments);
@@ -1163,11 +1165,11 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
     pitchRadius: geom.pitchRadius,
     coreRadius: geom.coreRadius,
     teeth: geom.teeth,
-    motorRadPerSec,
+    motorRadPerSec: effectiveMotor,
     keyForward: opts.keyForward || '',
     keyReverse: opts.keyReverse || '',
     keyBrake: opts.keyBrake || '',
-    color: motorRadPerSec === 0 ? '#64748b' : motorRadPerSec > 0 ? '#f59e0b' : '#06b6d4',
+    color: effectiveMotor === 0 ? '#64748b' : effectiveMotor > 0 ? '#f59e0b' : '#06b6d4',
     accent: '#f8fafc',
   });
 
@@ -1176,8 +1178,14 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
     opts.hostBody && !opts.hostBody.sb?._removed && !opts.hostBody.sb?.isBoundary && opts.hostBody !== gear
       ? opts.hostBody
       : null;
-  const pin = opts.skipPin ? null : createPinConstraint(world, host, { x, y }, gear, { x, y });
-  return { body: gear, constraint: pin, hostBody: host };
+  let constraint = null;
+  if (!opts.skipPin) {
+    constraint =
+      mountType === 'bolt'
+        ? createBoltConstraint(world, host, { x, y }, gear, { x, y })
+        : createPinConstraint(world, host, { x, y }, gear, { x, y });
+  }
+  return { body: gear, constraint, hostBody: host, mountType };
 }
 
 export function createLaserEmitter(x, y, angle = 0, opts = {}) {

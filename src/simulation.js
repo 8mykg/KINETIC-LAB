@@ -404,6 +404,18 @@ export class SandboxSimulation {
     return null;
   }
 
+  getBoltMountInfo(body) {
+    if (!body) return null;
+    for (const c of Composite.allConstraints(this.world)) {
+      if (c._sbRemoved) continue;
+      if (c.sb?.kind === 'bolt' && (c.bodyA === body || c.bodyB === body)) {
+        const host = c.bodyA === body ? c.bodyB || null : c.bodyA || null;
+        return { constraint: c, host };
+      }
+    }
+    return null;
+  }
+
   hasActiveAxleConstraint(body) {
     return Boolean(this.getAxleMountInfo(body));
   }
