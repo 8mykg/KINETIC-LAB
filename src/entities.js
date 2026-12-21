@@ -231,6 +231,13 @@ const DEFAULT_DENSITY_TABLE = {
   thruster: 0.0014,
   carBody: 0.0022,
   wheel: 0.003,
+  battery: 0.0036,
+  switch: 0.0024,
+  relay: 0.0022,
+  electromagnet: 0.0046,
+  piston: 0.0038,
+  pistonHead: 0.0026,
+  lamp: 0.002,
 };
 
 function initThermalField(body) {
@@ -424,6 +431,21 @@ export function assignBodyExplicitId(body, explicitId) {
   if (explicitId >= nextEntityId) nextEntityId = explicitId + 1;
 }
 
+const CONDUCTIVE_KINDS = new Set([
+  'metal',
+  'metalBall',
+  'gear',
+  'conveyor',
+  'carBody',
+  'battery',
+  'switch',
+  'relay',
+  'electromagnet',
+  'piston',
+  'pistonHead',
+  'lamp',
+]);
+
 function tagBody(body, meta) {
   const id = Number.isInteger(meta.explicitId) && meta.explicitId > 0 ? meta.explicitId : genId();
   if (id >= nextEntityId) nextEntityId = id + 1;
@@ -432,6 +454,7 @@ function tagBody(body, meta) {
   const matKey = meta.material || 'wood';
   const th = MATERIAL_THERMAL[matKey] || MATERIAL_THERMAL.wood;
   const initTemp = meta.temp ?? (meta.kind === 'ice' ? -18 : AMBIENT_TEMP);
+  const defaultConductive = meta.isBoundary ? false : CONDUCTIVE_KINDS.has(meta.kind);
   body.sb = {
     id,
     hp: meta.maxHp ?? Infinity,
@@ -452,6 +475,10 @@ function tagBody(body, meta) {
     burnFuel: 1.0,
     meltTemp: th.meltTemp ?? Infinity,
     meltProgress: 0,
+    conductive: meta.conductive ?? defaultConductive,
+    voltage: 0,
+    electricLoad: 0,
+    electricControlled: Boolean(meta.electricControlled),
     ...meta,
   };
   if (meta.temp !== undefined) body.sb.temp = meta.temp;
@@ -498,6 +525,13 @@ const DEFAULT_DENSITY_BY_KIND = {
   thermal: 0.002,
   spawner: 0.0018,
   thruster: 0.0014,
+  battery: 0.0036,
+  switch: 0.0024,
+  relay: 0.0022,
+  electromagnet: 0.0046,
+  piston: 0.0038,
+  pistonHead: 0.0026,
+  lamp: 0.002,
 };
 
 // Safe Static <-> Dynamic switcher: Matter.js leaves mass/inertia=Infinity when unfreezing
@@ -1127,11 +1161,11 @@ export function computeGearGeometry(targetRadius = 48, explicitTeeth = null) {
   };
 }
 
-// Compound gear body + center axle pin OR rigid bolt (mountable to world or another body!)
+// Compound gear body + center axle pin, rigid bolt, OR completely unpinned free wheel!
 export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSec = 3.2, opts = {}) {
   const geom = computeGearGeometry(radius, teeth);
-  const mountType = opts.mountType === 'bolt' ? 'bolt' : 'pin';
-  const effectiveMotor = mountType === 'bolt' ? 0 : motorRadPerSec;
+  const mountType = opts.mountType === 'bolt' ? 'bolt' : opts.mountType === 'none' ? 'none' : 'pin';
+  const effectiveMotor = mountType === 'pin' ? motorRadPerSec : 0;
   const parts = [];
   const coreSegments = Math.max(28, Math.min(72, geom.teeth * 2));
   const core = Bodies.circle(x, y, geom.coreRadius, {}, coreSegments);
@@ -1166,6 +1200,7 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
     coreRadius: geom.coreRadius,
     teeth: geom.teeth,
     motorRadPerSec: effectiveMotor,
+    electricControlled: Boolean(opts.electricControlled),
     keyForward: opts.keyForward || '',
     keyReverse: opts.keyReverse || '',
     keyBrake: opts.keyBrake || '',
@@ -1175,11 +1210,15 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
 
   Composite.add(world, gear);
   const host =
-    opts.hostBody && !opts.hostBody.sb?._removed && !opts.hostBody.sb?.isBoundary && opts.hostBody !== gear
+    mountType !== 'none' &&
+    opts.hostBody &&
+    !opts.hostBody.sb?._removed &&
+    !opts.hostBody.sb?.isBoundary &&
+    opts.hostBody !== gear
       ? opts.hostBody
       : null;
   let constraint = null;
-  if (!opts.skipPin) {
+  if (!opts.skipPin && mountType !== 'none') {
     constraint =
       mountType === 'bolt'
         ? createBoltConstraint(world, host, { x, y }, gear, { x, y })
@@ -1320,6 +1359,296 @@ export function createVoidBlock(x, y, w = 130, h = 24, angle = 0, filterMode = '
     pulse: 0,
     color: '#1e1b2e',
     accent: '#f43f5e',
+  });
+}
+
+// ============================================================================
+// Electrical & Circuit Components (Battery/Generator, Switch, Relay, Electromagnet, Piston, Lamp/Heater)
+// ============================================================================
+
+export function createBattery(world, x, y, angle = 0, opts = {}) {
+  const powerMode = opts.powerMode === 'generator' ? 'generator' : 'battery';
+  const voltageOut = Math.max(6, Math.min(48, opts.voltageOut ?? 12));
+  const hostBody =
+    opts.hostBody && !opts.hostBody.sb?._removed && !opts.hostBody.sb?.isBoundary ? opts.hostBody : null;
+
+  let body;
+  if (powerMode === 'generator') {
+    const r = opts.radius ?? 26;
+    body = Bodies.circle(
+      x,
+      y,
+      r,
+      {
+        angle,
+        density: 0.0032,
+        friction: 0.45,
+        frictionAir: 0.004,
+        restitution: 0.15,
+        isStatic: Boolean(opts.isStatic && !hostBody),
+      },
+      circleSides(r)
+    );
+    tagBody(body, {
+      kind: 'battery',
+      label: '発電機',
+      material: 'metal',
+      radius: r,
+      powerMode: 'generator',
+      voltageOut,
+      powerOn: opts.powerOn ?? true,
+      generatedVoltage: 0,
+      keyActivate: opts.keyActivate || '',
+      conductive: true,
+      color: '#1e293b',
+      accent: '#38bdf8',
+    });
+  } else {
+    const w = opts.w ?? 56;
+    const h = opts.h ?? 34;
+    body = Bodies.rectangle(x, y, w, h, {
+      angle,
+      density: 0.0036,
+      friction: 0.48,
+      restitution: 0.12,
+      isStatic: hostBody ? false : (opts.isStatic ?? false),
+    });
+    tagBody(body, {
+      kind: 'battery',
+      label: `電源 (${Math.round(voltageOut)}V)`,
+      material: 'metal',
+      w,
+      h,
+      powerMode: 'battery',
+      voltageOut,
+      powerOn: opts.powerOn ?? true,
+      generatedVoltage: 0,
+      keyActivate: opts.keyActivate || '',
+      conductive: true,
+      color: '#1e293b',
+      accent: '#eab308',
+    });
+  }
+
+  if (world) {
+    Composite.add(world, body);
+    if (!opts.skipPin) {
+      if (hostBody) {
+        mountBodyWithBolt(world, hostBody, body, x, y);
+      } else if (powerMode === 'generator' && !body.isStatic) {
+        createPinConstraint(world, null, { x, y }, body, { x, y });
+      }
+    }
+  }
+  return body;
+}
+
+export function createSwitch(x, y, angle = 0, opts = {}) {
+  const switchMode = opts.switchMode === 'toggle' ? 'toggle' : 'pressure';
+  const w = opts.w ?? (switchMode === 'pressure' ? 68 : 44);
+  const h = opts.h ?? (switchMode === 'pressure' ? 16 : 30);
+  const body = Bodies.rectangle(x, y, w, h, {
+    angle,
+    density: 0.0024,
+    friction: 0.5,
+    restitution: 0.1,
+    isStatic: opts.isStatic ?? true,
+  });
+  return tagBody(body, {
+    kind: 'switch',
+    label: switchMode === 'pressure' ? '感圧スイッチ' : 'トグルスイッチ',
+    material: 'metal',
+    w,
+    h,
+    switchMode, // 'pressure' | 'toggle'
+    switchOn: Boolean(opts.switchOn),
+    toggleCooldown: 0,
+    keyActivate: opts.keyActivate || '',
+    conductive: true,
+    color: '#1e293b',
+    accent: '#22c55e',
+  });
+}
+
+export function createRelay(x, y, angle = 0, opts = {}) {
+  const w = opts.w ?? 52;
+  const h = opts.h ?? 32;
+  const relayMode = opts.relayMode === 'clock' ? 'clock' : 'delayOn';
+  const relayDelay = Math.max(0.1, Math.min(8.0, opts.relayDelay ?? 1.0));
+  const body = Bodies.rectangle(x, y, w, h, {
+    angle,
+    density: 0.0022,
+    friction: 0.45,
+    restitution: 0.1,
+    isStatic: opts.isStatic ?? true,
+  });
+  return tagBody(body, {
+    kind: 'relay',
+    label: relayMode === 'clock' ? 'クロックリレー' : '遅延リレー',
+    material: 'metal',
+    w,
+    h,
+    relayMode, // 'delayOn' | 'clock'
+    relayDelay,
+    relayTimer: 0,
+    relayInputV: 0,
+    relayOutputV: 0,
+    relayOutputOn: false,
+    conductive: false, // Directional via IN (left) -> OUT (right) wires so input never shorts output
+    color: '#1e293b',
+    accent: '#a855f7',
+  });
+}
+
+export function createElectromagnet(x, y, angle = 0, opts = {}) {
+  const w = opts.w ?? 58;
+  const h = opts.h ?? 34;
+  const magnetMode = opts.magnetMode === 'repel' ? 'repel' : 'attract';
+  const body = Bodies.rectangle(x, y, w, h, {
+    angle,
+    density: 0.0046,
+    friction: 0.45,
+    restitution: 0.1,
+    isStatic: opts.isStatic ?? true,
+  });
+  return tagBody(body, {
+    kind: 'electromagnet',
+    label: magnetMode === 'repel' ? '電磁石 (反発)' : '電磁石',
+    material: 'metal',
+    w,
+    h,
+    magnetMode, // 'attract' | 'repel'
+    magnetPower: opts.magnetPower ?? 1.25,
+    magnetRange: opts.magnetRange ?? 260,
+    isFiring: false,
+    conductive: true,
+    color: '#1e293b',
+    accent: '#38bdf8',
+  });
+}
+
+// Electric Linear Piston: Cylinder base + guided sliding ram plate linked by pistonRod constraint!
+export function createPiston(world, x, y, angle = 0, opts = {}) {
+  const w = opts.w ?? 60;
+  const h = opts.h ?? 28;
+  const stroke = Math.max(30, Math.min(240, opts.pistonStroke ?? 100));
+  const speed = Math.max(60, Math.min(500, opts.pistonSpeed ?? 210));
+  const hostBody =
+    opts.hostBody && !opts.hostBody.sb?._removed && !opts.hostBody.sb?.isBoundary ? opts.hostBody : null;
+  const isStatic = hostBody ? false : (opts.isStatic ?? true);
+
+  const base = Bodies.rectangle(x, y, w, h, {
+    angle,
+    density: 0.0038,
+    friction: 0.45,
+    restitution: 0.1,
+    isStatic,
+  });
+  tagBody(base, {
+    kind: 'piston',
+    label: '電動ピストン',
+    material: 'metal',
+    w,
+    h,
+    pistonStroke: stroke,
+    pistonSpeed: speed,
+    pistonExt: opts.pistonExt ?? 0,
+    isFiring: false,
+    conductive: true,
+    color: '#1e293b',
+    accent: '#f59e0b',
+  });
+
+  if (opts.skipHead) {
+    if (world) Composite.add(world, base);
+    return { base, head: null, rod: null };
+  }
+
+  const headW = 16;
+  const headH = 34;
+  const ext = opts.pistonExt ?? 0;
+  const restDist = w * 0.5 + headW * 0.5 + 4;
+  const dirX = Math.cos(angle);
+  const dirY = Math.sin(angle);
+  const hx = x + dirX * (restDist + ext);
+  const hy = y + dirY * (restDist + ext);
+
+  const head = Bodies.rectangle(hx, hy, headW, headH, {
+    angle,
+    density: 0.003,
+    friction: 0.5,
+    frictionAir: 0.02,
+    restitution: 0.08,
+    isStatic: false,
+  });
+  tagBody(head, {
+    kind: 'pistonHead',
+    label: 'ピストンヘッド',
+    material: 'metal',
+    w: headW,
+    h: headH,
+    pistonBaseId: base.sb.id,
+    conductive: true,
+    color: '#475569',
+    accent: '#fbbf24',
+  });
+
+  const gid = genGroupId();
+  base.sb.groupId = gid;
+  base.sb.groupName = '電動ピストン';
+  head.sb.groupId = gid;
+  head.sb.groupName = '電動ピストン';
+
+  ignoreCollisionPair(base, head);
+  if (hostBody) ignoreCollisionPair(hostBody, head);
+
+  // Soft guide marker constraint (actual precision sliding & pushing is solved cleanly in ElectricSystem!)
+  const rod = Constraint.create({
+    bodyA: base,
+    pointA: { x: 0, y: 0 },
+    bodyB: head,
+    pointB: { x: 0, y: 0 },
+    stiffness: 0.0001,
+    damping: 0,
+    length: restDist + ext,
+  });
+  rod.sb = {
+    kind: 'pistonRod',
+    breakable: false,
+  };
+
+  if (world) {
+    Composite.add(world, [base, head, rod]);
+    if (hostBody) {
+      mountBodyWithBolt(world, hostBody, base, x, y);
+    }
+  }
+  return { base, head, rod };
+}
+
+export function createLamp(x, y, angle = 0, opts = {}) {
+  const lampMode = opts.lampMode === 'heater' ? 'heater' : 'led';
+  const w = opts.w ?? (lampMode === 'heater' ? 56 : 38);
+  const h = opts.h ?? (lampMode === 'heater' ? 24 : 38);
+  const body = Bodies.rectangle(x, y, w, h, {
+    angle,
+    density: 0.002,
+    friction: 0.4,
+    restitution: 0.12,
+    isStatic: opts.isStatic ?? true,
+  });
+  return tagBody(body, {
+    kind: 'lamp',
+    label: lampMode === 'heater' ? '電熱コイル' : 'LED ランプ',
+    material: 'metal',
+    w,
+    h,
+    lampMode, // 'led' | 'heater'
+    lampColor: opts.lampColor || '#38bdf8',
+    litLevel: 0,
+    conductive: true,
+    color: '#1e293b',
+    accent: opts.lampColor || '#38bdf8',
   });
 }
 
@@ -2085,7 +2414,52 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
         keyForward: sb.keyForward,
         keyReverse: sb.keyReverse,
         keyBrake: sb.keyBrake,
+        electricControlled: sb.electricControlled,
       }).body;
+    case 'battery':
+      return createBattery(world, x, y, body.angle, {
+        powerMode: sb.powerMode,
+        voltageOut: sb.voltageOut,
+        powerOn: sb.powerOn,
+        keyActivate: sb.keyActivate,
+        isStatic: body.isStatic,
+      });
+    case 'switch':
+      created = createSwitch(x, y, body.angle, {
+        switchMode: sb.switchMode,
+        switchOn: sb.switchOn,
+        keyActivate: sb.keyActivate,
+        isStatic: body.isStatic,
+      });
+      break;
+    case 'relay':
+      created = createRelay(x, y, body.angle, {
+        relayMode: sb.relayMode,
+        relayDelay: sb.relayDelay,
+        isStatic: body.isStatic,
+      });
+      break;
+    case 'electromagnet':
+      created = createElectromagnet(x, y, body.angle, {
+        magnetMode: sb.magnetMode,
+        magnetPower: sb.magnetPower,
+        magnetRange: sb.magnetRange,
+        isStatic: body.isStatic,
+      });
+      break;
+    case 'piston':
+      return createPiston(world, x, y, body.angle, {
+        pistonStroke: sb.pistonStroke,
+        pistonSpeed: sb.pistonSpeed,
+        isStatic: body.isStatic,
+      }).base;
+    case 'lamp':
+      created = createLamp(x, y, body.angle, {
+        lampMode: sb.lampMode,
+        lampColor: sb.lampColor,
+        isStatic: body.isStatic,
+      });
+      break;
     default:
       return null;
   }
@@ -2262,6 +2636,29 @@ export function reconstructPartBody(snap) {
       destructible: sb.destructible ?? true,
       maxHp: sb.maxHp ?? 58,
       color: sb.color || '#1e293b',
+      accent: sb.accent || '#fbbf24',
+    });
+  }
+
+  if (kind === 'pistonHead') {
+    const w = sb.w || 16;
+    const h = sb.h || 34;
+    const body = Bodies.rectangle(x, y, w, h, {
+      density: snap.density ?? 0.003,
+      friction: snap.friction ?? 0.5,
+      frictionAir: snap.frictionAir ?? 0.02,
+      restitution: snap.restitution ?? 0.08,
+    });
+    return tagBody(body, {
+      explicitId: snap.id,
+      kind: 'pistonHead',
+      label: sb.label || 'ピストンヘッド',
+      material: 'metal',
+      w,
+      h,
+      pistonBaseId: sb.pistonBaseId,
+      conductive: true,
+      color: sb.color || '#475569',
       accent: sb.accent || '#fbbf24',
     });
   }

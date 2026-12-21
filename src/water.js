@@ -935,6 +935,21 @@ export class WaterSystem {
       ctx.fill();
     }
 
+    // Electrified fluid shimmer pass (visualizes live leakage current in water pools!)
+    ctx.fillStyle = 'rgba(186, 230, 253, 0.72)';
+    ctx.beginPath();
+    let hasElecWater = false;
+    for (let i = 0; i < n; i++) {
+      const p = particles[i];
+      if (!(p.voltage >= 6)) continue;
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+      const rad = p.r * 0.55;
+      ctx.moveTo(p.x + rad, p.y);
+      ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      hasElecWater = true;
+    }
+    if (hasElecWater) ctx.fill();
+
     ctx.restore();
   }
 }

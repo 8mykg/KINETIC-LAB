@@ -144,10 +144,15 @@ export class SandboxRenderer {
       this.sim.water.draw(ctx, viewBounds, isThermo);
     }
 
-    // Constraints (springs, ropes, pins, bolts, axles)
+    // Constraints (springs, ropes, pins, bolts, axles, piston rods)
     const constraints = Composite.allConstraints(this.engine.world);
     for (const c of constraints) {
       this._drawConstraint(ctx, c, uiState);
+    }
+
+    // Electrical conductive wires (draped glowing Bezier cables with animated current pulses!)
+    if (this.sim.electric) {
+      this._drawElectricWires(ctx, this.sim.electric, uiState);
     }
 
     // Foreground VFX
@@ -167,7 +172,9 @@ export class SandboxRenderer {
 
     // Thermography scale bar legend (shifts left cleanly whenever #inspector is open!)
     if (isThermo) {
-      const inspOpen = Boolean(uiState?.selectedBodies?.size > 0 || uiState?.selectedConstraint);
+      const inspOpen = Boolean(
+        uiState?.selectedBodies?.size > 0 || uiState?.selectedConstraint || uiState?.selectedWire
+      );
       this._drawThermographyLegend(ctx, width, inspOpen);
     }
 
@@ -405,6 +412,27 @@ export class SandboxRenderer {
       case 'wall':
         this._drawWall(ctx, sb);
         break;
+      case 'battery':
+        this._drawBattery(ctx, sb);
+        break;
+      case 'switch':
+        this._drawSwitch(ctx, sb);
+        break;
+      case 'relay':
+        this._drawRelay(ctx, sb);
+        break;
+      case 'electromagnet':
+        this._drawElectromagnet(ctx, sb);
+        break;
+      case 'piston':
+        this._drawPistonBase(ctx, sb);
+        break;
+      case 'pistonHead':
+        this._drawPistonHead(ctx, sb);
+        break;
+      case 'lamp':
+        this._drawLamp(ctx, sb);
+        break;
       default:
         ctx.restore();
         this._fillPolygon(ctx, body.vertices, sb.color || '#64748b', '#e2e8f0', 1.5);
@@ -413,6 +441,24 @@ export class SandboxRenderer {
 
     // Thermal surface visuals: charring, blackbody metal glow, frost rim, or full Thermography mode
     this._drawLocalThermalEffects(ctx, sb, Boolean(uiState?.thermography));
+
+    // Subtle electric charge rim on energized passive conductors (metals / metal balls)
+    if (!uiState?.thermography && (sb.voltage || 0) >= 6 && (sb.kind === 'metal' || sb.kind === 'metalBall')) {
+      const chargeAlpha = Math.min(0.85, 0.25 + (sb.voltage / 36) * 0.6);
+      ctx.save();
+      ctx.strokeStyle = sb.voltage >= 24 ? `rgba(125, 211, 252, ${chargeAlpha})` : `rgba(250, 204, 21, ${chargeAlpha})`;
+      ctx.shadowColor = sb.voltage >= 24 ? '#38bdf8' : '#facc15';
+      ctx.shadowBlur = sb.voltage >= 24 ? 10 : 6;
+      ctx.lineWidth = 1.6;
+      if (sb.radius) {
+        ctx.beginPath();
+        ctx.arc(0, 0, sb.radius + 1, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (sb.w && sb.h) {
+        ctx.strokeRect(-sb.w / 2 - 1, -sb.h / 2 - 1, sb.w + 2, sb.h + 2);
+      }
+      ctx.restore();
+    }
 
     // Subtle static-lock indicator for normally dynamic shapes pinned static via inspector
     if (
@@ -1568,6 +1614,414 @@ export class SandboxRenderer {
     ctx.stroke();
   }
 
+  _drawBattery(ctx, sb) {
+    if (sb.powerMode === 'generator') {
+      const r = sb.radius || 26;
+      const genV = sb.generatedVoltage || 0;
+      const lit = Math.min(1, genV / 16);
+
+      // Outer dynamo casing
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = lit > 0.1 ? '#38bdf8' : '#64748b';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Copper stator coil segments
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = 3.2;
+      for (let i = 0; i < 4; i++) {
+        const a0 = i * (Math.PI / 2) + 0.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.72, a0, a0 + 0.9);
+        ctx.stroke();
+      }
+
+      // Rotating turbine spokes
+      ctx.strokeStyle = lit > 0.15 ? '#7dd3fc' : '#cbd5e1';
+      ctx.lineWidth = 2.2;
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * (r - 2), Math.sin(a) * (r - 2));
+        ctx.stroke();
+      }
+
+      // Center core glow
+      ctx.fillStyle = lit > 0.1 ? `rgba(56, 189, 248, ${0.35 + lit * 0.65})` : '#334155';
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    const { w, h } = sb;
+    const active = Boolean(sb.isFiring);
+    const v = Math.round(sb.voltageOut || 12);
+    const hiV = v >= 24;
+
+    this._roundRect(ctx, -w / 2, -h / 2, w - 4, h, 5);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = active ? (hiV ? '#38bdf8' : '#facc15') : '#475569';
+    ctx.lineWidth = 1.9;
+    ctx.stroke();
+
+    // Positive terminal nub on right side
+    ctx.fillStyle = active ? (hiV ? '#7dd3fc' : '#fde047') : '#64748b';
+    ctx.fillRect(w / 2 - 4, -h * 0.24, 5, h * 0.48);
+
+    // Charge level bar
+    ctx.fillStyle = active ? (hiV ? 'rgba(56, 189, 248, 0.28)' : 'rgba(250, 204, 21, 0.24)') : 'rgba(71, 85, 105, 0.25)';
+    ctx.fillRect(-w / 2 + 4, -h / 2 + 4, w - 12, h - 8);
+
+    // Voltage label
+    ctx.fillStyle = active ? (hiV ? '#e0f2fe' : '#fef08a') : '#94a3b8';
+    ctx.font = '800 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${v}V`, -2, 0.5);
+  }
+
+  _drawSwitch(ctx, sb) {
+    const { w, h } = sb;
+    const on = Boolean(sb.switchOn);
+    if (sb.switchMode === 'pressure') {
+      // Flat industrial pressure plate
+      const padH = on ? 4 : 7;
+      ctx.fillStyle = on ? '#22c55e' : '#64748b';
+      this._roundRect(ctx, -w / 2 + 4, -h / 2 - (on ? 0 : 3), w - 8, padH, 2);
+      ctx.fill();
+
+      this._roundRect(ctx, -w / 2, -h / 2 + 3, w, h - 3, 3);
+      ctx.fillStyle = '#1e293b';
+      ctx.fill();
+      ctx.strokeStyle = on ? '#4ade80' : '#475569';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Contact terminals
+      ctx.fillStyle = on ? '#fde047' : '#94a3b8';
+      ctx.beginPath();
+      ctx.arc(-w / 2 + 6, 2, 2.5, 0, Math.PI * 2);
+      ctx.arc(w / 2 - 6, 2, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    // Toggle switch housing
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 5);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = on ? '#22c55e' : '#64748b';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Terminal contacts
+    ctx.fillStyle = on ? '#fde047' : '#94a3b8';
+    ctx.beginPath();
+    ctx.arc(-w * 0.28, h * 0.14, 3, 0, Math.PI * 2);
+    ctx.arc(w * 0.28, h * 0.14, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Knife lever blade (closed flat when ON, lifted open when OFF)
+    ctx.strokeStyle = on ? '#4ade80' : '#cbd5e1';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.28, h * 0.14);
+    if (on) {
+      ctx.lineTo(w * 0.28, h * 0.14);
+    } else {
+      ctx.lineTo(w * 0.18, -h * 0.34);
+    }
+    ctx.stroke();
+  }
+
+  _drawRelay(ctx, sb) {
+    const { w, h } = sb;
+    const inOn = (sb.relayInputV || 0) >= 3.0;
+    const outOn = Boolean(sb.relayOutputOn);
+    const delay = Math.max(0.1, sb.relayDelay || 1.0);
+    const prog = Math.max(0, Math.min(1, (sb.relayTimer || 0) / delay));
+
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 5);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = outOn ? '#c084fc' : inOn ? '#fbbf24' : '#475569';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // IN (left) & OUT (right) terminal pins
+    ctx.fillStyle = inOn ? '#fbbf24' : '#64748b';
+    ctx.beginPath();
+    ctx.arc(-w / 2 + 5, 0, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = outOn ? '#4ade80' : '#64748b';
+    ctx.beginPath();
+    ctx.arc(w / 2 - 5, 0, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Mode label
+    ctx.fillStyle = outOn ? '#f3e8ff' : '#cbd5e1';
+    ctx.font = '700 8px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(sb.relayMode === 'clock' ? 'CLK' : `${delay.toFixed(1)}s`, 0, -4);
+
+    // Progress bar at bottom
+    const barW = w - 20;
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+    ctx.fillRect(-barW / 2, 5, barW, 4);
+    if (prog > 0 || outOn) {
+      ctx.fillStyle = outOn ? '#4ade80' : '#c084fc';
+      ctx.fillRect(-barW / 2, 5, barW * (outOn && sb.relayMode !== 'clock' ? 1 : prog), 4);
+    }
+  }
+
+  _drawElectromagnet(ctx, sb) {
+    const { w, h } = sb;
+    const active = Boolean(sb.isFiring);
+    const isRepel = sb.magnetMode === 'repel';
+    const fieldCol = isRepel ? '#f43f5e' : '#38bdf8';
+
+    // Pulsing magnetic field waves when energized!
+    if (active) {
+      ctx.save();
+      const range = Math.min(180, (sb.magnetRange || 260) * 0.55);
+      for (let i = 0; i < 3; i++) {
+        const phase = (this.time * 1.4 + i / 3) % 1;
+        const t = isRepel ? phase : 1 - phase;
+        const rr = 22 + t * range;
+        const alpha = (1 - Math.abs(t - 0.5) * 1.8) * 0.42;
+        if (alpha <= 0.02) continue;
+        ctx.strokeStyle = fieldCol;
+        ctx.globalAlpha = alpha;
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([7, 6]);
+        ctx.beginPath();
+        ctx.arc(0, 0, rr, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Iron core block
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 5);
+    ctx.fillStyle = '#334155';
+    ctx.fill();
+    ctx.strokeStyle = active ? fieldCol : '#64748b';
+    ctx.lineWidth = 1.9;
+    ctx.stroke();
+
+    // Copper coil windings across middle
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 2.6;
+    for (let x = -w * 0.28; x <= w * 0.28 + 1; x += 6) {
+      ctx.beginPath();
+      ctx.moveTo(x, -h / 2 + 2);
+      ctx.lineTo(x, h / 2 - 2);
+      ctx.stroke();
+    }
+
+    // Pole caps (N/S indicator strips)
+    ctx.fillStyle = active ? (isRepel ? '#fb7185' : '#38bdf8') : '#94a3b8';
+    ctx.fillRect(-w / 2 + 2, -h / 2 + 3, 5, h - 6);
+    ctx.fillStyle = active ? (isRepel ? '#fb7185' : '#f43f5e') : '#64748b';
+    ctx.fillRect(w / 2 - 7, -h / 2 + 3, 5, h - 6);
+  }
+
+  _drawPistonBase(ctx, sb) {
+    const { w, h } = sb;
+    const active = Boolean(sb.isFiring);
+
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 4);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    ctx.strokeStyle = active ? '#fbbf24' : '#64748b';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Hazard/actuator accent stripe & active LED
+    ctx.fillStyle = active ? 'rgba(251, 191, 36, 0.24)' : 'rgba(148, 163, 184, 0.14)';
+    ctx.fillRect(-w / 2 + 4, -h / 2 + 4, w - 12, h - 8);
+
+    // Rod collar on front (+x)
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(w / 2 - 5, -h * 0.36, 6, h * 0.72);
+
+    ctx.fillStyle = active ? '#fbbf24' : '#475569';
+    ctx.beginPath();
+    ctx.arc(-w * 0.22, 0, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  _drawPistonHead(ctx, sb) {
+    const { w, h } = sb;
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 3);
+    ctx.fillStyle = '#64748b';
+    ctx.fill();
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillRect(w / 2 - 4, -h / 2 + 3, 3, h - 6);
+  }
+
+  _drawLamp(ctx, sb) {
+    const { w, h } = sb;
+    const lit = Math.min(1.5, sb.litLevel || 0);
+
+    if (sb.lampMode === 'heater') {
+      // Ceramic base + Nichrome heating coil
+      this._roundRect(ctx, -w / 2, -h / 2, w, h, 4);
+      ctx.fillStyle = '#1e293b';
+      ctx.fill();
+      ctx.strokeStyle = lit > 0.1 ? '#fb923c' : '#64748b';
+      ctx.lineWidth = 1.7;
+      ctx.stroke();
+
+      const heatFrac = Math.max(0, Math.min(1, ((sb.temp ?? 20) - 80) / 850));
+      ctx.save();
+      if (lit > 0.1 || heatFrac > 0.1) {
+        ctx.shadowColor = heatFrac > 0.65 ? '#fef08a' : '#f97316';
+        ctx.shadowBlur = 8 + heatFrac * 14;
+      }
+      ctx.strokeStyle =
+        heatFrac > 0.72
+          ? '#fff7ed'
+          : heatFrac > 0.35
+          ? '#fb923c'
+          : lit > 0.1
+          ? '#f97316'
+          : '#94a3b8';
+      ctx.lineWidth = 2.4;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      const startX = -w / 2 + 8;
+      const endX = w / 2 - 8;
+      const segs = 7;
+      ctx.moveTo(startX, 0);
+      for (let i = 1; i < segs; i++) {
+        const px = startX + ((endX - startX) * i) / segs;
+        const py = i % 2 === 1 ? -h * 0.28 : h * 0.28;
+        ctx.lineTo(px, py);
+      }
+      ctx.lineTo(endX, 0);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    // LED Lamp module with additive glow halo!
+    const col = sb.lampColor || '#38bdf8';
+    if (lit > 0.05) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const glowR = Math.max(w, h) * (1.2 + lit * 0.9);
+      const grad = ctx.createRadialGradient(0, 0, 3, 0, 0, glowR);
+      grad.addColorStop(0, col);
+      grad.addColorStop(0.45, col);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalAlpha = Math.min(0.65, lit * 0.48);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 8);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = lit > 0.1 ? col : '#475569';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.min(w, h) * 0.34, 0, Math.PI * 2);
+    ctx.fillStyle = lit > 0.1 ? col : '#334155';
+    ctx.fill();
+    if (lit > 0.25) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.beginPath();
+      ctx.arc(-2.5, -2.5, Math.min(w, h) * 0.13, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  _drawElectricWires(ctx, electric, uiState) {
+    const wires = electric.wires;
+    if (!wires || wires.length === 0) return;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let i = 0; i < wires.length; i++) {
+      const w = wires[i];
+      const ep = electric.getWireWorldEndpoints(w);
+      if (!ep) continue;
+      const { a, b } = ep;
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const sag = Math.min(46, dist * 0.14);
+      const mx = (a.x + b.x) * 0.5;
+      const my = (a.y + b.y) * 0.5 + sag;
+      const isSelected = uiState?.selectedWire === w;
+      const hiV = w.voltage >= 24;
+
+      // Dark insulated outer jacket
+      ctx.strokeStyle = isSelected ? '#38bdf8' : 'rgba(15, 23, 42, 0.85)';
+      ctx.lineWidth = isSelected ? 6.2 : 4.6;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.quadraticCurveTo(mx, my, b.x, b.y);
+      ctx.stroke();
+
+      // Inner conductor core
+      ctx.strokeStyle = isSelected
+        ? '#7dd3fc'
+        : w.active
+        ? hiV
+          ? '#38bdf8'
+          : '#facc15'
+        : '#64748b';
+      ctx.lineWidth = w.active ? 2.6 : 2.1;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.quadraticCurveTo(mx, my, b.x, b.y);
+      ctx.stroke();
+
+      // Animated current pulse dashes when energized!
+      if (w.active) {
+        ctx.save();
+        ctx.strokeStyle = hiV ? '#e0f2fe' : '#fef9c3';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([5, 11]);
+        ctx.lineDashOffset = -this.time * (hiV ? 72 : 44);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.quadraticCurveTo(mx, my, b.x, b.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Terminal connectors
+      ctx.fillStyle = w.active ? (hiV ? '#7dd3fc' : '#fde047') : '#94a3b8';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.3;
+      for (const p of [a, b]) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
   _drawConstraint(ctx, c, uiState) {
     const kind = c.sb?.kind;
     if (!kind || kind === 'joint' || kind === 'suspension' || kind === 'beltLink' || kind === 'boltAux') {
@@ -1581,6 +2035,33 @@ export class SandboxRenderer {
     const isSelected = uiState?.selectedConstraint === c;
 
     ctx.save();
+    if (kind === 'pistonRod') {
+      // Chrome linear actuator shaft connecting piston base to sliding ram head!
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'butt';
+      ctx.beginPath();
+      ctx.moveTo(pA.x, pA.y);
+      ctx.lineTo(pB.x, pB.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      ctx.moveTo(pA.x, pA.y);
+      ctx.lineTo(pB.x, pB.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(pA.x, pA.y);
+      ctx.lineTo(pB.x, pB.y);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
     if (kind === 'chainLink') {
       ctx.fillStyle = '#fde68a';
       ctx.strokeStyle = '#78350f';
@@ -1831,6 +2312,25 @@ export class SandboxRenderer {
         ctx.stroke();
         const dist = Math.round(Math.hypot(end.x - start.x, end.y - start.y));
         this._drawDimensionTag(ctx, (start.x + end.x) / 2, (start.y + end.y) / 2, `L=${dist}`);
+      } else if (tool === 'wire') {
+        const dist = Math.hypot(end.x - start.x, end.y - start.y);
+        const sag = Math.min(46, dist * 0.14);
+        const mx = (start.x + end.x) * 0.5;
+        const my = (start.y + end.y) * 0.5 + sag;
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 2.6;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.moveTo(start.x, start.y);
+        ctx.quadraticCurveTo(mx, my, end.x, end.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#fde047';
+        ctx.beginPath();
+        ctx.arc(start.x, start.y, 4.5, 0, Math.PI * 2);
+        ctx.arc(end.x, end.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        this._drawDimensionTag(ctx, mx, my - 6, `導線接続 L=${Math.round(dist)}`);
       } else if (tool === 'wood' || tool === 'ice' || tool === 'metal' || tool === 'glass') {
         const w = Math.abs(end.x - start.x);
         const h = Math.abs(end.y - start.y);
@@ -1909,8 +2409,9 @@ export class SandboxRenderer {
           this._drawDimensionTag(ctx, start.x, start.y - clamped, `R=${Math.round(clamped)}`);
         }
       } else if (tool === 'gear') {
-        const mountHost = uiState.mountHostBody;
         const isBolt = uiState.gearMountType === 'bolt';
+        const isNone = uiState.gearMountType === 'none';
+        const mountHost = isNone ? null : uiState.mountHostBody;
         if (mountHost) {
           ctx.strokeStyle = '#38bdf8';
           ctx.lineWidth = 2;
@@ -1923,7 +2424,9 @@ export class SandboxRenderer {
           );
           ctx.setLineDash([]);
         }
-        const hostTag = mountHost
+        const hostTag = isNone
+          ? ' · 固定なし'
+          : mountHost
           ? isBolt
             ? ' · ボルト取付'
             : ' · 軸ピン取付'
@@ -1936,8 +2439,8 @@ export class SandboxRenderer {
           ctx.save();
           ctx.translate(start.x, start.y);
           // Draw exact constant-size gear teeth preview!
-          ctx.fillStyle = isBolt ? 'rgba(148, 163, 184, 0.24)' : 'rgba(245, 158, 11, 0.22)';
-          ctx.strokeStyle = isBolt ? '#94a3b8' : '#fbbf24';
+          ctx.fillStyle = isBolt || isNone ? 'rgba(148, 163, 184, 0.24)' : 'rgba(245, 158, 11, 0.22)';
+          ctx.strokeStyle = isBolt || isNone ? '#94a3b8' : '#fbbf24';
           ctx.lineWidth = 1.4;
           const toothLen = geom.toothDepth + 4;
           const toothDist = geom.pitchRadius - 1.5;
@@ -2000,7 +2503,13 @@ export class SandboxRenderer {
         const deg = Math.round((angle * 180) / Math.PI);
         const snapTag = uiState.shiftConstrained ? ' (15°)' : '';
         this._drawDimensionTag(ctx, cx, cy - 12, `${Math.round(len)}px  ${deg}°${snapTag}`);
-      } else if (tool === 'laser' || tool === 'spawner' || tool === 'thruster' || tool === 'thermal') {
+      } else if (
+        tool === 'laser' ||
+        tool === 'spawner' ||
+        tool === 'thruster' ||
+        tool === 'thermal' ||
+        tool === 'piston'
+      ) {
         const angle = Math.atan2(end.y - start.y, end.x - start.x);
         const isCoolerPreview = tool === 'thermal' && uiState.thermalMode === 'cooler';
         const col =
@@ -2008,6 +2517,8 @@ export class SandboxRenderer {
             ? 'rgba(255, 46, 99, 0.75)'
             : tool === 'thruster'
             ? 'rgba(251, 146, 60, 0.9)'
+            : tool === 'piston'
+            ? 'rgba(251, 191, 36, 0.9)'
             : tool === 'thermal'
             ? isCoolerPreview
               ? 'rgba(56, 189, 248, 0.9)'
@@ -2018,19 +2529,19 @@ export class SandboxRenderer {
         ctx.setLineDash([8, 6]);
         ctx.beginPath();
         ctx.moveTo(start.x, start.y);
-        const rayLen = tool === 'thruster' ? 120 : tool === 'thermal' ? 210 : 260;
+        const rayLen = tool === 'piston' ? 130 : tool === 'thruster' ? 120 : tool === 'thermal' ? 210 : 260;
         ctx.lineTo(start.x + Math.cos(angle) * rayLen, start.y + Math.sin(angle) * rayLen);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        if (tool === 'thruster') {
-          // Arrowhead pointing in forward thrust direction
+        if (tool === 'thruster' || tool === 'piston') {
+          // Arrowhead pointing in forward thrust / extension direction
           const tx = start.x + Math.cos(angle) * rayLen;
           const ty = start.y + Math.sin(angle) * rayLen;
           ctx.save();
           ctx.translate(tx, ty);
           ctx.rotate(angle);
-          ctx.fillStyle = '#fb923c';
+          ctx.fillStyle = tool === 'piston' ? '#fbbf24' : '#fb923c';
           ctx.beginPath();
           ctx.moveTo(6, 0);
           ctx.lineTo(-8, -6);

@@ -1,0 +1,921 @@
+// Electrical & Circuit Simulation System for KINETIC LAB 2D
+// - Runs deterministically at fixed 60Hz (every 2x 120Hz substeps) alongside WaterSystem
+// - Supports non-physical draped conductive wires, conductive materials (metals & water/moltenMetal),
+//   batteries & spinning generators, pressure & toggle switches, directional delay/clock relays,
+//   electromagnets, linear electric pistons, LED lamps, Joule-heating electric coils,
+//   water leakage sparks & boiling, and wired control of motors, lasers, TNT, thrusters, spawners!
+
+import { FIXED_HZ, addHeatAtWorld } from './entities.js';
+
+const { Body, Composite } = window.Matter;
+
+const FERROUS_KINDS = new Set([
+  'metal',
+  'metalBall',
+  'gear',
+  'wheel',
+  'carBody',
+  'thruster',
+  'battery',
+  'electromagnet',
+  'piston',
+  'pistonHead',
+  'laser',
+  'thermal',
+  'spawner',
+  'lamp',
+]);
+
+const AUTO_ELECTRIC_ACTUATORS = new Set([
+  'gear',
+  'wheel',
+  'conveyor',
+  'laser',
+  'thermal',
+  'spawner',
+  'thruster',
+  'blackhole',
+]);
+
+const WATER_CELL_SIZE = 32;
+
+let nextWireId = 1;
+
+function worldToBodyLocal(body, worldPt) {
+  const dx = worldPt.x - body.position.x;
+  const dy = worldPt.y - body.position.y;
+  const cos = Math.cos(-body.angle);
+  const sin = Math.sin(-body.angle);
+  return {
+    x: dx * cos - dy * sin,
+    y: dx * sin + dy * cos,
+  };
+}
+
+function bodyLocalToWorld(body, localPt) {
+  const cos = Math.cos(body.angle);
+  const sin = Math.sin(body.angle);
+  return {
+    x: body.position.x + localPt.x * cos - localPt.y * sin,
+    y: body.position.y + localPt.x * sin + localPt.y * cos,
+  };
+}
+
+function detectRelayPort(body, localPt) {
+  if (body?.sb?.kind !== 'relay') return 'any';
+  return localPt.x <= 0 ? 'in' : 'out';
+}
+
+function snapWireLocalPort(body, localPt) {
+  if (body?.sb?.kind === 'relay') {
+    const hw = (body.sb.w || 52) * 0.5;
+    const isIn = localPt.x <= 0;
+    return { local: { x: isIn ? -hw + 5 : hw - 5, y: 0 }, port: isIn ? 'in' : 'out' };
+  }
+  return { local: localPt, port: 'any' };
+}
+
+export class ElectricSystem {
+  constructor(engine, vfx, sound, water = null) {
+    this.engine = engine;
+    this.world = engine.world;
+    this.vfx = vfx;
+    this.sound = sound;
+    this.water = water;
+    this.wires = [];
+    this._stepToggle = 0;
+
+    // Reusable per-step containers to minimize GC pressure
+    this._adj = new Map();
+    this._voltMap = new Map();
+    this._relayInV = new Map();
+    this._waterCells = new Map();
+    this._electrifiedDropCount = 0;
+  }
+
+  clear() {
+    this.wires.length = 0;
+    this._stepToggle = 0;
+    this._adj.clear();
+    this._voltMap.clear();
+    this._relayInV.clear();
+    this._waterCells.clear();
+    this._electrifiedDropCount = 0;
+  }
+
+  addWire(bodyA, worldPtA, bodyB, worldPtB, opts = {}) {
+    if (!bodyA?.sb || !bodyB?.sb || bodyA === bodyB) return null;
+    if (bodyA.sb.isBoundary || bodyB.sb.isBoundary) return null;
+
+    const rawLocalA = opts.localA || worldToBodyLocal(bodyA, worldPtA || bodyA.position);
+    const rawLocalB = opts.localB || worldToBodyLocal(bodyB, worldPtB || bodyB.position);
+    const snapA = opts.portA
+      ? { local: rawLocalA, port: opts.portA }
+      : snapWireLocalPort(bodyA, rawLocalA);
+    const snapB = opts.portB
+      ? { local: rawLocalB, port: opts.portB }
+      : snapWireLocalPort(bodyB, rawLocalB);
+
+    // Avoid exact duplicate wire between same pair + ports
+    const dup = this.wires.find(
+      (w) =>
+        (w.bodyA === bodyA && w.bodyB === bodyB && w.portA === snapA.port && w.portB === snapB.port) ||
+        (w.bodyA === bodyB && w.bodyB === bodyA && w.portA === snapB.port && w.portB === snapA.port)
+    );
+    if (dup) return dup;
+
+    const pA = bodyLocalToWorld(bodyA, snapA.local);
+    const pB = bodyLocalToWorld(bodyB, snapB.local);
+    const initDist = Math.hypot(pB.x - pA.x, pB.y - pA.y);
+    const maxLen = opts.maxLen ?? Math.max(520, initDist * 2.6 + 240);
+
+    const wire = {
+      id: nextWireId++,
+      bodyA,
+      localA: { x: snapA.local.x, y: snapA.local.y },
+      portA: snapA.port || detectRelayPort(bodyA, snapA.local),
+      bodyB,
+      localB: { x: snapB.local.x, y: snapB.local.y },
+      portB: snapB.port || detectRelayPort(bodyB, snapB.local),
+      maxLen,
+      voltage: 0,
+      active: false,
+      _removed: false,
+    };
+    this.wires.push(wire);
+
+    // Auto-enable electric control on controllable gizmos when wired by the user!
+    if (!opts.skipAutoElectricControl) {
+      if (AUTO_ELECTRIC_ACTUATORS.has(bodyA.sb.kind)) bodyA.sb.electricControlled = true;
+      if (AUTO_ELECTRIC_ACTUATORS.has(bodyB.sb.kind)) bodyB.sb.electricControlled = true;
+    }
+
+    return wire;
+  }
+
+  removeWire(wire) {
+    if (!wire || wire._removed) return false;
+    wire._removed = true;
+    const idx = this.wires.indexOf(wire);
+    if (idx !== -1) this.wires.splice(idx, 1);
+    return true;
+  }
+
+  removeWiresForBody(body) {
+    if (!body) return;
+    for (let i = this.wires.length - 1; i >= 0; i--) {
+      const w = this.wires[i];
+      if (w.bodyA === body || w.bodyB === body) {
+        w._removed = true;
+        this.wires.splice(i, 1);
+      }
+    }
+  }
+
+  getWireWorldEndpoints(wire) {
+    if (!wire?.bodyA || !wire?.bodyB) return null;
+    if (wire.bodyA.sb?._removed || wire.bodyB.sb?._removed) return null;
+    return {
+      a: bodyLocalToWorld(wire.bodyA, wire.localA),
+      b: bodyLocalToWorld(wire.bodyB, wire.localB),
+    };
+  }
+
+  queryWireAt(worldPt, hitRadius = 10) {
+    for (let i = this.wires.length - 1; i >= 0; i--) {
+      const w = this.wires[i];
+      const ep = this.getWireWorldEndpoints(w);
+      if (!ep) continue;
+      const { a, b } = ep;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy);
+      const sag = Math.min(46, dist * 0.14);
+      const mx = (a.x + b.x) * 0.5;
+      const my = (a.y + b.y) * 0.5 + sag;
+      // Sample quadratic Bezier curve with 6 segments for accurate click/cut hit-testing
+      let prevX = a.x;
+      let prevY = a.y;
+      for (let s = 1; s <= 6; s++) {
+        const t = s / 6;
+        const omt = 1 - t;
+        const cx = omt * omt * a.x + 2 * omt * t * mx + t * t * b.x;
+        const cy = omt * omt * a.y + 2 * omt * t * my + t * t * b.y;
+        const sx = cx - prevX;
+        const sy = cy - prevY;
+        const lenSq = sx * sx + sy * sy;
+        const proj = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((worldPt.x - prevX) * sx + (worldPt.y - prevY) * sy) / lenSq)) : 0;
+        const d = Math.hypot(worldPt.x - (prevX + sx * proj), worldPt.y - (prevY + sy * proj));
+        if (d <= hitRadius) return w;
+        prevX = cx;
+        prevY = cy;
+      }
+    }
+    return null;
+  }
+
+  serializeWires() {
+    const out = [];
+    for (let i = 0; i < this.wires.length; i++) {
+      const w = this.wires[i];
+      if (w._removed || !w.bodyA?.sb || !w.bodyB?.sb || w.bodyA.sb._removed || w.bodyB.sb._removed) {
+        continue;
+      }
+      out.push({
+        bodyAId: w.bodyA.sb.id,
+        localA: { x: Math.round(w.localA.x * 100) / 100, y: Math.round(w.localA.y * 100) / 100 },
+        portA: w.portA || 'any',
+        bodyBId: w.bodyB.sb.id,
+        localB: { x: Math.round(w.localB.x * 100) / 100, y: Math.round(w.localB.y * 100) / 100 },
+        portB: w.portB || 'any',
+        maxLen: Math.round(w.maxLen),
+      });
+    }
+    return out;
+  }
+
+  deserializeWires(wiresData, idToBody) {
+    this.clear();
+    if (!Array.isArray(wiresData)) return;
+    for (let i = 0; i < wiresData.length; i++) {
+      const ws = wiresData[i];
+      const bA = idToBody.get(ws.bodyAId);
+      const bB = idToBody.get(ws.bodyBId);
+      if (!bA || !bB) continue;
+      this.addWire(bA, null, bB, null, {
+        localA: ws.localA || { x: 0, y: 0 },
+        portA: ws.portA || 'any',
+        localB: ws.localB || { x: 0, y: 0 },
+        portB: ws.portB || 'any',
+        maxLen: ws.maxLen,
+        skipAutoElectricControl: true,
+      });
+    }
+  }
+
+  // Called on impact events so balls/objects can flip toggle switches & live metal impacts spark!
+  handleCollisionImpact(bodyA, bodyB, normalSpeed, contactPt) {
+    if (!bodyA?.sb || !bodyB?.sb) return;
+    const sbA = bodyA.sb;
+    const sbB = bodyB.sb;
+
+    if (normalSpeed > 1.8) {
+      if (sbA.kind === 'switch' && sbA.switchMode === 'toggle' && (sbA.toggleCooldown || 0) <= 0) {
+        sbA.switchOn = !sbA.switchOn;
+        sbA.toggleCooldown = 0.35;
+        this.sound?.playClick();
+        this.vfx?.spawnRing(bodyA.position.x, bodyA.position.y, sbA.switchOn ? '#22c55e' : '#94a3b8', 20);
+      }
+      if (sbB.kind === 'switch' && sbB.switchMode === 'toggle' && (sbB.toggleCooldown || 0) <= 0) {
+        sbB.switchOn = !sbB.switchOn;
+        sbB.toggleCooldown = 0.35;
+        this.sound?.playClick();
+        this.vfx?.spawnRing(bodyB.position.x, bodyB.position.y, sbB.switchOn ? '#22c55e' : '#94a3b8', 20);
+      }
+    }
+
+    // Spark flash when a live conductive object hits another conductive object with large voltage difference!
+    if (sbA.conductive && sbB.conductive && Math.abs((sbA.voltage || 0) - (sbB.voltage || 0)) >= 12) {
+      const pt = contactPt || {
+        x: (bodyA.position.x + bodyB.position.x) * 0.5,
+        y: (bodyA.position.y + bodyB.position.y) * 0.5,
+      };
+      const vDiff = Math.abs((sbA.voltage || 0) - (sbB.voltage || 0));
+      this.vfx?.spawnElectricSpark(pt.x, pt.y, Math.min(1.4, vDiff / 24));
+      this.sound?.playElectricZap(Math.min(1.0, vDiff / 36));
+    }
+  }
+
+  // Called once per 120Hz substep from SandboxSimulation.update(FIXED_DT)
+  stepFrom120Hz(sim, dt120) {
+    // 1. Process key-bound toggle switches on EVERY 120Hz substep before sim.justPressedKeys.clear()
+    //    so single key presses are never dropped on odd substeps!
+    const justPressed = sim?.justPressedKeys;
+    const allBodies = Composite.allBodies(this.world);
+    for (let i = 0; i < allBodies.length; i++) {
+      const b = allBodies[i];
+      const sb = b.sb;
+      if (!sb || sb._removed || sb.kind !== 'switch') continue;
+      if (sb.toggleCooldown > 0) sb.toggleCooldown = Math.max(0, sb.toggleCooldown - dt120);
+      if (sb.switchMode === 'toggle' && sb.keyActivate && justPressed?.has(sb.keyActivate)) {
+        sb.switchOn = !sb.switchOn;
+        this.sound?.playClick();
+        this.vfx?.spawnRing(b.position.x, b.position.y, sb.switchOn ? '#22c55e' : '#94a3b8', 20);
+      }
+    }
+
+    // 2. Pistons update every 120Hz step for rock-solid zero-jitter pushing & alignment!
+    this._updatePistons(dt120);
+
+    // 3. Electrical graph, pressure switches, relays, water conduction, electromagnets & Joule heating run at fixed 60Hz
+    this._stepToggle = (this._stepToggle + 1) & 1;
+    if (this._stepToggle !== 0) return;
+
+    this._step60Hz(sim, dt120 * 2);
+  }
+
+  _step60Hz(sim, dt) {
+    const bodies = Composite.allBodies(this.world);
+    const activeKeys = sim?.activeKeys;
+
+    // 1. Prune removed/overstretched wires
+    for (let i = this.wires.length - 1; i >= 0; i--) {
+      const w = this.wires[i];
+      if (w._removed || !w.bodyA?.sb || !w.bodyB?.sb || w.bodyA.sb._removed || w.bodyB.sb._removed) {
+        w._removed = true;
+        this.wires.splice(i, 1);
+        continue;
+      }
+      const ep = this.getWireWorldEndpoints(w);
+      if (ep && Math.hypot(ep.b.x - ep.a.x, ep.b.y - ep.a.y) > w.maxLen) {
+        const mx = (ep.a.x + ep.b.x) * 0.5;
+        const my = (ep.a.y + ep.b.y) * 0.5;
+        this.vfx?.spawnElectricSpark(mx, my, 1.0);
+        this.sound?.playSnap();
+        if (w.voltage >= 6) this.sound?.playElectricZap(0.8);
+        w._removed = true;
+        this.wires.splice(i, 1);
+      }
+    }
+
+    // 2. Update pressure switches, toggle keybinds, generator RPM voltage, and build active contact list
+    const bodyById = new Map();
+    const pressurePressed = new Set();
+    const activePairs = this.engine.pairs?.list || [];
+
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i];
+      const sb = b.sb;
+      if (!sb || sb._removed || sb.isBoundary) continue;
+      bodyById.set(sb.id, b);
+
+      if (sb.kind === 'battery' && sb.powerMode === 'generator') {
+        const omegaRadPerSec = Math.abs(b.angularVelocity * FIXED_HZ);
+        const rawV = omegaRadPerSec > 0.35 ? Math.min(48, (omegaRadPerSec - 0.35) * 4.4) : 0;
+        sb.generatedVoltage = (sb.generatedVoltage || 0) * 0.72 + rawV * 0.28;
+        if (sb.generatedVoltage < 0.2) sb.generatedVoltage = 0;
+      }
+    }
+
+    // Inspect active Matter.js collision pairs for pressure switches + metal-to-metal conduction
+    const adj = this._adj;
+    adj.clear();
+    const addEdge = (idA, idB, atten) => {
+      let listA = adj.get(idA);
+      if (!listA) {
+        listA = [];
+        adj.set(idA, listA);
+      }
+      listA.push({ to: idB, atten });
+    };
+
+    const canBodyConductPassively = (b) => {
+      const sb = b?.sb;
+      if (!sb || sb._removed || sb.isBoundary) return false;
+      if (sb.kind === 'switch') return Boolean(sb.switchOn);
+      if (sb.kind === 'relay') return false; // Relays are strictly directional (IN -> OUT)!
+      return Boolean(sb.conductive);
+    };
+
+    for (let i = 0; i < activePairs.length; i++) {
+      const pair = activePairs[i];
+      if (!pair.isActive) continue;
+      const bA = pair.bodyA.sbParent || pair.bodyA.parent || pair.bodyA;
+      const bB = pair.bodyB.sbParent || pair.bodyB.parent || pair.bodyB;
+      if (!bA?.sb || !bB?.sb || bA === bB || bA.sb._removed || bB.sb._removed) continue;
+
+      if (bA.sb.kind === 'switch' && bA.sb.switchMode === 'pressure' && !bB.sb.isBoundary) {
+        pressurePressed.add(bA.sb.id);
+      }
+      if (bB.sb.kind === 'switch' && bB.sb.switchMode === 'pressure' && !bA.sb.isBoundary) {
+        pressurePressed.add(bB.sb.id);
+      }
+
+      // Physical conductive contact (metals touching metals / batteries / closed switches / TNT)
+      const condA = canBodyConductPassively(bA);
+      const condB = canBodyConductPassively(bB);
+      if (condA && condB) {
+        addEdge(bA.sb.id, bB.sb.id, 0.96);
+        addEdge(bB.sb.id, bA.sb.id, 0.96);
+      } else if (condA && bB.sb.explosive) {
+        addEdge(bA.sb.id, bB.sb.id, 0.92);
+      } else if (condB && bA.sb.explosive) {
+        addEdge(bB.sb.id, bA.sb.id, 0.92);
+      }
+    }
+
+    // Also allow water weight (>= 3 drops on pressure switch) to trigger pressure switches!
+    const waterPts = this.water?.particles || [];
+    if (waterPts.length > 0) {
+      for (const b of bodyById.values()) {
+        if (b.sb.kind !== 'switch' || b.sb.switchMode !== 'pressure') continue;
+        if (pressurePressed.has(b.sb.id)) continue;
+        const bnd = b.bounds;
+        let hits = 0;
+        for (let p = 0; p < waterPts.length; p++) {
+          const wp = waterPts[p];
+          if (wp.x >= bnd.min.x - 4 && wp.x <= bnd.max.x + 4 && wp.y >= bnd.min.y - 12 && wp.y <= bnd.max.y + 4) {
+            hits++;
+            if (hits >= 3) {
+              pressurePressed.add(b.sb.id);
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    for (const b of bodyById.values()) {
+      if (b.sb.kind === 'switch' && b.sb.switchMode === 'pressure') {
+        const wasOn = Boolean(b.sb.switchOn);
+        const nowOn = pressurePressed.has(b.sb.id);
+        b.sb.switchOn = nowOn;
+        if (nowOn && !wasOn) this.sound?.playClick();
+      }
+    }
+
+    // 3. Add explicit wire edges (respecting open switches and directional relay IN/OUT ports!)
+    const relayInEdges = []; // { relayId, fromId }
+    const relayOutEdges = []; // { relayId, toId }
+
+    for (let i = 0; i < this.wires.length; i++) {
+      const w = this.wires[i];
+      const bA = w.bodyA;
+      const bB = w.bodyB;
+      const sbA = bA.sb;
+      const sbB = bB.sb;
+
+      // Open switches block conduction completely
+      if (sbA.kind === 'switch' && !sbA.switchOn) continue;
+      if (sbB.kind === 'switch' && !sbB.switchOn) continue;
+
+      const isRelayA = sbA.kind === 'relay';
+      const isRelayB = sbB.kind === 'relay';
+
+      if (isRelayA && !isRelayB) {
+        if (w.portA === 'in') relayInEdges.push({ relayId: sbA.id, fromId: sbB.id });
+        else relayOutEdges.push({ relayId: sbA.id, toId: sbB.id });
+      } else if (isRelayB && !isRelayA) {
+        if (w.portB === 'in') relayInEdges.push({ relayId: sbB.id, fromId: sbA.id });
+        else relayOutEdges.push({ relayId: sbB.id, toId: sbA.id });
+      } else if (isRelayA && isRelayB) {
+        if (w.portA === 'out' && w.portB === 'in') {
+          relayInEdges.push({ relayId: sbB.id, fromId: sbA.id, fromRelayOut: true });
+        } else if (w.portB === 'out' && w.portA === 'in') {
+          relayInEdges.push({ relayId: sbA.id, fromId: sbB.id, fromRelayOut: true });
+        }
+      } else {
+        addEdge(sbA.id, sbB.id, 0.99);
+        addEdge(sbB.id, sbA.id, 0.99);
+      }
+    }
+
+    // 4. Seed voltage sources (Batteries, Spinning Generators, Active Relay OUT ports)
+    const voltMap = this._voltMap;
+    voltMap.clear();
+    const queue = [];
+
+    const seedVoltage = (id, v) => {
+      if (v <= 0.2) return;
+      const cur = voltMap.get(id) || 0;
+      if (v > cur + 0.05) {
+        voltMap.set(id, v);
+        queue.push(id);
+      }
+    };
+
+    for (const b of bodyById.values()) {
+      const sb = b.sb;
+      if (sb.kind === 'battery') {
+        const isActive =
+          sb.powerMode === 'generator'
+            ? (sb.generatedVoltage || 0) >= 1.0
+            : sb.keyActivate
+            ? Boolean(activeKeys?.has(sb.keyActivate))
+            : Boolean(sb.powerOn);
+        const vOut = sb.powerMode === 'generator' ? sb.generatedVoltage || 0 : isActive ? sb.voltageOut || 12 : 0;
+        sb.isFiring = vOut >= 1.5;
+        if (vOut >= 1.0) seedVoltage(sb.id, vOut);
+      } else if (sb.kind === 'relay' && sb.relayOutputOn && (sb.relayOutputV || 0) >= 2.0) {
+        // Seed all wires connected to this relay's OUT port!
+        for (let e = 0; e < relayOutEdges.length; e++) {
+          if (relayOutEdges[e].relayId === sb.id) {
+            seedVoltage(relayOutEdges[e].toId, sb.relayOutputV * 0.99);
+          }
+        }
+      }
+    }
+
+    // 5. Propagate voltage across solid bodies + wires
+    const propagate = () => {
+      let head = 0;
+      while (head < queue.length && head < 4096) {
+        const curId = queue[head++];
+        const curV = voltMap.get(curId) || 0;
+        if (curV < 1.0) continue;
+        const neighbors = adj.get(curId);
+        if (!neighbors) continue;
+        for (let i = 0; i < neighbors.length; i++) {
+          const nb = neighbors[i];
+          const nextV = curV * nb.atten;
+          if (nextV > (voltMap.get(nb.to) || 0) + 0.15) {
+            voltMap.set(nb.to, nextV);
+            queue.push(nb.to);
+          }
+        }
+      }
+    };
+    propagate();
+
+    // 6. Water & Molten Metal Fluid Conduction + Leakage Sparks & Water Boiling!
+    this._electrifiedDropCount = 0;
+    if (waterPts.length > 0 && voltMap.size > 0) {
+      const cells = this._waterCells;
+      cells.clear();
+
+      // Bucket fluid particles into 32px coarse cells
+      for (let i = 0; i < waterPts.length; i++) {
+        const p = waterPts[i];
+        p.voltage = 0;
+        const cx = Math.floor(p.x / WATER_CELL_SIZE);
+        const cy = Math.floor(p.y / WATER_CELL_SIZE);
+        const key = `${cx},${cy}`;
+        let cell = cells.get(key);
+        if (!cell) {
+          cell = { cx, cy, v: 0, isMolten: false, indices: [] };
+          cells.set(key, cell);
+        }
+        cell.indices.push(i);
+        if (p.type === 'moltenMetal') cell.isMolten = true;
+      }
+
+      // Inject voltage from energized conductive bodies into overlapping fluid cells
+      const fluidQueue = [];
+      for (const [id, v] of voltMap.entries()) {
+        if (v < 6) continue;
+        const b = bodyById.get(id);
+        if (!b?.sb || (!b.sb.conductive && b.sb.kind !== 'battery')) continue;
+        if (b.sb.kind === 'switch' && !b.sb.switchOn) continue;
+        const bnd = b.bounds;
+        const minCx = Math.floor((bnd.min.x - 10) / WATER_CELL_SIZE);
+        const maxCx = Math.floor((bnd.max.x + 10) / WATER_CELL_SIZE);
+        const minCy = Math.floor((bnd.min.y - 10) / WATER_CELL_SIZE);
+        const maxCy = Math.floor((bnd.max.y + 10) / WATER_CELL_SIZE);
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          for (let cx = minCx; cx <= maxCx; cx++) {
+            const cell = cells.get(`${cx},${cy}`);
+            if (cell && v * 0.92 > cell.v + 0.2) {
+              cell.v = v * 0.92;
+              fluidQueue.push(cell);
+            }
+          }
+        }
+      }
+
+      // Flood-fill electricity across contiguous fluid pools
+      let fHead = 0;
+      const dirs = [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ];
+      while (fHead < fluidQueue.length && fHead < 2048) {
+        const cell = fluidQueue[fHead++];
+        const atten = cell.isMolten ? 0.97 : 0.89;
+        const nextV = cell.v * atten;
+        if (nextV < 3.0) continue;
+        for (let d = 0; d < 4; d++) {
+          const nb = cells.get(`${cell.cx + dirs[d][0]},${cell.cy + dirs[d][1]}`);
+          if (nb && nextV > nb.v + 0.25) {
+            nb.v = nextV;
+            fluidQueue.push(nb);
+          }
+        }
+      }
+
+      // Apply fluid Joule heating, leakage sparks, and conduct back into submerged bodies!
+      let sparkEmitted = false;
+      for (const cell of cells.values()) {
+        if (cell.v < 3.0) continue;
+        const idxs = cell.indices;
+        const vNorm = cell.v / 12;
+        const heatDelta = cell.isMolten ? 0 : Math.min(28, vNorm * vNorm * 3.8) * dt;
+        for (let k = 0; k < idxs.length; k++) {
+          const p = waterPts[idxs[k]];
+          p.voltage = cell.v;
+          this._electrifiedDropCount++;
+          if (heatDelta > 0) p.temp = Math.min(104, (p.temp ?? 20) + heatDelta);
+        }
+        if (cell.v >= 9 && !sparkEmitted && Math.random() < Math.min(0.32, 0.04 * vNorm)) {
+          const sample = waterPts[idxs[Math.floor(Math.random() * idxs.length)]];
+          this.vfx?.spawnElectricSpark(sample.x, sample.y, Math.min(1.2, vNorm * 0.55));
+          this.sound?.playElectricZap(Math.min(0.85, vNorm * 0.45));
+          sparkEmitted = true;
+        }
+      }
+
+      // Conduct voltage from energized water cells into any submerged conductive / explosive bodies!
+      let seededFromWater = false;
+      for (const b of bodyById.values()) {
+        const sb = b.sb;
+        if (!sb.conductive && !sb.explosive && !sb.electricControlled) continue;
+        if (sb.kind === 'switch' && !sb.switchOn) continue;
+        const bnd = b.bounds;
+        const minCx = Math.floor((bnd.min.x - 8) / WATER_CELL_SIZE);
+        const maxCx = Math.floor((bnd.max.x + 8) / WATER_CELL_SIZE);
+        const minCy = Math.floor((bnd.min.y - 8) / WATER_CELL_SIZE);
+        const maxCy = Math.floor((bnd.max.y + 8) / WATER_CELL_SIZE);
+        let maxPoolV = 0;
+        for (let cy = minCy; cy <= maxCy; cy++) {
+          for (let cx = minCx; cx <= maxCx; cx++) {
+            const cell = cells.get(`${cx},${cy}`);
+            if (cell && cell.v > maxPoolV) maxPoolV = cell.v;
+          }
+        }
+        if (maxPoolV * 0.9 > (voltMap.get(sb.id) || 0) + 0.3) {
+          seedVoltage(sb.id, maxPoolV * 0.9);
+          seededFromWater = true;
+        }
+      }
+      if (seededFromWater) propagate();
+    } else {
+      for (let i = 0; i < waterPts.length; i++) {
+        waterPts[i].voltage = 0;
+      }
+    }
+
+    // 7. Update Relay Timers & Outputs (using this step's resolved IN-port voltage!)
+    const relayInV = this._relayInV;
+    relayInV.clear();
+    for (let i = 0; i < relayInEdges.length; i++) {
+      const e = relayInEdges[i];
+      let srcV = 0;
+      if (e.fromRelayOut) {
+        const srcRelay = bodyById.get(e.fromId);
+        srcV = srcRelay?.sb?.relayOutputOn ? srcRelay.sb.relayOutputV || 0 : 0;
+      } else {
+        srcV = voltMap.get(e.fromId) || 0;
+      }
+      if (srcV > (relayInV.get(e.relayId) || 0)) {
+        relayInV.set(e.relayId, srcV);
+      }
+    }
+
+    for (const b of bodyById.values()) {
+      const sb = b.sb;
+      if (sb.kind !== 'relay') continue;
+      const inV = relayInV.get(sb.id) || 0;
+      sb.relayInputV = inV;
+      const delay = Math.max(0.1, sb.relayDelay ?? 1.0);
+      if (inV >= 3.0) {
+        if (sb.relayMode === 'clock') {
+          sb.relayTimer = (sb.relayTimer || 0) + dt;
+          if (sb.relayTimer >= delay) {
+            sb.relayTimer -= delay;
+            sb.relayOutputOn = !sb.relayOutputOn;
+            this.sound?.playClick();
+          }
+          sb.relayOutputV = sb.relayOutputOn ? inV : 0;
+        } else {
+          // delayOn mode
+          if (!sb.relayOutputOn) {
+            sb.relayTimer = Math.min(delay, (sb.relayTimer || 0) + dt);
+            if (sb.relayTimer >= delay) {
+              sb.relayOutputOn = true;
+              this.sound?.playClick();
+              this.vfx?.spawnRing(b.position.x, b.position.y, '#a855f7', 22);
+            }
+          }
+          sb.relayOutputV = sb.relayOutputOn ? inV : 0;
+        }
+      } else {
+        sb.relayTimer = 0;
+        sb.relayOutputOn = false;
+        sb.relayOutputV = 0;
+      }
+    }
+
+    // 8. Write final voltages onto all bodies & wires, then drive actuators & Joule heating!
+    for (const b of bodyById.values()) {
+      const sb = b.sb;
+      const v = sb.kind === 'relay' ? Math.max(sb.relayInputV || 0, sb.relayOutputV || 0) : voltMap.get(sb.id) || 0;
+      sb.voltage = v;
+
+      // A. Electric Detonation of TNT / Bombs / Mines!
+      if (sb.explosive && !sb._ignited && v >= 6.0) {
+        this.vfx?.spawnElectricSpark(b.position.x, b.position.y, 1.1);
+        this.sound?.playElectricZap(0.9);
+        sim?.igniteExplosive(b, 0.04);
+        continue;
+      }
+
+      // B. LED Lamp & Electric Nichrome Heater Coil (tGrid Joule heating!)
+      if (sb.kind === 'lamp') {
+        const targetLit = v >= 2.5 ? Math.min(1.5, v / 12) : 0;
+        sb.litLevel = (sb.litLevel || 0) * 0.7 + targetLit * 0.3;
+        sb.isFiring = v >= 2.5;
+        if (sb.lampMode === 'heater' && v >= 3.0) {
+          // Intense controlled Joule heating: 12V -> ~650°C, 24V -> ~1150°C, 36-48V -> melts steel (>1400°C)!
+          const vRatio = v / 12;
+          const capTemp = Math.min(1520, 220 + vRatio * 440);
+          if ((sb.temp ?? 20) < capTemp) {
+            const joules = 1250 * vRatio * vRatio * dt;
+            addHeatAtWorld(b, b.position.x, b.position.y, joules, -220, capTemp);
+          }
+          if (v >= 24 && Math.random() < 0.08) {
+            this.vfx?.spawnElectricSpark(b.position.x, b.position.y, 0.55);
+          }
+        }
+      }
+
+      // C. High-Voltage Overcurrent Joule Heating in Metal Conductors (>= 24V)
+      if ((sb.kind === 'metal' || sb.kind === 'metalBall' || sb.kind === 'gear') && v >= 24) {
+        const excess = (v - 18) / 12; // 24V -> 0.5, 48V -> 2.5
+        const targetCap = Math.min(1360, 120 + excess * 490);
+        if ((sb.temp ?? 20) < targetCap) {
+          const joules = 380 * excess * excess * dt;
+          addHeatAtWorld(b, b.position.x, b.position.y, joules, -220, targetCap);
+        }
+        if (v >= 36 && Math.random() < 0.045) {
+          this.vfx?.spawnElectricSpark(
+            b.position.x + (Math.random() - 0.5) * (sb.w || 24),
+            b.position.y + (Math.random() - 0.5) * (sb.h || 24),
+            0.7
+          );
+          this.sound?.playElectricZap(0.5);
+        }
+      }
+
+      // D. Electromagnet (attracts or repels ferrous/metallic bodies & moltenMetal when powered!)
+      if (sb.kind === 'electromagnet') {
+        const active = v >= 3.0;
+        sb.isFiring = active;
+        if (active) {
+          this._applyElectromagnet(b, bodies, v, dt);
+        }
+      }
+    }
+
+    // Update wire energized visuals
+    for (let i = 0; i < this.wires.length; i++) {
+      const w = this.wires[i];
+      const sbA = w.bodyA.sb;
+      const sbB = w.bodyB.sb;
+      const openSwitch =
+        (sbA.kind === 'switch' && !sbA.switchOn) || (sbB.kind === 'switch' && !sbB.switchOn);
+      if (openSwitch) {
+        w.voltage = 0;
+        w.active = false;
+        continue;
+      }
+      const vA =
+        sbA.kind === 'relay'
+          ? w.portA === 'out'
+            ? sbA.relayOutputV || 0
+            : sbA.relayInputV || 0
+          : sbA.voltage || 0;
+      const vB =
+        sbB.kind === 'relay'
+          ? w.portB === 'out'
+            ? sbB.relayOutputV || 0
+            : sbB.relayInputV || 0
+          : sbB.voltage || 0;
+      w.voltage = Math.max(vA, vB);
+      w.active = w.voltage >= 2.5;
+    }
+  }
+
+  _applyElectromagnet(mag, bodies, voltage, dt) {
+    const sb = mag.sb;
+    const range = sb.magnetRange ?? 260;
+    const strength = (sb.magnetPower ?? 1.25) * Math.min(2.6, Math.max(0.45, voltage / 12));
+    const dirSign = sb.magnetMode === 'repel' ? -1 : 1;
+    const mx = mag.position.x;
+    const my = mag.position.y;
+
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i];
+      if (b === mag || b.isStatic || b.isSensor || !b.sb || b.sb._removed || b.sb.isBoundary) continue;
+      if (!FERROUS_KINDS.has(b.sb.kind) && b.sb.material !== 'metal' && b.sb.material !== 'gear') continue;
+
+      const dx = mx - b.position.x;
+      const dy = my - b.position.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > range || dist < 12) continue;
+
+      const falloff = 1 - dist / range;
+      const nx = (dx / dist) * dirSign;
+      const ny = (dy / dist) * dirSign;
+      // Matter.js 0.20 body.velocity is normalized to 60Hz baseDelta (1G ≈ 1000 px/s² -> dv_60Hz = 0.2778)
+      const accel = 2400 * strength * (0.35 + 0.65 * falloff * falloff);
+      const dv = (accel * dt) / 60;
+      Body.setVelocity(b, {
+        x: b.velocity.x + nx * dv,
+        y: b.velocity.y + ny * dv,
+      });
+      // Slight magnetic damping when held close to coil so metal balls don't orbit endlessly
+      if (dirSign > 0 && dist < 72) {
+        Body.setVelocity(b, { x: b.velocity.x * 0.92, y: b.velocity.y * 0.92 });
+      }
+      // Subtle Newton reaction onto dynamic magnet (e.g. crane arm)
+      if (!mag.isStatic) {
+        const ratio = Math.min(0.6, b.mass / Math.max(0.5, mag.mass));
+        Body.setVelocity(mag, {
+          x: mag.velocity.x - nx * dv * ratio * 0.35,
+          y: mag.velocity.y - ny * dv * ratio * 0.35,
+        });
+      }
+    }
+
+    // Also pull/push moltenMetal SPH fluid droplets!
+    const pts = this.water?.particles;
+    if (pts && pts.length > 0) {
+      const rSq = range * range;
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (p.type !== 'moltenMetal') continue;
+        const dx = mx - p.x;
+        const dy = my - p.y;
+        const dSq = dx * dx + dy * dy;
+        if (dSq > rSq || dSq < 64) continue;
+        const d = Math.sqrt(dSq);
+        const f = (1 - d / range) * 1400 * strength * dt * dirSign;
+        p.vx += (dx / d) * f;
+        p.vy += (dy / d) * f;
+      }
+    }
+  }
+
+  _updatePistons(dt120) {
+    const constraints = Composite.allConstraints(this.world);
+    for (let i = 0; i < constraints.length; i++) {
+      const c = constraints[i];
+      if (c._sbRemoved || c.sb?.kind !== 'pistonRod') continue;
+      const base = c.bodyA;
+      const head = c.bodyB;
+      if (!base?.sb || !head?.sb || base.sb._removed || head.sb._removed) continue;
+
+      const sb = base.sb;
+      const v = sb.voltage || 0;
+      const powered = v >= 3.0;
+      sb.isFiring = powered;
+
+      const stroke = sb.pistonStroke ?? 100;
+      const baseSpeed = sb.pistonSpeed ?? 210;
+      const effSpeed = powered ? baseSpeed * Math.min(2.2, Math.max(0.55, v / 12)) : baseSpeed * 0.85;
+      const targetExt = powered ? stroke : 0;
+      const curExt = sb.pistonExt ?? 0;
+      const maxStep = effSpeed * dt120;
+      let nextExt = curExt;
+      if (targetExt > curExt) nextExt = Math.min(targetExt, curExt + maxStep);
+      else if (targetExt < curExt) nextExt = Math.max(targetExt, curExt - maxStep);
+      sb.pistonExt = nextExt;
+
+      const restDist = (sb.w || 60) * 0.5 + (head.sb.w || 16) * 0.5 + 4;
+      const desiredDist = restDist + nextExt;
+      c.length = desiredDist;
+
+      const dirX = Math.cos(base.angle);
+      const dirY = Math.sin(base.angle);
+      const targetX = base.position.x + dirX * desiredDist;
+      const targetY = base.position.y + dirY * desiredDist;
+
+      const errX = targetX - head.position.x;
+      const errY = targetY - head.position.y;
+      const axialErr = errX * dirX + errY * dirY;
+      const latX = errX - dirX * axialErr;
+      const latY = errY - dirY * axialErr;
+
+      // Clamp push speed so piston exerts strong smooth force without tunneling through heavy blocks
+      const maxPushStep = 6.5; // ~780 px/s max at 120Hz
+      const clampedAxial = Math.max(-maxPushStep, Math.min(maxPushStep, axialErr * 0.55));
+      const baseVx = base.isStatic ? 0 : base.velocity.x;
+      const baseVy = base.isStatic ? 0 : base.velocity.y;
+
+      Body.setVelocity(head, {
+        x: baseVx + dirX * clampedAxial + latX * 0.42,
+        y: baseVy + dirY * clampedAxial + latY * 0.42,
+      });
+      // Lock head alignment cleanly to cylinder axis
+      Body.setAngle(head, base.angle);
+      Body.setAngularVelocity(head, base.isStatic ? 0 : base.angularVelocity);
+
+      // Snap out extreme lateral drift softly so rod never separates from cylinder
+      if (Math.hypot(latX, latY) > 2.0) {
+        Body.setPosition(head, {
+          x: head.position.x + latX * 0.5,
+          y: head.position.y + latY * 0.5,
+        });
+      }
+      // Gentle Newton recoil on dynamic bolt-mounted pistons when pushing against obstacles
+      if (!base.isStatic && Math.abs(axialErr) > 3.0) {
+        const recoil = Math.max(-1.6, Math.min(1.6, axialErr * 0.08));
+        Body.setVelocity(base, {
+          x: base.velocity.x - dirX * recoil,
+          y: base.velocity.y - dirY * recoil,
+        });
+      }
+    }
+  }
+}

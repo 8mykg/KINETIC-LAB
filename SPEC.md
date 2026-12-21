@@ -12,19 +12,20 @@
 
 | ファイルパス | 担当領域・役割 |
 | :--- | :--- |
-| `index.html` | アプリケーション DOM 骨格（トップバー、Undo/Redo ＆ JSON 保存/読込ボタン、FPS/物体数 HUD、重力ポップオーバー、右インスペクタ、下部お気に入り＆カテゴライズドツールバー、左下ライブ操縦キー HUD、右下ショートカット一覧）および ES Modules `importmap`（現在 `?v=20` キャッシュバスター管理）。 |
+| `index.html` | アプリケーション DOM 骨格（トップバー、Undo/Redo ＆ JSON 保存/読込ボタン、FPS/物体数 HUD、重力ポップオーバー、右インスペクタ、下部お気に入り＆5カテゴリツールバー［操作・接続 / 素材 / 破壊・爆発 / ギミック / 電気・回路］、左下ライブ操縦キー HUD、右下ショートカット一覧）および ES Modules `importmap`（現在 `?v=21` キャッシュバスター管理）。 |
 | `style.css` | ダークラボ / CAD 風グラスモーフィズム UI スタイル。`.bottom-stack`（`width: max-content` と左右 HUD 非干渉 `max-width`）によるボトムドック自動整列、インスペクタ、サーモ切替、キー録音ボタン、JSON ドロップオーバーレイ（`body.json-dragover`）等のレイアウト定義。 |
 | `vendor/matter.min.js` | Matter.js `0.20.0` 本体（`window.Matter` としてグローバル公開）。 |
-| `src/main.js` | アプリ全体の統括コントローラ（`KineticLabApp`）。`requestAnimationFrame` ループと 120Hz 固定ステップアキュムレータ管理、マウス／ホイール／キーボード入力（`window` レベルの `pointermove`/`pointerup`/`pointercancel`/`blur`＋`lostpointercapture`＋`e.buttons===0` 保護による張り付きゼロのドラッグ制御）、Undo/Redo（`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`・一時停止編集後の実行前自動チェックポイント）、全選択（`Ctrl+A`）、シーン JSON 保存／読込／ドラッグ＆ドロップ（`Ctrl+S` / `Ctrl+O`）、地面基準グリッドスナップ（`G`・矩形エッジ基準＆円中心基準）、キャンバス上マウス回転ハンドル（単体・複数/グループ対応・`Shift` 15°スナップ）、歯車の他物体への軸ピン／ボルト取付、範囲選択（`Shift+ドラッグ`）、お気に入り（`localStorage`）、事前設定バー（`#sub-options`）、インスペクタ（単体・複数一括・制約編集）、ワンクリックキー録音、ライブ操縦 HUD 更新を担当。 |
-| `src/serializer.js` | 完全可逆シーンシリアライザ／デシリアライザ（`serializeScene`, `deserializeScene`, `SCENE_FORMAT_VERSION = 1`）および最大 50 世代の Undo/Redo 履歴マネージャ（`HistoryManager`）。全剛体・複合パーツ（歯車・ベルト・車両・ラグドール・ロープ）・接続制約（2本ペアの固定ボルト含む）・個別衝突除外 `sbIgnore`・衝突レイヤー・物体内 2D 温度グリッド `tGrid`・SPH 流体粒子（水＆溶融金属＋個別温度）を欠損ゼロで往復復元。 |
-| `src/entities.js` | 全剛体・ギミック・複合オブジェクト（車両・ラグドール・物理ロープ・タイミング/フラットベルト）・接続制約（バネ・直線ワイヤー・軸ピン・2点剛結ボルト）のファクトリ関数群（`createGear` の `opts.hostBody` および `opts.mountType: 'pin' \| 'bolt'` 取付対応含む）。加えて以下のエンジン拡張フック＆共通ヘルパーを提供：<br>• `installPairCollisionFilter()`（`Detector.canCollide` フック：`sbIgnore` ペア除外＆衝突レイヤー `A/B/C/D` 判定）<br>• `installAnalyticCircleCollisions()`（`Collision.collides` フック：多角形近似を排した数学的真円衝突）<br>• `setBodyStaticSafe()`（`Static <-> Dynamic` 安全変換）<br>• `setBodyAngleSafely()` / `rotateBodiesAroundPivotSafely()`（Matter.js 制約オフセット `pointA/pointB` 追従付きの安全回転）<br>• `stabilizePhaseSpawnedBody()`（相転移生成剛体の反復めり込み解消＆初期速度制限）<br>• `reconstructPartBody()` / `assignBodyExplicitId()` / `ensureCountersAbove()`（デシリアライズ用の複合パーツ・ID 完全復元）<br>• 2D 温度グリッド（`tGrid`）初期化・座標変換・エネルギー保存熱注入ヘルパー群。 |
-| `src/simulation.js` | 120Hz 固定タイムステップ物理拡張エンジン（`SandboxSimulation`）。衝突開始／継続イベント処理（法線相対速度ベースの決定論的ダメージ・音・火花・消滅ブロック・バウンサー・コンベア・接触局所熱伝導）、モーター軸／ブレーキ（`getAxleMountInfo` による動的母体上の相対回転駆動＆相対ブレーキ対応）、キー連動操縦、ロケットスラスター、バーナー／冷却器、爆発・連鎖起爆、スポナー、レーザー照射、重力特異点、物体内 2D 熱拡散・非接触熱輻射＆上昇対流・木材燃焼／延焼・氷融解（水粒子生成）・金属融解（`1280°C+` 溶融金属流体生成）、破断制約チェックを担当。 |
-| `src/water.js` | ゼロアロケーション 2D SPH 粒子流体エンジン（`WaterSystem`）。水（`water`）と溶融金属（`moltenMetal`）の2流体および粒子ごとの個別温度 `p.temp` を統合管理。120Hz ループの2回に1回（厳密な固定 60Hz）で更新し、Double Density Relaxation (DDR)、流体間粘性＆熱伝導、剛体との双方向衝突・アルキメデス浮力・水車トルク・エネルギー保存熱交換、`100°C` 沸騰蒸発、`960°C` 未満での溶融金属再凝固（固体鉄ブロック生成）、相転移時の流体退避（`evacuateParticlesFromBody`）、3パス流体描画（＋サーモ表示）を担当。 |
-| `src/renderer.js` | Canvas 2D カスタムレンダラ（`SandboxRenderer`）。カメラ変換（パン・ズーム・距離減衰シェイク）、地面 `floorY` 原点一致グリッド、広大地面（目盛り付き）、全剛体・ギミックのベクター描画、物体内 2D 温度グリッドに基づく局所炭化・黒体赤熱発光・霜エッジ、FLIR 風サーモグラフィオーバーレイ（セル補間グラデーション・`lo..hi°C` バッジ・インスペクタ＆トップバー自動退避スケールバー）、`Constraint.pointAWorld/BWorld` によるズレゼロの制約描画、マウス回転ハンドルギズモ＆作図ドラッグプレビューを担当。 |
-| `src/vfx.js` | パーティクル・衝撃波リング・爆発発光・煙・炎・蒸気・熱ジェット・破片エフェクトおよび視野内距離減衰カメラシェイク管理（`VFXSystem`）。 |
-| `src/audio.js` | Web Audio API プロシージャル効果音シンセサイザ（`SoundEngine`）。外部音声ファイル無しで衝突音（素材別）、爆発音（距離ローパス減衰）、ガラス／木材破砕、バネ／ピン装着、破断音、レーザー、スラスター、蒸気ジュッ音（`playSizzle`）、燃焼／冷却ジェット音を生成（同時発音数上限・コンプレッサ保護付き）。 |
-| `src/icons.js` | 絵文字ゼロ（Zero-Emoji）を徹底するための統一 `1.8px` ストローク SVG アイコン定義（`ICONS`）。 |
-| `src/presets.js` | 初期状態 `empty`（まっさら）および各種実験サンプルシーン（`thermal_lab`, `rc_arena`, `water_wheel`, `domino_tnt`, `gear_factory`, `laser_fortress`, `ragdoll_park`）の構築ロジック。 |
+| `src/main.js` | アプリ全体の統括コントローラ（`KineticLabApp`）。`requestAnimationFrame` ループと 120Hz 固定ステップアキュムレータ管理、マウス／ホイール／キーボード入力（`window` レベルの `pointermove`/`pointerup`/`pointercancel`/`blur`＋`lostpointercapture`＋`e.buttons===0` 保護による張り付きゼロのドラッグ制御）、Undo/Redo（`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`・一時停止編集後の実行前自動チェックポイント）、全選択（`Ctrl+A`）、シーン JSON 保存／読込／ドラッグ＆ドロップ（`Ctrl+S` / `Ctrl+O`）、地面基準グリッドスナップ（`G`・矩形エッジ基準＆円中心基準）、キャンバス上マウス回転ハンドル（単体・複数/グループ対応・`Shift` 15°スナップ）、歯車の中心固定切替（`軸ピン / ボルト / 固定なし`）＆他物体取付、電気・回路タブ（導線配線・右クリック切断・導線インスペクタ・各電気パーツ事前設定＆他物体への自動ボルト取付・通電制御トグル）、範囲選択（`Shift+ドラッグ`）、お気に入り（`localStorage`）、事前設定バー（`#sub-options`）、インスペクタ（単体・複数一括・制約・導線編集）、ワンクリックキー録音、ライブ操縦 HUD 更新を担当。 |
+| `src/serializer.js` | 完全可逆シーンシリアライザ／デシリアライザ（`serializeScene`, `deserializeScene`, `SCENE_FORMAT_VERSION = 1`）および最大 50 世代の Undo/Redo 履歴マネージャ（`HistoryManager`）。全剛体・電気パーツ（電源/発電機・スイッチ・リレー・電磁石・電動ピストン＆ヘッド・ランプ/電熱コイル）・複合パーツ（歯車・ベルト・車両・ラグドール・ロープ）・接続制約（2本ペア固定ボルト・`pistonRod` 含む）・導線リスト `wires`・個別衝突除外 `sbIgnore`・衝突レイヤー・物体内 2D 温度グリッド `tGrid`・SPH 流体粒子（水＆溶融金属＋個別温度）を欠損ゼロで往復復元。 |
+| `src/entities.js` | 全剛体・ギミック・電気パーツ（`createBattery`, `createSwitch`, `createRelay`, `createElectromagnet`, `createPiston`, `createLamp`）・複合オブジェクト（車両・ラグドール・物理ロープ・タイミング/フラットベルト）・接続制約（バネ・直線ワイヤー・軸ピン・2点剛結ボルト）のファクトリ関数群（`createGear` の `opts.hostBody` および `opts.mountType: 'pin' \| 'bolt' \| 'none'` 対応含む）。加えて以下のエンジン拡張フック＆共通ヘルパーを提供：<br>• `installPairCollisionFilter()`（`Detector.canCollide` フック：`sbIgnore` ペア除外＆衝突レイヤー `A/B/C/D` 判定）<br>• `installAnalyticCircleCollisions()`（`Collision.collides` フック：多角形近似を排した数学的真円衝突）<br>• `setBodyStaticSafe()`（`Static <-> Dynamic` 安全変換）<br>• `setBodyAngleSafely()` / `rotateBodiesAroundPivotSafely()`（Matter.js 制約オフセット `pointA/pointB` 追従付きの安全回転）<br>• `stabilizePhaseSpawnedBody()`（相転移生成剛体の反復めり込み解消＆初期速度制限）<br>• `reconstructPartBody()` / `assignBodyExplicitId()` / `ensureCountersAbove()`（デシリアライズ用の複合パーツ・`pistonHead`・ID 完全復元）<br>• 2D 温度グリッド（`tGrid`）初期化・座標変換・エネルギー保存熱注入ヘルパー群。 |
+| `src/electric.js` | 電気・回路シミュレーションエンジン（`ElectricSystem`）。非物理垂れ下がり導線（`wires`）管理＆曲線ヒットテスト、120Hz サブステップごとのトグルスイッチ単押しキー捕捉＆電動ピストン（`pistonRod`）精密直動駆動、固定 60Hz（120Hz の2回に1回）の決定論的回路ソルバ（バッテリー＆回転発電機・感圧スイッチ［剛体＋水3粒以上］・方向性 `IN->OUT` 遅延/クロックリレー・導線＆導電体接触＆32px 粗グリッド水/溶融金属フラッドフィル電圧伝播・水中漏電スパーク＆水ジュール沸騰・電気起爆 TNT/爆弾/地雷・LED 発光＆ニクロム電熱コイル `tGrid` ジュール発熱・24V+ 金属過電流発熱・電磁石の鉄製剛体＆溶融金属吸引/反発）を担当。 |
+| `src/simulation.js` | 120Hz 固定タイムステップ物理拡張エンジン（`SandboxSimulation`）。衝突開始／継続イベント処理（法線相対速度ベースの決定論的ダメージ・音・火花・トグルスイッチ衝撃反転＆帯電金属衝突スパーク・消滅ブロック・バウンサー・コンベア・接触局所熱伝導）、`sb.electricControlled` 対応のモーター軸／ブレーキ（`getAxleMountInfo` による動的母体上の相対回転駆動＆電圧比例速度制御）・コンベア・スラスター・バーナー／冷却器・スポナー・重力特異点・レーザー照射、爆発・連鎖起爆、物体内 2D 熱拡散・非接触熱輻射＆上昇対流・木材燃焼／延焼・氷融解・金属融解、破断制約チェック、および `electric.stepFrom120Hz()` 呼び出しを担当。 |
+| `src/water.js` | ゼロアロケーション 2D SPH 粒子流体エンジン（`WaterSystem`）。水（`water`）と溶融金属（`moltenMetal`）の2流体および粒子ごとの個別温度 `p.temp`・帯電電圧 `p.voltage` を統合管理。120Hz ループの2回に1回（厳密な固定 60Hz）で更新し、Double Density Relaxation (DDR)、流体間粘性＆熱伝導、剛体との双方向衝突・アルキメデス浮力・水車トルク・エネルギー保存熱交換、`100°C` 沸騰蒸発、`960°C` 未満での溶融金属再凝固（固体鉄ブロック生成）、相転移時の流体退避（`evacuateParticlesFromBody`）、3パス流体描画（＋サーモ表示＋帯電シマー描画）を担当。 |
+| `src/renderer.js` | Canvas 2D カスタムレンダラ（`SandboxRenderer`）。カメラ変換（パン・ズーム・距離減衰シェイク）、地面 `floorY` 原点一致グリッド、広大地面（目盛り付き）、全剛体・ギミック・電気パーツ（バッテリー/発電機・感圧/トグルスイッチ・IN/OUT遅延リレー・電磁石＆磁界波・電動ピストン＆クローム軸・LED光輪＆ニクロム電熱コイル・帯電金属ハイライト・垂れ下がり導線＆電流パルスアニメーション）のベクター描画、物体内 2D 温度グリッドに基づく局所炭化・黒体赤熱発光・霜エッジ、FLIR 風サーモグラフィオーバーレイ、`Constraint.pointAWorld/BWorld` によるズレゼロの制約描画、マウス回転ハンドルギズモ＆作図ドラッグプレビューを担当。 |
+| `src/vfx.js` | パーティクル・衝撃波リング・爆発発光・煙・炎・蒸気・熱ジェット・破片・電気アーク放電／スパーク（`spawnElectricArc`, `spawnElectricSpark`）エフェクトおよび視野内距離減衰カメラシェイク管理（`VFXSystem`）。 |
+| `src/audio.js` | Web Audio API プロシージャル効果音シンセサイザ（`SoundEngine`）。外部音声ファイル無しで衝突音（素材別）、爆発音（距離ローパス減衰）、ガラス／木材破砕、バネ／ピン装着、破断音、レーザー、スラスター、蒸気ジュッ音（`playSizzle`）、燃焼／冷却ジェット音、電気スパーク／漏電音（`playElectricZap`）を生成（同時発音数上限・コンプレッサ保護付き）。 |
+| `src/icons.js` | 絵文字ゼロ（Zero-Emoji）を徹底するための統一 `1.8px` ストローク SVG アイコン定義（`ICONS`、電気系 7 種含む）。 |
+| `src/presets.js` | 初期状態 `empty`（まっさら）および各種実験サンプルシーン（`electric_lab`, `thermal_lab`, `rc_arena`, `water_wheel`, `domino_tnt`, `gear_factory`, `laser_fortress`, `ragdoll_park`）の構築ロジック。 |
 | `TODO.md` | ユーザー向けロードマップ・実装済みチェックリスト・今後のアイデアメモ。 |
 | `SPEC.md` | 本ドキュメント（AI・開発者向け技術仕様・不変条件リファレンス）。 |
 
@@ -84,9 +85,16 @@ requestAnimationFrame(_loop(now)) [src/main.js]
  │           │     │     ├── 金属の融解 (>=1280°C: 潜熱吸収・段階縮小・1330°C+ 溶融金属SPH粒子滴下)
  │           │     │     └── ガラスの熱衝撃破砕 (maxTemp > 720°C または 内部温度差 > 420°C)
  │           │     └── マップ外落下オブジェクトの安全削除 (y > 4000 || |x| > 98000)
- │           ├── B-3. エッジトリガーキー消費 (justPressedKeys.clear())
- │           ├── B-4. 破断可能制約（ピン・ボルト・バネ・ロープ・ベルト）の伸び判定と切断 (_updateBreakableConstraints)
- │           ├── B-5. 2D SPH 流体ステップ (water.stepFrom120Hz(floorY)) — 2サブステップに1回 = 固定 60Hz 実行:
+ │           ├── B-3. 電気・回路ステップ (electric.stepFrom120Hz(this, dt)) [src/electric.js]:
+ │           │     ├── [毎 120Hz] トグルスイッチの単押しキー判定 (justPressedKeys) & 電動ピストン直動制御 (_updatePistons)
+ │           │     └── [2サブステップに1回 = 固定 60Hz] 回路グラフ＆流体導電ソルバ (_step60Hz):
+ │           │           ├── 伸びすぎた導線の自動断線 & 発電機 RPM 電圧算出 & 感圧スイッチ検知（剛体＋水3粒以上）
+ │           │           ├── 導電接触＋導線＋方向性リレー (IN->OUT) による多電源 BFS 電圧伝播
+ │           │           ├── 32px 粗グリッド水／溶融金属フラッドフィル導電・漏電スパーク・水ジュール加熱・水中物体への再導電
+ │           │           ├── 遅延/クロックリレー状態遷移・電気起爆 TNT/爆弾・LED/電熱コイル `tGrid` 加熱・24V+ 金属過電流発熱・電磁石力適用
+ │           ├── B-4. エッジトリガーキー消費 (justPressedKeys.clear())
+ │           ├── B-5. 破断可能制約（ピン・ボルト・バネ・ロープ・ベルト）の伸び判定と切断 (_updateBreakableConstraints)
+ │           ├── B-6. 2D SPH 流体ステップ (water.stepFrom120Hz(floorY)) — 2サブステップに1回 = 固定 60Hz 実行:
  │           │     ├── 1. 重力 & 重力特異点外力
  │           │     ├── 2. ゼロアロケーション空間ハッシュ構築 (hashHead / hashNext)
  │           │     ├── 3. 流体間粘性インパルス（溶融金属は高粘性）& 流体粒子間の熱伝導
@@ -100,7 +108,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
  │           │     │     └── アルキメデス浮力 & 水中減衰
  │           │     ├── 7. Verlet 速度導出・粒子放熱・100°C 到達水粒子の蒸気化
  │           │     └── 8. 960°C 未満に冷えた溶融金属クラスタの再凝固（固体鉄生成＋相転移安定化）
- │           └── B-6. 流体ステップ後の猶予フレーム速度再キャップ (spawnGraceSteps > 0 の剛体を保護)
+ │           └── B-7. 流体ステップ後の猶予フレーム速度再キャップ (spawnGraceSteps > 0 の剛体を保護)
  │
  ├── 5. 一時停止中はレーザープレビューのみ再計算 (sim.computeLaserPreview)
  └── 6. 画面描画 (renderer.render(rawDt, uiState)) [src/renderer.js]
@@ -117,7 +125,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 | プロパティ | 型 | 説明 |
 | :--- | :--- | :--- |
 | `id` | `number` | 一意の連番エンティティ ID (`genId()`)。 |
-| `kind` | `string` | `'wood' \| 'ice' \| 'metal' \| 'glass' \| 'domino' \| 'ball' \| 'metalBall' \| 'tnt' \| 'bomb' \| 'mine' \| 'wall' \| 'bouncer' \| 'conveyor' \| 'gear' \| 'beltLink' \| 'ropeLink' \| 'laser' \| 'thermal' \| 'spawner' \| 'thruster' \| 'void' \| 'blackhole' \| 'ragdollPart' \| 'carBody' \| 'wheel' \| 'ground'` |
+| `kind` | `string` | `'wood' \| 'ice' \| 'metal' \| 'glass' \| 'domino' \| 'ball' \| 'metalBall' \| 'tnt' \| 'bomb' \| 'mine' \| 'wall' \| 'bouncer' \| 'conveyor' \| 'gear' \| 'beltLink' \| 'ropeLink' \| 'laser' \| 'thermal' \| 'spawner' \| 'thruster' \| 'void' \| 'blackhole' \| 'battery' \| 'switch' \| 'relay' \| 'electromagnet' \| 'piston' \| 'pistonHead' \| 'lamp' \| 'ragdollPart' \| 'carBody' \| 'wheel' \| 'ground'` |
 | `label` | `string` | インスペクタ・トースト用の日本語表示名。 |
 | `material` | `string` | `'wood' \| 'ice' \| 'metal' \| 'gear' \| 'glass' \| 'stone' \| 'rubber'`（効果音・熱物性テーブルのキー）。 |
 | `w`, `h`, `radius` | `number?` | 矩形の幅・高さ、または円形オブジェクトの半径（px）。 |
@@ -139,6 +147,8 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 | `flammable`, `ignitionTemp`, `burning`, `burnFuel` | 各種 | 可燃フラグ、発火温度（木材 `260°C` / 爆薬 `210°C`）、燃焼中フラグ、残り燃料（`1.0 -> 0.0`）。 |
 | `meltTemp`, `meltProgress`, `meltDropAccum` | `number` | 融点（氷 `0°C` / 金属 `1280°C`）、融解進行度（`0..1`）、流体粒子生成アキュムレータ。 |
 | `spawnGraceSteps` | `number?` | 流体からの相転移（氷結・再凝固）直後のインパルス・速度暴発抑止猶予ステップ数。 |
+| `conductive`, `voltage`, `electricControlled` | `boolean`, `number`, `boolean` | 導電性（金属・電気パーツは `true`、木・ガラス・氷・ゴム・石・リレー本体は `false`）、現在印加電圧（V）、およびギミック（歯車・車輪・コンベア・レーザー・熱源・スポナー・スラスター・特異点）の「通電時のみ作動」フラグ。 |
+| 電気パーツ固有プロパティ | 各種 | `battery`: `powerMode ('dc'\|'generator')`, `voltageOut`, `powerOn`, `generatedVoltage` / `switch`: `switchMode ('pressure'\|'toggle')`, `switchOn`, `toggleCooldown` / `relay`: `relayMode ('delayOn'\|'clock')`, `relayDelay`, `relayTimer`, `relayInputV`, `relayOutputV`, `relayOutputOn` / `electromagnet`: `magnetMode ('attract'\|'repel')`, `magnetPower`, `magnetRange` / `piston`: `pistonStroke`, `pistonSpeed`, `pistonExt`（`pistonHead`: `pistonBaseId`） / `lamp`: `lampMode ('led'\|'heater')`, `lampColor`, `litLevel`。 |
 | `_removed` | `boolean?` | `removeBodySafely()` 済みフラグ（二重削除・参照残りを防止）。 |
 
 **`body.collisionFilter` 拡張プロパティ:**
@@ -156,6 +166,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 | `'bolt'` / `'boltAux'` | 回転ロック固定ボルト（`±20px` の2本ペア制約） | 主制約 `'bolt'` が `companion` に副制約 `'boltAux'` を保持（削除・破断時は両方同時削除）。 |
 | `'chainLink'` | 多関節物理ロープの節間ジョイント | `breakable`, `breakStretch`, `graceSteps` |
 | `'beltLink'` | タイミング／フラットベルトの節間ジョイント | `breakable`, `breakStretch`, `graceSteps` |
+| `'pistonRod'` | 電動ピストン本体とヘッドを結ぶガイドマーカー制約 | `breakable: false`。実際の滑らかな直動押し出し・軸整列は `ElectricSystem._updatePistons` が毎 120Hz で制御。削除時は `removeBodySafely` が本体・ヘッド両方と導線を連動削除。 |
 | `'joint'` / `'suspension'` | ラグドール関節・車両サスペンション | 内部構造用（直接クリック選択対象外）。 |
 
 ### 3.3 SPH 流体粒子 `water.particles[i]`
@@ -169,6 +180,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 | `rho`, `rhoNear` | `number` | DDR 密度・近傍密度。 |
 | `type` | `'water' \| 'moltenMetal'` | 流体種別（水または高粘性・高温発光する溶融金属）。 |
 | `temp` | `number` | 粒子ごとの個別温度（°C）。水は `>= 100°C` で蒸気化して消滅、冷却器で `<= -4°C` になると氷結。溶融金属は `< 960°C` で固体鉄ブロックへ再凝固。 |
+| `voltage` | `number?` | 電気ソルバにより設定される流体粒子の帯電電圧（V）。`>= 6V` で帯電シマー描画、水は `>= 3V` でジュール発熱、溶融金属は高導電率（減衰 `0.97`）で通電。 |
 
 ### 3.4 シーン JSON スキーマ (`SCENE_FORMAT_VERSION = 1`) & `HistoryManager`
 
@@ -182,6 +194,18 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 | `bodies` | `Array<BodySnapshot>` | `ground` / 境界を除く全剛体の `{ id, kind, x, y, angle, vx, vy, omega, isStatic, isSensor, friction, frictionAir, restitution, density, cfGroup, ignoreIds, sb }`。`sb.tGrid` は数値配列、`hp`/`maxHp` の無限大は `null` として格納。 |
 | `constraints` | `Array<ConstraintSnapshot>` | 全 `c.sb` 制約の `{ bodyAId, pointA, bodyBId, pointB, stiffness, damping, length, companionIdx, sb }`。 |
 | `fluids` | `Array<[x, y, vx, vy, r, isMolten, temp]>` | 全 SPH 流体粒子のコンパクト 7 要素タプル配列（`isMolten`: `0=water`, `1=moltenMetal`）。 |
+| `wires` | `Array<WireSnapshot>` | 全導線の `{ bodyAId, localA, portA, bodyBId, localB, portB, maxLen }` 配列（旧スナップショット未定義時は空として後方互換復元）。 |
+
+### 3.5 電気導線オブジェクト `electric.wires[i]`
+
+| プロパティ | 型 | 説明 |
+| :--- | :--- | :--- |
+| `id` | `number` | 一意の導線 ID。 |
+| `bodyA`, `bodyB` | `Matter.Body` | 両端の接続剛体（非物理・垂れ下がり 2 次ベジェ描画）。 |
+| `localA`, `localB` | `{ x: number, y: number }` | 各剛体のローカル座標系での端子位置（回転・移動に追従）。 |
+| `portA`, `portB` | `'any' \| 'in' \| 'out'` | 端子種別。リレー接続時は左端が `'in'`、右端が `'out'` へ自動スナップされ入力・出力の短絡を防止。 |
+| `maxLen` | `number` | 破断上限距離（px）。超過時はスパークと共に自動断線。 |
+| `voltage`, `active` | `number`, `boolean` | 現在ステップで導線に印加されている電圧（V）と通電表示状態（`>= 2.5V`）。 |
 
 ---
 
@@ -227,7 +251,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 - **絵文字禁止（Zero-Emoji）**：HTML / Canvas / トースト / ラベルのすべてにおいて Unicode 絵文字を一切使用せず、`src/icons.js` のベクター SVG または図形描画を使用すること。
 - **初期状態**：起動時は必ず `empty`（まっさらな新規キャンバス）で開始し、右上 HUD は **`FPS` と `物体` の2項目のみ**とすること。
 - **ショートカット競合保護**：`Ctrl` / `Cmd` 修飾キー付きグローバル操作（`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`, `Ctrl+S`, `Ctrl+O`, `Ctrl+A`）を最優先で処理した上で、シミュレーション実行中（`!this.paused`）は、`sim.getBoundKeySummary()` に登録されている単キー操縦バインド（例: `WASD` や矢印キー）を単キーエディタショートカット（`D`, `R`, `V`, `G`, `T`, `E`, `1-6`, `Space` 等）より先に捕捉してギミック操作へ優先ルーティングすること。
-- **ES Module キャッシュバスター**：JS または CSS を更新した際は、`index.html` 内の `style.css?v=N`、`importmap` 内の全モジュール `?v=N`、および `src/main.js?v=N` のバージョン番号（現在 `?v=20`）を必ず同時にインクリメントすること。
+- **ES Module キャッシュバスター**：JS または CSS を更新した際は、`index.html` 内の `style.css?v=N`、`importmap` 内の全モジュール `?v=N`、および `src/main.js?v=N` のバージョン番号（現在 `?v=21`）を必ず同時にインクリメントすること。
 
 ### 4.9 シーン直列化・Undo/Redo の不変条件（地雷ポイント）
 - **`Infinity` の JSON `null` 化対策**：`JSON.stringify` は `Infinity` を `null` に変換する。復元時に `Number(null) === 0` と誤認すると非破壊剛体（`hp: Infinity`）が即座に耐久 0 で粉砕されるため、`maxHp: null` / `hp: null` は必ず `Infinity` へ戻し、`density` も `Static` 時の `Infinity` ではなく有限の `sb.baseDensity` を保存すること。
@@ -239,5 +263,12 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 ### 4.10 グリッド原点・制約追従回転・歯車取付の不変条件
 - **地面基準グリッドとエッジスナップの一致**：背景グリッドの Y 原点は常に `floorY`（`ARENA_H - 28 = 792`）へ固定し、`y = floorY - k * minor`（`y <= floorY`）で描画して地面へのめり込みをゼロとする。`_snapPt()` も同一原点を用い、矩形の移動時は中心ではなく左下エッジ（`minX, maxY`）をグリッド交点へ揃える `_snapBodyTargetPos()` / `_snapGroupTargetPos()` を通すこと（奇数倍サイズ `75×50` でも背景グリッド線と完全一致し、地面上に `0.0px` で接地する）。
 - **制約付き剛体の安全回転**：`Matter.Body.setAngle()` は `anglePrev` も同時更新するため、Matter.js 側が接続制約のワールド軸オフセット（`c.pointA` / `c.pointB`）を自動回転しない。マウス回転ハンドルやインスペクタ角度スライダーから角度を変更する際は、**必ず `setBodyAngleSafely()` または `rotateBodiesAroundPivotSafely()` を経由させること**。
-- **他物体へ取り付けた歯車の衝突グループ規則**：`createGear(..., { hostBody, mountType })` で別物体に軸ピン／ボルト取付する際は `ignoreCollisionPair(hostBody, gear)` によって母体との干渉のみを除外し、**`hostBody.collisionFilter.group`（負グループ）を歯車へコピーしてはならない**（同一シャーシ上に複数の歯車を取り付けた際に歯車同士が噛み合わなくなるのを防ぐため）。`mountType === 'bolt'` 時は `motorRadPerSec = 0` に固定してボルトとモーターの競合を防ぐ。また既存歯車を `軸ピン` / `ボルト` で別物体へ接続する際は、歯車に残っている古い空間固定ピンを自動解除する。
+- **他物体へ取り付けた歯車の衝突グループ規則＆固定なしモード**：`createGear(..., { hostBody, mountType })` は `mountType: 'pin' | 'bolt' | 'none'` をサポートする。`'pin'` / `'bolt'` で別物体へ取り付ける際は `ignoreCollisionPair(hostBody, gear)` によって母体との干渉のみを除外し、**`hostBody.collisionFilter.group`（負グループ）を歯車へコピーしてはならない**（同一シャーシ上に複数の歯車を取り付けた際に歯車同士が噛み合わなくなるのを防ぐため）。`mountType === 'bolt'` または `'none'` 時は `motorRadPerSec = 0` に固定し、`'none'` 時はピン／ボルト制約を一切生成せず自由落下する歯車として配置する。また既存歯車を `軸ピン` / `ボルト` で別物体へ接続する際は、歯車に残っている古い空間固定ピンを自動解除する。
 - **ドラッグ／視点移動の張り付き防止規約**：キャンバス上の `pointermove` / `pointerup` / `pointercancel` は必ず `window` へも登録し（併せて `window` の `blur` と `canvas` の `lostpointercapture` で終了）、さらに `e.isTrusted && e.pointerType === 'mouse' && e.buttons === 0` を検知した時点で即座に `endPointer()` を呼ぶことで、お気に入り欄やツール欄など UI オーバーレイ上でマウスボタンを離しても視点移動・ドラッグが張り付かないように維持すること。
+
+### 4.11 電気・回路システムの不変条件（地雷ポイント）
+- **トグルスイッチのエッジトリガー捕捉順序**：`sim.update()` 内で `electric.stepFrom120Hz()` を **必ず `this.justPressedKeys.clear()` の直前**に呼び、かつトグルスイッチの `justPressedKeys` 判定は 60Hz 分周側（`_step60Hz`）ではなく **毎 120Hz 実行される `stepFrom120Hz()` の冒頭**で行うこと（奇数サブステップでのキー入力取りこぼしを完全防止）。
+- **遅延／クロックリレーの方向性絶縁**：`relay` は必ず `sb.conductive = false` とし、導線接続時に左端子 `port === 'in'`・右端子 `port === 'out'` を厳密に分離すること（パッシブ接触や無方向エッジに乗せると入力と出力が短絡して遅延が機能しなくなる）。
+- **電動ピストンのペア同期と復元 (`skipHead: true`)**：`createPiston` は `base (kind:'piston')` と `head (kind:'pistonHead')` を同一 `groupId`＋`pistonRod` 制約で生成する。デシリアライズ時は `createGear` の `skipPin: true` と同様に必ず **`{ skipHead: true }` を渡して二重ヘッド生成を防ぐこと**。削除時は `removeBodySafely` で `pistonRod` 相方と全接続導線を連動削除し、インスペクタ選択時は `{ base, head }` 2体ペアを単一ピストンとして直接開くこと。
+- **既存ギミックとの後方互換性（自動電気制御 ON）**：`gear`, `wheel`, `conveyor`, `laser`, `thermal`, `spawner`, `thruster`, `blackhole` は初期値 `electricControlled = false` で従来通り単独動作し、ユーザーが `導線` ツールで接続した時のみ自動で `electricControlled = true` に切り替える（JSON / Undo 復元時は `skipAutoElectricControl: true` を渡して保存済みフラグを忠実に復元）。
+- **流体導電の非破壊ルール**：水・溶融金属への帯電判定は `water.particles` 配列に対する読み取り＆ `p.voltage` / `p.temp` 更新のみを行い、SPH 粒子配列の削除や上限リサイクルを行ってはならない。

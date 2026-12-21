@@ -11,6 +11,7 @@ export class SoundEngine {
     this.lastThrusterTime = 0;
     this.lastSizzleTime = 0;
     this.lastFireTime = 0;
+    this.lastZapTime = 0;
     this.activeVoices = 0;
     this.maxVoices = 24;
   }
@@ -441,6 +442,42 @@ export class SoundEngine {
     gain.connect(this.masterGain);
     noise.start(now);
     noise.stop(now + 0.1);
+  }
+
+  playElectricZap(intensity = 0.7) {
+    if (!this._canPlay() || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastZapTime < 0.085) return;
+    this.lastZapTime = now;
+    this._trackVoice(0.11);
+
+    // High-voltage crackle + brief 120Hz/sawtooth electric buzz
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(3400 + Math.random() * 1800, now);
+    hp.Q.value = 1.4;
+    const nGain = this.ctx.createGain();
+    const vol = Math.min(0.24, 0.08 + intensity * 0.14);
+    nGain.gain.setValueAtTime(vol, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+    noise.connect(hp);
+    hp.connect(nGain);
+    nGain.connect(this.masterGain);
+    noise.start(now);
+    noise.stop(now + 0.09);
+
+    const osc = this.ctx.createOscillator();
+    const oGain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(115 + Math.random() * 65, now);
+    oGain.gain.setValueAtTime(vol * 0.45, now);
+    oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    osc.connect(oGain);
+    oGain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.08);
   }
 
   playClick() {

@@ -25,12 +25,19 @@ import {
   createRopeConstraint,
   createSpringConstraint,
   createBoltConstraint,
+  createBattery,
+  createSwitch,
+  createRelay,
+  createElectromagnet,
+  createPiston,
+  createLamp,
 } from './entities.js';
 
 const { Composite, Body } = window.Matter;
 
 export const PRESETS = [
   { id: 'empty', name: '新規キャンバス（まっさら）', desc: 'ゼロから自由に設計・実験する' },
+  { id: 'electric_lab', name: 'サンプル: 電気回路＆電磁石ラボ', desc: '水車発電レーザー・感圧スイッチ→遅延リレー→ピストン・K電磁石・H電熱水沸騰' },
   { id: 'thermal_lab', name: 'サンプル: 1000℃鉄球＆溶融鉄ラボ', desc: '赤熱鉄球の氷融解・Fバーナー延焼＆鉄棒伝導・M鉄融解＆再凝固・C冷却氷結（Tサーモ）' },
   { id: 'rc_arena', name: 'サンプル: 操縦ロケット＆武装カー', desc: '矢印キー走行・↑ブースト・Wロケット・X砲撃・Bリモコン爆破' },
   { id: 'water_wheel', name: 'サンプル: 水槽＆水車テスト', desc: '水で回る水車、浮く木箱、沈む鉄球の実験場' },
@@ -40,11 +47,86 @@ export const PRESETS = [
   { id: 'ragdoll_park', name: 'サンプル: スタント＆バネ実験場', desc: '車両・バウンサー・バネ吊り台・爆弾' },
 ];
 
-export function loadPreset(world, presetId, arenaW, arenaH, water = null) {
+export function loadPreset(world, presetId, arenaW, arenaH, water = null, electric = null) {
   const floorY = arenaH - 28;
   const cx = arenaW / 2;
 
   if (presetId === 'empty') {
+    return;
+  }
+
+  if (presetId === 'electric_lab') {
+    // 1. Left Station: Hydroelectric Generator! Waterwheel drives bolted dynamo -> lights LED + fires electric laser!
+    const lx = cx - 355;
+    const wheel = createGear(world, lx, floorY - 125, 62, 14, 0).body;
+    const gen = createBattery(world, lx, floorY - 125, 0, {
+      powerMode: 'generator',
+      hostBody: wheel,
+    });
+    const faucet = createSpawner(lx - 42, floorY - 265, 'water', 0.11, Math.PI / 2, {
+      isStatic: true,
+      launchSpeed: 290,
+      waterAmount: 3,
+    });
+    const hydroLed = createLamp(lx + 108, floorY - 190, 0, { lampMode: 'led', lampColor: '#38bdf8' });
+    const hydroLaser = createLaserEmitter(lx + 108, floorY - 125, 0, { isStatic: true, laserActive: true });
+    hydroLaser.sb.electricControlled = true;
+    const glassTarget = createGlassPane(lx + 195, floorY - 110, 18, 120);
+    const hydroCurb = createWall(lx + 215, floorY - 28, 14, 56, 0);
+    Composite.add(world, [faucet, hydroLed, hydroLaser, glassTarget, hydroCurb]);
+    if (electric) {
+      electric.addWire(gen, gen.position, hydroLed, hydroLed.position);
+      electric.addWire(hydroLed, hydroLed.position, hydroLaser, hydroLaser.position);
+    }
+
+    // 2. Center Station: Pressure Switch -> 1.2s Delay Relay -> Electric Piston Launcher & Amber LED!
+    const mx = cx + 10;
+    const bat12 = createBattery(world, mx - 110, floorY - 30, 0, { powerMode: 'battery', voltageOut: 12, isStatic: true });
+    const pSwitch = createSwitch(mx - 20, floorY - 12, 0, { switchMode: 'pressure', isStatic: true });
+    const dropWeight = createMetalBlock(mx - 20, floorY - 175, 34, 34);
+    const delayRelay = createRelay(mx + 65, floorY - 95, 0, { relayMode: 'delayOn', relayDelay: 1.2, isStatic: true });
+    const piston = createPiston(world, mx + 60, floorY - 26, -Math.PI / 2, { pistonStroke: 105, pistonSpeed: 280, isStatic: true });
+    const payload = createWoodBox(mx + 60, floorY - 115, 42, 42);
+    const relayLed = createLamp(mx + 140, floorY - 95, 0, { lampMode: 'led', lampColor: '#fbbf24' });
+    Composite.add(world, [pSwitch, dropWeight, delayRelay, payload, relayLed]);
+    if (electric) {
+      electric.addWire(bat12, bat12.position, pSwitch, pSwitch.position);
+      electric.addWire(pSwitch, pSwitch.position, delayRelay, { x: delayRelay.position.x - 20, y: delayRelay.position.y });
+      electric.addWire(delayRelay, { x: delayRelay.position.x + 20, y: delayRelay.position.y }, piston.base, piston.base.position);
+      electric.addWire(delayRelay, { x: delayRelay.position.x + 20, y: delayRelay.position.y }, relayLed, relayLed.position);
+    }
+
+    // 3. Right Station: K-Key Electromagnet (lifts iron balls, leaves wood!) + H-Key 36V Electric Heater / Water Pool!
+    const rx = cx + 330;
+    const batMag = createBattery(world, rx - 95, floorY - 245, 0, { powerMode: 'battery', voltageOut: 24, isStatic: true });
+    const magSw = createSwitch(rx - 20, floorY - 245, 0, { switchMode: 'toggle', switchOn: true, keyActivate: 'KeyK', isStatic: true });
+    const magnet = createElectromagnet(rx + 65, floorY - 235, 0, { magnetMode: 'attract', magnetPower: 1.45, magnetRange: 270, isStatic: true });
+    const iron1 = createHeavyBall(rx + 35, floorY - 26, 18);
+    const iron2 = createHeavyBall(rx + 92, floorY - 26, 18);
+    const woodDecoy = createWoodBox(rx + 65, floorY - 26, 38, 38);
+
+    // Mini water tank + 36V Electric Heater (H key toggles switch -> boils & sparks water!)
+    const tx = rx + 215;
+    const tankL = createWall(tx - 65, floorY - 52, 16, 104, 0);
+    const tankR = createWall(tx + 65, floorY - 52, 16, 104, 0);
+    const bat36 = createBattery(world, tx - 40, floorY - 175, 0, { powerMode: 'battery', voltageOut: 36, isStatic: true });
+    const heatSw = createSwitch(tx + 35, floorY - 175, 0, { switchMode: 'toggle', switchOn: false, keyActivate: 'KeyH', isStatic: true });
+    const heater = createLamp(tx, floorY - 34, 0, { lampMode: 'heater', isStatic: true });
+    Composite.add(world, [magSw, magnet, iron1, iron2, woodDecoy, tankL, tankR, heatSw, heater]);
+
+    if (electric) {
+      electric.addWire(batMag, batMag.position, magSw, magSw.position);
+      electric.addWire(magSw, magSw.position, magnet, magnet.position);
+      electric.addWire(bat36, bat36.position, heatSw, heatSw.position);
+      electric.addWire(heatSw, heatSw.position, heater, heater.position);
+    }
+    if (water) {
+      for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 7; col++) {
+          water.spawnDrop(tx - 42 + col * 14 + (row % 2) * 5, floorY - 18 - row * 14, 0, 0, 7);
+        }
+      }
+    }
     return;
   }
 

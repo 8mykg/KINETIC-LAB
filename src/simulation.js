@@ -28,12 +28,13 @@ const MAX_DYNAMIC_BODIES = 220;
 const VEL_TO_60HZ = FIXED_HZ / 60; // 2.0 at 120Hz
 
 export class SandboxSimulation {
-  constructor(engine, vfx, sound, water = null) {
+  constructor(engine, vfx, sound, water = null, electric = null) {
     this.engine = engine;
     this.world = engine.world;
     this.vfx = vfx;
     this.sound = sound;
     this.water = water;
+    this.electric = electric;
     this.activeKeys = new Set();
     this.justPressedKeys = new Set();
     this.laserBeams = [];
@@ -127,6 +128,9 @@ export class SandboxSimulation {
         this.vfx.spawnImpactSparks(contact.x, contact.y, intensity, sparkColor, 7);
       }
     }
+
+    // Electrical impact hooks (toggle switch impact flipping & live conductive collision sparks)
+    this.electric?.handleCollisionImpact(bodyA, bodyB, normalSpeed, contact);
 
     // Deterministic impact damage using normalSpeed (completely invariant across timeScale!)
     if (normalSpeed > 5.5) {
@@ -281,6 +285,10 @@ export class SandboxSimulation {
             ? '遠隔起爆'
             : sb.kind === 'blackhole'
             ? '重力場'
+            : sb.kind === 'battery'
+            ? '電源'
+            : sb.kind === 'switch'
+            ? 'スイッチ'
             : '作動';
         add(sb.keyActivate, act);
       }
@@ -446,14 +454,24 @@ export class SandboxSimulation {
     if (!body || body.sb?._removed) return;
     if (body.sb) body.sb._removed = true;
 
+    this.electric?.removeWiresForBody(body);
+
+    const pairedToRemove = [];
     const constraints = Composite.allConstraints(this.world);
     for (let i = constraints.length - 1; i >= 0; i--) {
       const c = constraints[i];
       if (c.bodyA === body || c.bodyB === body) {
+        if (c.sb?.kind === 'pistonRod') {
+          const other = c.bodyA === body ? c.bodyB : c.bodyA;
+          if (other && !other.sb?._removed) pairedToRemove.push(other);
+        }
         this.removeConstraintSafely(c);
       }
     }
     Composite.remove(this.world, body);
+    for (const p of pairedToRemove) {
+      this.removeBodySafely(p);
+    }
   }
 
   getDynamicBodyCount() {
@@ -528,34 +546,45 @@ export class SandboxSimulation {
 
       if (sb.kind === 'conveyor') {
         const hasKeys = Boolean(sb.keyForward || sb.keyReverse);
+        const elecPower = (sb.voltage || 0) >= 3.0;
         let effSpeed = sb.conveyorSpeed;
-        if (hasKeys) {
+        if (sb.electricControlled && !elecPower) {
+          effSpeed = 0;
+        } else if (hasKeys) {
           const fwd = sb.keyForward && this.activeKeys.has(sb.keyForward);
           const rev = sb.keyReverse && this.activeKeys.has(sb.keyReverse);
           const mag = Math.abs(sb.conveyorSpeed) || 5.0;
           effSpeed = fwd && !rev ? mag : rev && !fwd ? -mag : 0;
+        } else if (sb.electricControlled && elecPower) {
+          effSpeed = sb.conveyorSpeed * Math.min(2.0, Math.max(0.55, (sb.voltage || 12) / 12));
         }
         sb.activeSpeed = effSpeed;
         sb.beltOffset = (sb.beltOffset + effSpeed * dt * 26) % 28;
       }
 
-      // Motorized axles & rotational brakes (supports key-bound Forward / Reverse / Brake
-      // and relative angular drive when mounted onto a moving/rotating host body!)
+      // Motorized axles & rotational brakes (supports key-bound Forward / Reverse / Brake,
+      // electric power control, and relative angular drive when mounted onto a moving/rotating host body!)
       const hasMotorKeys = Boolean(sb.keyForward || sb.keyReverse || sb.keyBrake);
       if ((sb.motorRadPerSec || sb.motorBrake || hasMotorKeys) && !body.isStatic) {
         const axle = this.getAxleMountInfo(body);
         if (axle) {
           const hostOmega = axle.host && !axle.host.isStatic ? axle.host.angularVelocity : 0;
           const keyBraking = Boolean(sb.keyBrake && this.activeKeys.has(sb.keyBrake));
+          const elecPower = (sb.voltage || 0) >= 3.0;
+          const elecScale = sb.electricControlled
+            ? elecPower
+              ? Math.min(2.2, Math.max(0.5, (sb.voltage || 12) / 12))
+              : 0
+            : 1;
           if (sb.motorBrake || keyBraking) {
             Body.setAngularVelocity(
               body,
               body.angularVelocity + (hostOmega - body.angularVelocity) * 0.28
             );
-          } else if (sb.keyForward || sb.keyReverse) {
+          } else if (elecScale > 0 && (sb.keyForward || sb.keyReverse)) {
             const fwd = sb.keyForward && this.activeKeys.has(sb.keyForward);
             const rev = sb.keyReverse && this.activeKeys.has(sb.keyReverse);
-            const mag = Math.abs(sb.motorRadPerSec) || 8.0;
+            const mag = (Math.abs(sb.motorRadPerSec) || 8.0) * elecScale;
             if (fwd && !rev) {
               const targetOmega = hostOmega + mag * dt;
               Body.setAngularVelocity(
@@ -569,8 +598,8 @@ export class SandboxSimulation {
                 body.angularVelocity + (targetOmega - body.angularVelocity) * 0.24
               );
             }
-          } else if (sb.motorRadPerSec) {
-            const targetOmega = hostOmega + sb.motorRadPerSec * dt;
+          } else if (elecScale > 0 && sb.motorRadPerSec) {
+            const targetOmega = hostOmega + sb.motorRadPerSec * elecScale * dt;
             const diff = targetOmega - body.angularVelocity;
             Body.setAngularVelocity(body, body.angularVelocity + diff * 0.22);
           }
@@ -582,7 +611,10 @@ export class SandboxSimulation {
 
       // Rocket Thruster propulsion!
       if (sb.kind === 'thruster') {
-        const firing = sb.keyActivate
+        const elecPower = (sb.voltage || 0) >= 3.0;
+        const firing = sb.electricControlled
+          ? elecPower
+          : sb.keyActivate
           ? this.activeKeys.has(sb.keyActivate)
           : Boolean(sb.alwaysOn);
         sb.isFiring = firing;
@@ -612,7 +644,12 @@ export class SandboxSimulation {
       }
 
       if (sb.kind === 'thermal') {
-        const active = sb.keyActivate ? this.activeKeys.has(sb.keyActivate) : Boolean(sb.active);
+        const elecPower = (sb.voltage || 0) >= 3.0;
+        const active = sb.electricControlled
+          ? elecPower
+          : sb.keyActivate
+          ? this.activeKeys.has(sb.keyActivate)
+          : Boolean(sb.active);
         sb.isFiring = active;
         if (active) {
           this._updateThermalEmitter(body, bodies, dt);
@@ -649,7 +686,16 @@ export class SandboxSimulation {
 
       if (sb.kind === 'spawner') {
         sb.pulse = Math.max(0, sb.pulse - dt * 3);
-        if (sb.keyActivate) {
+        const elecPower = (sb.voltage || 0) >= 3.0;
+        if (sb.electricControlled) {
+          sb.timer = Math.max(0, sb.timer - dt);
+          if (elecPower && sb.timer <= 0) {
+            sb.timer = Math.max(0.03, sb.interval);
+            if (sb.spawnType === 'water' || this.getDynamicBodyCount() < MAX_DYNAMIC_BODIES) {
+              this._spawnFromEmitter(body);
+            }
+          }
+        } else if (sb.keyActivate) {
           // Key-controlled cannon / faucet!
           sb.timer = Math.max(0, sb.timer - dt);
           const held = this.activeKeys.has(sb.keyActivate);
@@ -672,7 +718,12 @@ export class SandboxSimulation {
       }
 
       if (sb.kind === 'blackhole') {
-        const active = sb.keyActivate ? this.activeKeys.has(sb.keyActivate) : true;
+        const elecPower = (sb.voltage || 0) >= 3.0;
+        const active = sb.electricControlled
+          ? elecPower
+          : sb.keyActivate
+          ? this.activeKeys.has(sb.keyActivate)
+          : true;
         sb.isFiring = active;
         if (active) {
           sb.spinPhase += dt * 4.5;
@@ -681,7 +732,10 @@ export class SandboxSimulation {
       }
 
       if (sb.kind === 'laser') {
-        const active = sb.keyActivate
+        const elecPower = (sb.voltage || 0) >= 3.0;
+        const active = sb.electricControlled
+          ? elecPower
+          : sb.keyActivate
           ? this.activeKeys.has(sb.keyActivate)
           : Boolean(sb.laserActive);
         sb.isFiring = active;
@@ -701,6 +755,9 @@ export class SandboxSimulation {
         this.removeBodySafely(body);
       }
     }
+
+    // Step Electrical & Circuit solver BEFORE clearing edge-triggered keys (so toggle switches see justPressedKeys!)
+    this.electric?.stepFrom120Hz(this, dt);
 
     // Consume edge-triggered key presses after step
     this.justPressedKeys.clear();
@@ -755,7 +812,12 @@ export class SandboxSimulation {
     this.laserBeams.length = 0;
     const bodies = Composite.allBodies(this.world);
     for (const emitter of bodies) {
-      if (emitter.sb?.kind === 'laser' && (emitter.sb.laserActive && !emitter.sb.keyActivate)) {
+      if (
+        emitter.sb?.kind === 'laser' &&
+        (emitter.sb.electricControlled
+          ? (emitter.sb.voltage || 0) >= 3.0
+          : emitter.sb.laserActive && !emitter.sb.keyActivate)
+      ) {
         const res = this._castLaser(emitter, bodies);
         this.laserBeams.push(res.beam);
       }

@@ -6,6 +6,7 @@ export class VFXSystem {
     this.shockwaves = [];
     this.localFlashes = [];
     this.scorches = [];
+    this.arcs = [];
     this.shake = 0;
     this.shakeAngle = 0;
     this.hitstopTimer = 0;
@@ -40,6 +41,7 @@ export class VFXSystem {
     this.shockwaves.length = 0;
     this.localFlashes.length = 0;
     this.scorches.length = 0;
+    this.arcs.length = 0;
     this.shake = 0;
     this.shakeAngle = 0;
     this.hitstopTimer = 0;
@@ -418,6 +420,55 @@ export class VFXSystem {
     this.particles.push(p);
   }
 
+  spawnElectricArc(x1, y1, x2, y2, color = '#7dd3fc', life = 0.09) {
+    if (this.arcs.length > 48) this.arcs.shift();
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 2) return;
+    const segs = Math.max(3, Math.min(8, Math.round(dist / 16)));
+    const nx = -dy / dist;
+    const ny = dx / dist;
+    const jitter = Math.min(14, Math.max(3, dist * 0.16));
+    const pts = [{ x: x1, y: y1 }];
+    for (let i = 1; i < segs; i++) {
+      const t = i / segs;
+      const off = (Math.random() - 0.5) * 2 * jitter;
+      pts.push({
+        x: x1 + dx * t + nx * off,
+        y: y1 + dy * t + ny * off,
+      });
+    }
+    pts.push({ x: x2, y: y2 });
+    this.arcs.push({ pts, color, life, maxLife: life });
+  }
+
+  spawnElectricSpark(x, y, intensity = 0.8) {
+    const count = Math.max(2, Math.min(8, Math.round(3 + intensity * 4)));
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 70 + Math.random() * (140 + intensity * 120);
+      this._pushParticle({
+        x: x + (Math.random() - 0.5) * 6,
+        y: y + (Math.random() - 0.5) * 6,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 35,
+        size: 1.6 + Math.random() * 1.4,
+        color: Math.random() < 0.45 ? '#ffffff' : Math.random() < 0.7 ? '#38bdf8' : '#fde047',
+        life: 0.1 + Math.random() * 0.14,
+        maxLife: 0.24,
+        gravity: 340,
+        drag: 0.9,
+        shape: 'spark',
+        glow: true,
+      });
+    }
+    // Tiny jagged arc burst
+    const a2 = Math.random() * Math.PI * 2;
+    const len = 14 + Math.random() * 22 * Math.max(0.5, intensity);
+    this.spawnElectricArc(x, y, x + Math.cos(a2) * len, y + Math.sin(a2) * len, '#bae6fd', 0.08);
+  }
+
   update(dt) {
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
@@ -456,6 +507,14 @@ export class VFXSystem {
       this.scorches[i].alpha -= dt * 0.004;
       if (this.scorches[i].alpha <= 0.01) {
         this.scorches.splice(i, 1);
+      }
+    }
+
+    // Update jagged electric arcs
+    for (let i = this.arcs.length - 1; i >= 0; i--) {
+      this.arcs[i].life -= dt;
+      if (this.arcs[i].life <= 0) {
+        this.arcs.splice(i, 1);
       }
     }
 
@@ -581,6 +640,31 @@ export class VFXSystem {
         ctx.arc(p.x, p.y, p.size * (0.4 + ratio * 0.6), 0, Math.PI * 2);
         ctx.fill();
       }
+      ctx.restore();
+    }
+
+    // Electric arcs (glowing jagged cyan/white lightning bolts)
+    for (const arc of this.arcs) {
+      const ratio = Math.max(0, arc.life / arc.maxLife);
+      const pts = arc.pts;
+      if (!pts || pts.length < 2) continue;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, ratio * 1.35);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.shadowColor = '#38bdf8';
+      ctx.shadowBlur = 10;
+      ctx.strokeStyle = arc.color || '#7dd3fc';
+      ctx.lineWidth = 2.6 * ratio + 0.8;
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j].x, pts[j].y);
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
       ctx.restore();
     }
   }

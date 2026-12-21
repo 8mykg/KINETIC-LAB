@@ -34,6 +34,12 @@ import {
   createVoidBlock,
   createBlackHole,
   createWall,
+  createBattery,
+  createSwitch,
+  createRelay,
+  createElectromagnet,
+  createPiston,
+  createLamp,
 } from './entities.js';
 
 const { Body, Composite, Constraint } = window.Matter;
@@ -118,6 +124,31 @@ const SERIALIZABLE_SB_KEYS = [
   'temp',
   'minTemp',
   'maxTemp',
+  // Electrical & circuit properties
+  'conductive',
+  'electricControlled',
+  'powerMode',
+  'voltageOut',
+  'powerOn',
+  'generatedVoltage',
+  'switchMode',
+  'switchOn',
+  'relayMode',
+  'relayDelay',
+  'relayTimer',
+  'relayOutputOn',
+  'relayOutputV',
+  'magnetMode',
+  'magnetPower',
+  'magnetRange',
+  'pistonStroke',
+  'pistonSpeed',
+  'pistonExt',
+  'pistonBaseId',
+  'lampMode',
+  'lampColor',
+  'litLevel',
+  'voltage',
 ];
 
 export function serializeScene(engine, water = null, meta = {}) {
@@ -212,6 +243,8 @@ export function serializeScene(engine, water = null, meta = {}) {
     }
   }
 
+  const wires = meta.electric ? meta.electric.serializeWires() : [];
+
   return {
     app: 'KINETIC_LAB_2D',
     version: SCENE_FORMAT_VERSION,
@@ -229,6 +262,7 @@ export function serializeScene(engine, water = null, meta = {}) {
       : null,
     bodies,
     constraints,
+    wires,
     fluids,
   };
 }
@@ -361,11 +395,78 @@ function buildBodyFromSnapshot(world, snap) {
         keyActivate: sb.keyActivate,
       });
       break;
+    case 'battery':
+      body = createBattery(world, x, y, 0, {
+        powerMode: sb.powerMode,
+        voltageOut: sb.voltageOut,
+        powerOn: sb.powerOn,
+        keyActivate: sb.keyActivate,
+        radius: sb.radius,
+        w: sb.w,
+        h: sb.h,
+        isStatic: Boolean(snap.isStatic),
+        skipPin: true,
+      });
+      alreadyInWorld = true;
+      break;
+    case 'switch':
+      body = createSwitch(x, y, 0, {
+        switchMode: sb.switchMode,
+        switchOn: sb.switchOn,
+        keyActivate: sb.keyActivate,
+        w: sb.w,
+        h: sb.h,
+        isStatic: Boolean(snap.isStatic),
+      });
+      break;
+    case 'relay':
+      body = createRelay(x, y, 0, {
+        relayMode: sb.relayMode,
+        relayDelay: sb.relayDelay,
+        w: sb.w,
+        h: sb.h,
+        isStatic: Boolean(snap.isStatic),
+      });
+      break;
+    case 'electromagnet':
+      body = createElectromagnet(x, y, 0, {
+        magnetMode: sb.magnetMode,
+        magnetPower: sb.magnetPower,
+        magnetRange: sb.magnetRange,
+        w: sb.w,
+        h: sb.h,
+        isStatic: Boolean(snap.isStatic),
+      });
+      break;
+    case 'piston': {
+      const res = createPiston(world, x, y, 0, {
+        pistonStroke: sb.pistonStroke,
+        pistonSpeed: sb.pistonSpeed,
+        pistonExt: sb.pistonExt,
+        w: sb.w,
+        h: sb.h,
+        isStatic: Boolean(snap.isStatic),
+        skipHead: true,
+      });
+      body = res.base;
+      alreadyInWorld = true;
+      break;
+    }
+    case 'lamp':
+      body = createLamp(x, y, 0, {
+        lampMode: sb.lampMode,
+        lampColor: sb.lampColor,
+        w: sb.w,
+        h: sb.h,
+        isStatic: Boolean(snap.isStatic),
+      });
+      break;
     case 'carBody':
     case 'wheel':
     case 'ragdollPart':
     case 'ropeLink':
     case 'beltLink':
+    case 'pistonHead':
       body = reconstructPartBody(snap);
       break;
     default:
@@ -383,6 +484,7 @@ export function deserializeScene(data, engine, sim, water, arenaW = 1400, arenaH
   const world = engine.world;
   Composite.clear(world, false);
   water?.clear();
+  sim?.electric?.clear();
   sim?.clearKeys();
   sim?.resetStats();
 
@@ -526,7 +628,12 @@ export function deserializeScene(data, engine, sim, water, arenaW = 1400, arenaH
     }
   }
 
-  // 4. Restore SPH fluid particles (water + moltenMetal + per-drop temperature)
+  // 4. Restore Electrical Wires (backward-compatible with older v1 snapshots lacking wires)
+  if (sim?.electric) {
+    sim.electric.deserializeWires(data.wires || [], idToBody);
+  }
+
+  // 5. Restore SPH fluid particles (water + moltenMetal + per-drop temperature)
   if (water && Array.isArray(data.fluids)) {
     for (let i = 0; i < data.fluids.length; i++) {
       const f = data.fluids[i];
