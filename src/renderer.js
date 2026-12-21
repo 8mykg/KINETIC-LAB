@@ -184,29 +184,41 @@ export class SandboxRenderer {
     const top = this.camera.y - viewH / (2 * z) - 100;
     const bottom = this.camera.y + viewH / (2 * z) + 100;
 
+    // Anchor grid Y-origin strictly to floorY so the bottom grid row sits 0px flush on the ground
+    // and never sinks into the subterranean slab, matching _snapPt() 100% pixel-for-pixel!
+    const floorY = this.sim.boundaries?.[0]?.sb?.floorY ?? 792;
+    const gridBottom = Math.min(bottom, floorY);
+    if (gridBottom < top) return;
+
     const minor = snapEnabled ? 25 : 50;
     const major = 200;
 
     ctx.lineWidth = 1 / z;
-    ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.085)' : 'rgba(148, 163, 184, 0.055)';
+    ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.095)' : 'rgba(148, 163, 184, 0.055)';
     ctx.beginPath();
     for (let x = Math.floor(left / minor) * minor; x <= right; x += minor) {
       ctx.moveTo(x, top);
-      ctx.lineTo(x, bottom);
+      ctx.lineTo(x, gridBottom);
     }
-    for (let y = Math.floor(top / minor) * minor; y <= bottom; y += minor) {
+    const kMinMinor = Math.max(0, Math.floor((floorY - gridBottom) / minor));
+    const kMaxMinor = Math.ceil((floorY - top) / minor);
+    for (let k = kMinMinor; k <= kMaxMinor; k++) {
+      const y = floorY - k * minor;
       ctx.moveTo(left, y);
       ctx.lineTo(right, y);
     }
     ctx.stroke();
 
-    ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.17)' : 'rgba(148, 163, 184, 0.13)';
+    ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.19)' : 'rgba(148, 163, 184, 0.135)';
     ctx.beginPath();
     for (let x = Math.floor(left / major) * major; x <= right; x += major) {
       ctx.moveTo(x, top);
-      ctx.lineTo(x, bottom);
+      ctx.lineTo(x, gridBottom);
     }
-    for (let y = Math.floor(top / major) * major; y <= bottom; y += major) {
+    const kMinMajor = Math.max(0, Math.floor((floorY - gridBottom) / major));
+    const kMaxMajor = Math.ceil((floorY - top) / major);
+    for (let k = kMinMajor; k <= kMaxMajor; k++) {
+      const y = floorY - k * major;
       ctx.moveTo(left, y);
       ctx.lineTo(right, y);
     }
@@ -1897,6 +1909,20 @@ export class SandboxRenderer {
           this._drawDimensionTag(ctx, start.x, start.y - clamped, `R=${Math.round(clamped)}`);
         }
       } else if (tool === 'gear') {
+        const mountHost = uiState.mountHostBody;
+        if (mountHost) {
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 4]);
+          ctx.strokeRect(
+            mountHost.bounds.min.x - 3,
+            mountHost.bounds.min.y - 3,
+            mountHost.bounds.max.x - mountHost.bounds.min.x + 6,
+            mountHost.bounds.max.y - mountHost.bounds.min.y + 6
+          );
+          ctx.setLineDash([]);
+        }
+        const hostTag = mountHost ? ' · 軸ピン取付' : '';
         const r = Math.hypot(end.x - start.x, end.y - start.y);
         if (r > 10) {
           const geom = computeGearGeometry(r);
@@ -1931,8 +1957,14 @@ export class SandboxRenderer {
             ctx,
             start.x,
             start.y - geom.outerRadius,
-            `${geom.teeth}枚  R=${Math.round(geom.outerRadius)}`
+            `${geom.teeth}枚  R=${Math.round(geom.outerRadius)}${hostTag}`
           );
+        } else if (mountHost) {
+          ctx.fillStyle = '#fbbf24';
+          ctx.beginPath();
+          ctx.arc(start.x, start.y, 7, 0, Math.PI * 2);
+          ctx.fill();
+          this._drawDimensionTag(ctx, start.x, start.y - 14, `歯車 · 軸ピン取付`);
         }
       } else if (tool === 'wall' || tool === 'conveyor' || tool === 'bouncer' || tool === 'void') {
         const dx = end.x - start.x;
@@ -2033,6 +2065,101 @@ export class SandboxRenderer {
         const snapTag = uiState.shiftConstrained ? ' (15°)' : '';
         const hostTag = mountHost ? ' · ボルト取付' : '';
         this._drawDimensionTag(ctx, start.x, start.y - 14, `${deg}°${snapTag}${hostTag}`);
+      }
+      ctx.restore();
+    }
+
+    // CAD / Algodoo-style on-canvas Mouse Rotate Handle Gizmo for selected body or group
+    if (uiState.rotateGizmo) {
+      const g = uiState.rotateGizmo;
+      const z = Math.max(0.25, this.camera.zoom);
+      const accent = g.shiftSnapped ? '#fbbf24' : '#38bdf8';
+      const knobR = (g.active || g.hovered ? 9.5 : 8) / z;
+
+      ctx.save();
+      // While actively dragging, show pivot crosshair & subtle circular rotation guide
+      if (g.active) {
+        const orbitR = Math.hypot(g.handle.x - g.pivot.x, g.handle.y - g.pivot.y);
+        ctx.strokeStyle = g.shiftSnapped
+          ? 'rgba(251, 191, 36, 0.36)'
+          : 'rgba(56, 189, 248, 0.28)';
+        ctx.lineWidth = 1.2 / z;
+        ctx.setLineDash([5 / z, 4 / z]);
+        ctx.beginPath();
+        ctx.arc(g.pivot.x, g.pivot.y, orbitR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Pivot dot + micro crosshair
+        const cr = 5 / z;
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.3 / z;
+        ctx.beginPath();
+        ctx.moveTo(g.pivot.x - cr, g.pivot.y);
+        ctx.lineTo(g.pivot.x + cr, g.pivot.y);
+        ctx.moveTo(g.pivot.x, g.pivot.y - cr);
+        ctx.lineTo(g.pivot.x, g.pivot.y + cr);
+        ctx.stroke();
+      }
+
+      // Stem connecting body/group edge to rotate handle knob
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.6 / z;
+      ctx.setLineDash([4 / z, 3 / z]);
+      ctx.beginPath();
+      ctx.moveTo(g.anchor.x, g.anchor.y);
+      ctx.lineTo(g.handle.x, g.handle.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Circular knob with rotation-arc glyph
+      ctx.beginPath();
+      ctx.arc(g.handle.x, g.handle.y, knobR, 0, Math.PI * 2);
+      ctx.fillStyle = g.active
+        ? accent
+        : g.hovered
+        ? 'rgba(56, 189, 248, 0.28)'
+        : 'rgba(13, 20, 36, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = (g.active || g.hovered ? 2.1 : 1.7) / z;
+      ctx.stroke();
+
+      // Inner rotate icon (240° arc + tiny arrowhead)
+      const ir = knobR * 0.52;
+      ctx.strokeStyle = g.active ? '#0a0f1c' : '#e0f2fe';
+      ctx.lineWidth = 1.4 / z;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(g.handle.x, g.handle.y, ir, -Math.PI * 0.75, Math.PI * 0.55);
+      ctx.stroke();
+      const tipA = Math.PI * 0.55;
+      const tx = g.handle.x + Math.cos(tipA) * ir;
+      const ty = g.handle.y + Math.sin(tipA) * ir;
+      const arr = 2.4 / z;
+      ctx.beginPath();
+      ctx.moveTo(tx - arr * 0.9, ty - arr * 0.6);
+      ctx.lineTo(tx, ty);
+      ctx.lineTo(tx + arr * 0.6, ty - arr * 0.9);
+      ctx.stroke();
+
+      if (g.active) {
+        const prefix = g.isGroup ? '回転 ' : '';
+        const snapTag = g.shiftSnapped ? ' (15°)' : '';
+        const sign = g.isGroup && g.angleDeg > 0 ? '+' : '';
+        this._drawDimensionTag(
+          ctx,
+          g.handle.x,
+          g.handle.y - knobR - 4 / z,
+          `${prefix}${sign}${g.angleDeg}°${snapTag}`
+        );
+      } else if (g.hovered) {
+        this._drawDimensionTag(
+          ctx,
+          g.handle.x,
+          g.handle.y - knobR - 4 / z,
+          'ドラッグで回転 (Shift: 15°)'
+        );
       }
       ctx.restore();
     }

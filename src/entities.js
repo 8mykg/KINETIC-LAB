@@ -560,6 +560,111 @@ export function mountBodyWithBolt(world, hostBody, body, x, y, opts = {}) {
   });
 }
 
+// Safely rotate a single body to `newAngle` while keeping all attached Matter.js
+// constraint world-axis offsets (pointA/pointB) & world-pinned bolts/pins accurately synced!
+export function setBodyAngleSafely(world, body, newAngle) {
+  if (!body || body.sb?._removed) return;
+  const delta = newAngle - body.angle;
+  if (Math.abs(delta) < 1e-9) return;
+  const pivot = { x: body.position.x, y: body.position.y };
+  const cos = Math.cos(delta);
+  const sin = Math.sin(delta);
+
+  Body.setAngle(body, newAngle);
+  if (!body.isStatic) {
+    Body.setAngularVelocity(body, 0);
+  }
+  if (!world) return;
+
+  const rotOffset = (pt) => {
+    if (!pt) return;
+    const rx = pt.x * cos - pt.y * sin;
+    const ry = pt.x * sin + pt.y * cos;
+    pt.x = rx;
+    pt.y = ry;
+  };
+  const orbitWorldPt = (pt) => {
+    if (!pt) return;
+    const dx = pt.x - pivot.x;
+    const dy = pt.y - pivot.y;
+    pt.x = pivot.x + dx * cos - dy * sin;
+    pt.y = pivot.y + dx * sin + dy * cos;
+  };
+
+  for (const c of Composite.allConstraints(world)) {
+    if (c._sbRemoved) continue;
+    const kind = c.sb?.kind;
+    const isWorldMount =
+      kind === 'pin' || kind === 'motorPin' || kind === 'bolt' || kind === 'boltAux';
+    if (c.bodyA === body) {
+      rotOffset(c.pointA);
+      if (!c.bodyB && isWorldMount) orbitWorldPt(c.pointB);
+    }
+    if (c.bodyB === body) {
+      rotOffset(c.pointB);
+      if (!c.bodyA && isWorldMount) orbitWorldPt(c.pointA);
+    }
+  }
+}
+
+// Safely orbit & rotate a set of selected bodies around a shared world pivot by `deltaAngle`,
+// keeping all internal/attached constraint offsets and world-mounted pins/bolts intact!
+export function rotateBodiesAroundPivotSafely(world, bodies, pivot, deltaAngle) {
+  if (!bodies || bodies.length === 0 || !pivot || Math.abs(deltaAngle) < 1e-9) return;
+  const bodySet = new Set();
+  for (const b of bodies) {
+    if (b && !b.sb?._removed && !b.sb?.isBoundary) bodySet.add(b);
+  }
+  if (bodySet.size === 0) return;
+
+  const cos = Math.cos(deltaAngle);
+  const sin = Math.sin(deltaAngle);
+  const rotOffset = (pt) => {
+    if (!pt) return;
+    const rx = pt.x * cos - pt.y * sin;
+    const ry = pt.x * sin + pt.y * cos;
+    pt.x = rx;
+    pt.y = ry;
+  };
+  const orbitWorldPt = (pt) => {
+    if (!pt) return;
+    const dx = pt.x - pivot.x;
+    const dy = pt.y - pivot.y;
+    pt.x = pivot.x + dx * cos - dy * sin;
+    pt.y = pivot.y + dx * sin + dy * cos;
+  };
+
+  for (const b of bodySet) {
+    const dx = b.position.x - pivot.x;
+    const dy = b.position.y - pivot.y;
+    Body.setPosition(b, {
+      x: pivot.x + dx * cos - dy * sin,
+      y: pivot.y + dx * sin + dy * cos,
+    });
+    Body.setAngle(b, b.angle + deltaAngle);
+    if (!b.isStatic) {
+      Body.setVelocity(b, { x: 0, y: 0 });
+      Body.setAngularVelocity(b, 0);
+    }
+  }
+
+  if (!world) return;
+  for (const c of Composite.allConstraints(world)) {
+    if (c._sbRemoved) continue;
+    const kind = c.sb?.kind;
+    const isWorldMount =
+      kind === 'pin' || kind === 'motorPin' || kind === 'bolt' || kind === 'boltAux';
+    if (c.bodyA && bodySet.has(c.bodyA)) {
+      rotOffset(c.pointA);
+      if (!c.bodyB && isWorldMount) orbitWorldPt(c.pointB);
+    }
+    if (c.bodyB && bodySet.has(c.bodyB)) {
+      rotOffset(c.pointB);
+      if (!c.bodyA && isWorldMount) orbitWorldPt(c.pointA);
+    }
+  }
+}
+
 // Safely depenetrate & velocity-cap a newly solidified rigid body (e.g. Water -> Ice or Molten -> Metal)
 // so overlapping neighbors or boundaries NEVER trigger explosive Matter.js position-solver launches!
 export function stabilizePhaseSpawnedBody(world, newBody, initStepVel = { x: 0, y: 0 }, graceSteps = 24) {
@@ -1067,8 +1172,12 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
   });
 
   Composite.add(world, gear);
-  const pin = opts.skipPin ? null : createPinConstraint(world, null, { x, y }, gear, { x, y });
-  return { body: gear, constraint: pin };
+  const host =
+    opts.hostBody && !opts.hostBody.sb?._removed && !opts.hostBody.sb?.isBoundary && opts.hostBody !== gear
+      ? opts.hostBody
+      : null;
+  const pin = opts.skipPin ? null : createPinConstraint(world, host, { x, y }, gear, { x, y });
+  return { body: gear, constraint: pin, hostBody: host };
 }
 
 export function createLaserEmitter(x, y, angle = 0, opts = {}) {

@@ -462,6 +462,10 @@ body.json-dragover::after {
   display: flex;
   flex-direction: column;
   gap: 9px;
+  max-height: calc(100vh - 235px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
 }
 
 .insp-row {

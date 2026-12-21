@@ -18,6 +18,8 @@ import {
   setBodyStaticSafe,
   setBodyUniformTemp,
   mountBodyWithBolt,
+  setBodyAngleSafely,
+  rotateBodiesAroundPivotSafely,
   toBodyWorldOffset,
   createArenaBoundaries,
   createWoodBox,
@@ -55,7 +57,7 @@ const { Engine, Composite, Body, Constraint, Query } = window.Matter;
 
 const TOOLS = [
   // Interact & Constraints
-  { id: 'grab', cat: 'interact', name: '選択 / 掴む', hint: 'クリック選択・空白ドラッグ視点移動・Shift+ドラッグで範囲複数選択' },
+  { id: 'grab', cat: 'interact', name: '選択 / 掴む', hint: 'クリック選択・回転ハンドルで角度調整（Shiftで15°）・空白ドラッグ視点移動・Shift+ドラッグ範囲選択' },
   { id: 'boom', cat: 'interact', name: 'クリック爆破', hint: 'クリック位置に衝撃波と爆風を発生' },
   { id: 'pin', cat: 'interact', name: '軸ピン', hint: '回転軸で固定 / 2物体を蝶番結合（負荷破損設定可・ドラッグで視点移動）' },
   { id: 'bolt', cat: 'interact', name: 'ボルト', hint: '回転しないようガッチリ剛結固定（回らない版軸ピン・ドラッグで視点移動）' },
@@ -83,7 +85,7 @@ const TOOLS = [
   { id: 'blackhole', cat: 'explosives', name: '重力特異点', hint: 'クリックで配置・ドラッグで視点移動 / 吸引または反発する重力場' },
 
   // Gizmos
-  { id: 'gear', cat: 'gizmos', name: 'モーター歯車', hint: 'ドラッグで歯サイズ一定のまま歯数・半径を変更（大小の歯車が噛み合う）' },
+  { id: 'gear', cat: 'gizmos', name: 'モーター歯車', hint: 'ドラッグで歯サイズ一定のまま歯数・半径を変更（物体上からドラッグ/クリックで自動軸ピン取付）' },
   { id: 'belt', cat: 'gizmos', name: '駆動ベルト', hint: '2つの歯車や丸プーリー間をドラッグしてベルトを巻く（歯付き/歯なし切替可）' },
   { id: 'conveyor', cat: 'gizmos', name: 'コンベア', hint: 'ドラッグで長さ・角度を指定して搬送ベルトを設置' },
   { id: 'bouncer', cat: 'gizmos', name: 'バウンサー', hint: 'ドラッグで幅・角度を指定して高反発ジャンプ台を設置' },
@@ -301,6 +303,8 @@ class KineticLabApp {
     this.pausedGrabBody = null;
     this.pausedGrabOffset = null;
     this.pausedGrabGroup = null;
+    this.rotatingSelection = null;
+    this.rotateHandleHovered = false;
     this.hoveredBody = null;
     this.selectedBodies = new Set();
     this.selectedBody = null;
@@ -342,12 +346,213 @@ class KineticLabApp {
     requestAnimationFrame((t) => this._loop(t));
   }
 
+  _getGridOriginY() {
+    return this.sim.boundaries?.[0]?.sb?.floorY ?? (ARENA_H - 28);
+  }
+
   _snapPt(pt) {
     if (!this.snapEnabled) return { x: pt.x, y: pt.y };
+    const originY = this._getGridOriginY();
     return {
       x: Math.round(pt.x / GRID_STEP) * GRID_STEP,
-      y: Math.round(pt.y / GRID_STEP) * GRID_STEP,
+      y: originY - Math.round((originY - pt.y) / GRID_STEP) * GRID_STEP,
     };
+  }
+
+  // Edge-aligned snap for axis-aligned rectangles (even odd multiples like 75x50!),
+  // center-aligned snap for circles, gears, and rotated bodies — 100% locked to visible grid & floorY!
+  _snapBodyTargetPos(body, rawCenter) {
+    if (!this.snapEnabled || !body?.sb) return rawCenter;
+    const sb = body.sb;
+    if (sb.w && sb.h && !sb.radius) {
+      const quarter = Math.round(body.angle / (Math.PI / 2));
+      const angDiff = Math.abs(body.angle - quarter * (Math.PI / 2));
+      if (angDiff < 0.025) {
+        const swapped = Math.abs(quarter) % 2 === 1;
+        const hw = (swapped ? sb.h : sb.w) * 0.5;
+        const hh = (swapped ? sb.w : sb.h) * 0.5;
+        const bl = this._snapPt({ x: rawCenter.x - hw, y: rawCenter.y + hh });
+        return { x: bl.x + hw, y: bl.y - hh };
+      }
+    }
+    return this._snapPt(rawCenter);
+  }
+
+  _snapGroupTargetPos(anchorBody, groupBodies, rawAnchorTarget) {
+    if (!this.snapEnabled || !anchorBody || !groupBodies?.length) return rawAnchorTarget;
+    let minX = Infinity;
+    let maxY = -Infinity;
+    for (const b of groupBodies) {
+      if (!b || b.sb?._removed) continue;
+      if (b.bounds.min.x < minX) minX = b.bounds.min.x;
+      if (b.bounds.max.y > maxY) maxY = b.bounds.max.y;
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(maxY)) {
+      return this._snapBodyTargetPos(anchorBody, rawAnchorTarget);
+    }
+    const offMinX = minX - anchorBody.position.x;
+    const offMaxY = maxY - anchorBody.position.y;
+    const snappedBL = this._snapPt({
+      x: rawAnchorTarget.x + offMinX,
+      y: rawAnchorTarget.y + offMaxY,
+    });
+    return {
+      x: snappedBL.x - offMinX,
+      y: snappedBL.y - offMaxY,
+    };
+  }
+
+  _normalizeAngleDeg(rad) {
+    let deg = Math.round(((rad * 180) / Math.PI) % 360);
+    if (deg > 180) deg -= 360;
+    if (deg < -180) deg += 360;
+    return deg;
+  }
+
+  _computeRotateGizmo() {
+    if (
+      this.activeTool !== 'grab' ||
+      this.selectedConstraint ||
+      this.selectedBodies.size === 0 ||
+      this.boxSelectStart ||
+      this.isPanning
+    ) {
+      return null;
+    }
+
+    const bodies = [...this.selectedBodies].filter(
+      (b) => b?.sb && !b.sb._removed && !b.sb.isBoundary && b.sb.kind !== 'blackhole'
+    );
+    if (bodies.length === 0) return null;
+
+    const z = Math.max(0.25, this.renderer.camera.zoom);
+    const stemLen = 28 / z;
+
+    if (this.rotatingSelection) {
+      const rot = this.rotatingSelection;
+      const ang = rot.startHandleAngle + rot.lastDelta;
+      const dist = rot.handleDist;
+      const anchorDist = Math.max(0, dist - stemLen);
+      const anchor = {
+        x: rot.pivot.x + Math.cos(ang) * anchorDist,
+        y: rot.pivot.y + Math.sin(ang) * anchorDist,
+      };
+      const handle = {
+        x: rot.pivot.x + Math.cos(ang) * dist,
+        y: rot.pivot.y + Math.sin(ang) * dist,
+      };
+      const angleDeg =
+        rot.bodies.length === 1
+          ? this._normalizeAngleDeg(rot.bodies[0].angle)
+          : this._normalizeAngleDeg(rot.lastDelta);
+      return {
+        pivot: rot.pivot,
+        anchor,
+        handle,
+        handleAngle: ang,
+        handleDist: dist,
+        angleDeg,
+        active: true,
+        hovered: true,
+        shiftSnapped: this.shiftDown,
+        isGroup: rot.bodies.length > 1,
+      };
+    }
+
+    if (bodies.length === 1) {
+      const b = bodies[0];
+      const pivot = { x: b.position.x, y: b.position.y };
+      const halfExtent = b.sb.radius ? b.sb.radius : (b.sb.h || 40) * 0.5;
+      const handleAngle = b.angle - Math.PI / 2;
+      const anchorDist = halfExtent + 4;
+      const handleDist = anchorDist + stemLen;
+      return {
+        pivot,
+        anchor: {
+          x: pivot.x + Math.cos(handleAngle) * anchorDist,
+          y: pivot.y + Math.sin(handleAngle) * anchorDist,
+        },
+        handle: {
+          x: pivot.x + Math.cos(handleAngle) * handleDist,
+          y: pivot.y + Math.sin(handleAngle) * handleDist,
+        },
+        handleAngle,
+        handleDist,
+        angleDeg: this._normalizeAngleDeg(b.angle),
+        active: false,
+        hovered: this.rotateHandleHovered,
+        shiftSnapped: false,
+        isGroup: false,
+      };
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const b of bodies) {
+      if (b.bounds.min.x < minX) minX = b.bounds.min.x;
+      if (b.bounds.min.y < minY) minY = b.bounds.min.y;
+      if (b.bounds.max.x > maxX) maxX = b.bounds.max.x;
+      if (b.bounds.max.y > maxY) maxY = b.bounds.max.y;
+    }
+    const pivot = { x: (minX + maxX) * 0.5, y: (minY + maxY) * 0.5 };
+    const anchorDist = pivot.y - minY + 4;
+    const handleDist = anchorDist + stemLen;
+    return {
+      pivot,
+      anchor: { x: pivot.x, y: pivot.y - anchorDist },
+      handle: { x: pivot.x, y: pivot.y - handleDist },
+      handleAngle: -Math.PI / 2,
+      handleDist,
+      angleDeg: 0,
+      active: false,
+      hovered: this.rotateHandleHovered,
+      shiftSnapped: false,
+      isGroup: true,
+    };
+  }
+
+  _isPointOnRotateHandle(worldPt) {
+    const g = this._computeRotateGizmo();
+    if (!g) return null;
+    const hitR = 14 / Math.max(0.3, this.renderer.camera.zoom);
+    return Math.hypot(worldPt.x - g.handle.x, worldPt.y - g.handle.y) <= hitR ? g : null;
+  }
+
+  _findGearMountHost(pt) {
+    const isValidHost = (b) =>
+      b?.sb &&
+      !b.sb.isBoundary &&
+      !b.sb._removed &&
+      !b.isSensor &&
+      !['blackhole', 'void', 'beltLink', 'ropeLink'].includes(b.sb.kind);
+    if (this.snapEnabled) {
+      const sp = this._snapPt(pt);
+      const hitSnap = this._queryBodyAt(sp, true);
+      if (isValidHost(hitSnap)) return { host: hitSnap, startPt: sp };
+    }
+    const hitRaw = this._queryBodyAt(pt, true);
+    if (isValidHost(hitRaw)) {
+      return { host: hitRaw, startPt: { x: pt.x, y: pt.y } };
+    }
+    return { host: null, startPt: this._snapPt(pt) };
+  }
+
+  _detachWorldPinsOnBody(body) {
+    if (!body) return 0;
+    let removed = 0;
+    const allC = [...Composite.allConstraints(this.engine.world)];
+    for (const c of allC) {
+      if (c._sbRemoved) continue;
+      const k = c.sb?.kind;
+      if (k !== 'pin' && k !== 'motorPin') continue;
+      if ((!c.bodyA && c.bodyB === body) || (!c.bodyB && c.bodyA === body)) {
+        this.sim.removeConstraintSafely(c);
+        removed++;
+      }
+    }
+    return removed;
   }
 
   _initUI() {
@@ -2086,12 +2291,36 @@ class KineticLabApp {
       }
     }
 
-    // Angle slider
-    const degVal = Math.round(((body.angle * 180) / Math.PI) % 360);
-    const normDeg = degVal > 180 ? degVal - 360 : degVal < -180 ? degVal + 360 : degVal;
-    addRangeRow('角度', -180, 180, 1, normDeg, (v) => `${v}°`, (v) => {
-      Body.setAngle(body, (v * Math.PI) / 180);
-    });
+    // Angle slider (synced cleanly with on-canvas Rotate Handle & constraint offsets!)
+    const normDeg = this._normalizeAngleDeg(body.angle);
+    {
+      const row = document.createElement('div');
+      row.className = 'insp-row';
+      const head = document.createElement('div');
+      head.className = 'insp-label';
+      const valSpan = document.createElement('span');
+      valSpan.className = 'insp-num';
+      valSpan.dataset.angleReadout = '1';
+      valSpan.textContent = `${normDeg}°`;
+      head.innerHTML = '<span>角度</span>';
+      head.appendChild(valSpan);
+      const input = document.createElement('input');
+      input.type = 'range';
+      input.className = 'insp-range';
+      input.dataset.angleSlider = '1';
+      input.min = -180;
+      input.max = 180;
+      input.step = 1;
+      input.value = normDeg;
+      input.addEventListener('input', () => {
+        const v = parseFloat(input.value);
+        valSpan.textContent = `${v}°`;
+        setBodyAngleSafely(this.engine.world, body, (v * Math.PI) / 180);
+      });
+      row.appendChild(head);
+      row.appendChild(input);
+      container.appendChild(row);
+    }
 
     // Material physics sliders
     if (!body.isSensor) {
@@ -2274,11 +2503,20 @@ class KineticLabApp {
     }
 
     // Gizmo-specific parameters (motor speed & brake available on any dynamic body mounted on an axle pin)
-    const hasAxlePin =
-      !body.isStatic &&
-      Composite.allConstraints(this.engine.world).some(
-        (c) => (c.sb?.kind === 'pin' || c.sb?.kind === 'motorPin') && (c.bodyA === body || c.bodyB === body)
-      );
+    const axleInfo = !body.isStatic ? this.sim.getAxleMountInfo(body) : null;
+    const hasAxlePin = Boolean(axleInfo);
+
+    if (sb.kind === 'gear') {
+      const mountRow = document.createElement('div');
+      mountRow.className = 'insp-row-inline';
+      const mountText = !axleInfo
+        ? '未固定（フリー）'
+        : axleInfo.host
+        ? `${axleInfo.host.sb?.label || '物体'} (#${axleInfo.host.sb?.id ?? '?'})`
+        : '空間に固定';
+      mountRow.innerHTML = `<span class="insp-label">軸ピン接続先</span><span class="insp-num">${mountText}</span>`;
+      container.appendChild(mountRow);
+    }
 
     if (sb.kind === 'gear' || sb.kind === 'wheel' || hasAxlePin) {
       addRangeRow(
@@ -3271,6 +3509,33 @@ class KineticLabApp {
       const worldPt = this.renderer.screenToWorld(sx, sy);
       this.mouseWorld = worldPt;
 
+      // Select / Grab tool: Rotate Handle knob takes top priority (even if Shift is already held for 15° snap!)
+      if (e.button === 0 && this.activeTool === 'grab') {
+        const rotHit = this._isPointOnRotateHandle(worldPt);
+        if (rotHit) {
+          const rotBodies = [...this.selectedBodies].filter(
+            (b) => b?.sb && !b.sb._removed && !b.sb.isBoundary && b.sb.kind !== 'blackhole'
+          );
+          if (rotBodies.length > 0) {
+            this.rotatingSelection = {
+              bodies: rotBodies,
+              pivot: { x: rotHit.pivot.x, y: rotHit.pivot.y },
+              handleDist: rotHit.handleDist,
+              startHandleAngle: rotHit.handleAngle,
+              startMouseAngle: Math.atan2(worldPt.y - rotHit.pivot.y, worldPt.x - rotHit.pivot.x),
+              startPrimaryAngle: rotBodies.length === 1 ? rotBodies[0].angle : 0,
+              rawAccumDelta: 0,
+              prevMouseAngle: Math.atan2(worldPt.y - rotHit.pivot.y, worldPt.x - rotHit.pivot.x),
+              lastDelta: 0,
+              undoSnapshot: this._captureSnapshot(),
+            };
+            this.canvas.style.cursor = 'grabbing';
+            this.sound.playClick();
+            return;
+          }
+        }
+      }
+
       // Select / Grab tool + Shift + Left drag -> Box multi-selection marquee!
       if (e.button === 0 && this.shiftDown && this.activeTool === 'grab') {
         this.boxSelectStart = { x: worldPt.x, y: worldPt.y };
@@ -3328,6 +3593,40 @@ class KineticLabApp {
       const sy = e.clientY - rect.top;
       const worldPt = this.renderer.screenToWorld(sx, sy);
       this.mouseWorld = worldPt;
+
+      if (this.rotatingSelection) {
+        const rot = this.rotatingSelection;
+        const curAng = Math.atan2(worldPt.y - rot.pivot.y, worldPt.x - rot.pivot.x);
+        let dA = curAng - rot.prevMouseAngle;
+        if (dA > Math.PI) dA -= Math.PI * 2;
+        if (dA < -Math.PI) dA += Math.PI * 2;
+        rot.prevMouseAngle = curAng;
+        rot.rawAccumDelta += dA;
+
+        let targetDelta = rot.rawAccumDelta;
+        if (this.shiftDown) {
+          const snapStep = Math.PI / 12; // 15 degrees
+          if (rot.bodies.length === 1) {
+            const snappedAbs =
+              Math.round((rot.startPrimaryAngle + rot.rawAccumDelta) / snapStep) * snapStep;
+            targetDelta = snappedAbs - rot.startPrimaryAngle;
+          } else {
+            targetDelta = Math.round(rot.rawAccumDelta / snapStep) * snapStep;
+          }
+        }
+
+        const stepDelta = targetDelta - rot.lastDelta;
+        if (Math.abs(stepDelta) > 1e-6) {
+          if (rot.bodies.length === 1) {
+            setBodyAngleSafely(this.engine.world, rot.bodies[0], rot.bodies[0].angle + stepDelta);
+          } else {
+            rotateBodiesAroundPivotSafely(this.engine.world, rot.bodies, rot.pivot, stepDelta);
+          }
+          rot.lastDelta = targetDelta;
+          this._syncLiveVelocityReadout();
+        }
+        return;
+      }
 
       if (this.boxSelectStart) {
         this.boxSelectEnd = { x: worldPt.x, y: worldPt.y };
@@ -3387,7 +3686,9 @@ class KineticLabApp {
           x: worldPt.x - this.pausedGrabOffset.x,
           y: worldPt.y - this.pausedGrabOffset.y,
         };
-        const targetPos = this.snapEnabled ? this._snapPt(rawTarget) : rawTarget;
+        const targetPos = this.snapEnabled
+          ? this._snapGroupTargetPos(this.pausedGrabBody, this.pausedGrabGroup, rawTarget)
+          : rawTarget;
         const dx = targetPos.x - this.pausedGrabBody.position.x;
         const dy = targetPos.y - this.pausedGrabBody.position.y;
         if (dx !== 0 || dy !== 0) {
@@ -3398,13 +3699,14 @@ class KineticLabApp {
             Body.setVelocity(b, { x: 0, y: 0 });
           }
           for (const c of Composite.allConstraints(this.engine.world)) {
-            if (
-              (c.sb?.kind === 'pin' || c.sb?.kind === 'motorPin') &&
-              !c.bodyA &&
-              groupSet.has(c.bodyB)
-            ) {
+            const k = c.sb?.kind;
+            if (k !== 'pin' && k !== 'motorPin' && k !== 'bolt' && k !== 'boltAux') continue;
+            if (!c.bodyA && groupSet.has(c.bodyB)) {
               c.pointA.x += dx;
               c.pointA.y += dy;
+            } else if (!c.bodyB && groupSet.has(c.bodyA)) {
+              c.pointB.x += dx;
+              c.pointB.y += dy;
             }
           }
         }
@@ -3413,29 +3715,50 @@ class KineticLabApp {
           x: worldPt.x - this.pausedGrabOffset.x,
           y: worldPt.y - this.pausedGrabOffset.y,
         };
-        const targetPos = this.snapEnabled ? this._snapPt(rawTarget) : rawTarget;
+        const targetPos = this.snapEnabled
+          ? this._snapBodyTargetPos(this.pausedGrabBody, rawTarget)
+          : rawTarget;
         const dx = targetPos.x - this.pausedGrabBody.position.x;
         const dy = targetPos.y - this.pausedGrabBody.position.y;
         Body.setPosition(this.pausedGrabBody, targetPos);
         Body.setVelocity(this.pausedGrabBody, { x: 0, y: 0 });
 
-        // Move fixed world pins/axles attached to this body along with it
+        // Move fixed world pins/bolts attached to this body along with it
         if (dx !== 0 || dy !== 0) {
           for (const c of Composite.allConstraints(this.engine.world)) {
-            if (
-              (c.sb?.kind === 'pin' || c.sb?.kind === 'motorPin') &&
-              !c.bodyA &&
-              c.bodyB === this.pausedGrabBody
-            ) {
+            const k = c.sb?.kind;
+            if (k !== 'pin' && k !== 'motorPin' && k !== 'bolt' && k !== 'boltAux') continue;
+            if (!c.bodyA && c.bodyB === this.pausedGrabBody) {
               c.pointA.x += dx;
               c.pointA.y += dy;
+            } else if (!c.bodyB && c.bodyA === this.pausedGrabBody) {
+              c.pointB.x += dx;
+              c.pointB.y += dy;
             }
           }
+        }
+      } else if (this.activeTool === 'grab' && !this.isPointerDown) {
+        const overRot = Boolean(this._isPointOnRotateHandle(worldPt));
+        if (overRot !== this.rotateHandleHovered) {
+          this.rotateHandleHovered = overRot;
+          this.canvas.style.cursor = overRot ? 'grab' : 'default';
         }
       }
     });
 
     const endPointer = () => {
+      if (this.rotatingSelection) {
+        const rot = this.rotatingSelection;
+        this.rotatingSelection = null;
+        this.rotateHandleHovered = false;
+        this.canvas.style.cursor = this.activeTool === 'grab' ? 'default' : 'crosshair';
+        if (Math.abs(rot.lastDelta) > 0.002) {
+          this.history.push(rot.undoSnapshot);
+          if (this.paused) this.editedWhilePaused = true;
+          this._syncHistoryButtons();
+        }
+        this._renderInspector();
+      }
       if (this.boxSelectStart) {
         const inside = this._queryBodiesInRect(this.boxSelectStart, this.boxSelectEnd || this.mouseWorld);
         this.selectBodies(inside);
@@ -3698,10 +4021,23 @@ class KineticLabApp {
         };
         if (unique.length >= 2) {
           this.pushUndoCheckpoint();
-          createPinConstraint(this.engine.world, unique[0], p, unique[1], p, pinOpts);
+          const [b0, b1] = unique;
+          // If pinning an existing world-pinned gear onto another object, release its old world pin automatically!
+          let detachedGear = null;
+          if (b0.sb?.kind === 'gear' && b1.sb?.kind !== 'gear') {
+            if (this._detachWorldPinsOnBody(b0) > 0) detachedGear = b0;
+          } else if (b1.sb?.kind === 'gear' && b0.sb?.kind !== 'gear') {
+            if (this._detachWorldPinsOnBody(b1) > 0) detachedGear = b1;
+          }
+          createPinConstraint(this.engine.world, b0, p, b1, p, pinOpts);
           this.sound.playAttach();
           this.vfx.spawnRing(p.x, p.y, '#e2e8f0', 28);
-          this.showToast('2物体を軸ピンで結合（干渉回避 ON）');
+          this.showToast(
+            detachedGear
+              ? `${detachedGear.sb.label}の空間固定を解除して物体へ軸ピン結合しました`
+              : '2物体を軸ピンで結合（干渉回避 ON）'
+          );
+          this._renderInspector();
         } else if (unique.length === 1 && !unique[0].isStatic) {
           this.pushUndoCheckpoint();
           createPinConstraint(this.engine.world, null, p, unique[0], p, pinOpts);
@@ -3726,10 +4062,16 @@ class KineticLabApp {
             setBodyStaticSafe(b1, false);
             autoUnfroze = b1;
           }
+          // Release old world pin if bolting an existing gear onto another body
+          if (b0.sb?.kind === 'gear' && b1.sb?.kind !== 'gear') {
+            this._detachWorldPinsOnBody(b0);
+          } else if (b1.sb?.kind === 'gear' && b0.sb?.kind !== 'gear') {
+            this._detachWorldPinsOnBody(b1);
+          }
           // Share negative collision group (e.g. car chassis) so bolted weapons never clip wheels
-          if (b0.collisionFilter?.group < 0 && (!b1.collisionFilter?.group || b1.collisionFilter.group === 0)) {
+          if (b0.collisionFilter?.group < 0 && (!b1.collisionFilter?.group || b1.collisionFilter.group === 0) && b1.sb?.kind !== 'gear') {
             b1.collisionFilter.group = b0.collisionFilter.group;
-          } else if (b1.collisionFilter?.group < 0 && (!b0.collisionFilter?.group || b0.collisionFilter.group === 0)) {
+          } else if (b1.collisionFilter?.group < 0 && (!b0.collisionFilter?.group || b0.collisionFilter.group === 0) && b0.sb?.kind !== 'gear') {
             b0.collisionFilter.group = b1.collisionFilter.group;
           }
           createBoltConstraint(this.engine.world, b0, p, b1, p, boltOpts);
@@ -3830,10 +4172,19 @@ class KineticLabApp {
         this.dragStartBody = g;
         return;
       }
-      if (tool === 'thruster' || tool === 'spawner' || tool === 'laser' || tool === 'thermal') {
-        const host = this._queryBodyAt(pt, false);
+      if (tool === 'gear') {
+        const { host, startPt } = this._findGearMountHost(pt);
         this.mountHostBody = host;
-        this.dragStartWorld = host ? { x: pt.x, y: pt.y } : this._snapPt(pt);
+        this.dragStartWorld = startPt;
+        this.dragStartBody = host;
+        return;
+      }
+      if (tool === 'thruster' || tool === 'spawner' || tool === 'laser' || tool === 'thermal') {
+        const snapped = this._snapPt(pt);
+        const hostSnap = this.snapEnabled ? this._queryBodyAt(snapped, false) : null;
+        const host = hostSnap || this._queryBodyAt(pt, false);
+        this.mountHostBody = host;
+        this.dragStartWorld = hostSnap ? snapped : host ? { x: pt.x, y: pt.y } : snapped;
         this.dragStartBody = host;
         return;
       }
@@ -3936,26 +4287,48 @@ class KineticLabApp {
     if (tool === 'wood' || tool === 'ice' || tool === 'metal' || tool === 'glass') {
       this.pushUndoCheckpoint();
       const isDrag = Math.abs(dx) > 14 || Math.abs(dy) > 14;
-      const cx = isDrag ? (start.x + pt.x) / 2 : start.x;
-      const cy = isDrag ? (start.y + pt.y) / 2 : start.y;
       const matOpts = {
         isStatic: this.toolOpts.materialStatic,
         restitution: this.toolOpts.materialRestitution,
       };
+      const snap = this.snapEnabled;
+      let w, h;
+      if (isDrag) {
+        w = snap ? Math.max(GRID_STEP, Math.abs(dx)) : Math.abs(dx);
+        h = snap ? Math.max(GRID_STEP, Math.abs(dy)) : Math.abs(dy);
+      } else if (tool === 'wood') {
+        w = snap ? 50 : 52;
+        h = snap ? 50 : 52;
+      } else if (tool === 'ice') {
+        w = snap ? 50 : 64;
+        h = snap ? 50 : 52;
+      } else if (tool === 'metal') {
+        w = snap ? 75 : 64;
+        h = snap ? 50 : 44;
+      } else {
+        w = this.toolOpts.glassOrient === 'horizontal' ? (snap ? 100 : 110) : (snap ? 25 : 20);
+        h = this.toolOpts.glassOrient === 'horizontal' ? (snap ? 25 : 20) : (snap ? 100 : 100);
+      }
+      let cx = isDrag ? (start.x + pt.x) / 2 : start.x;
+      let cy = isDrag ? (start.y + pt.y) / 2 : start.y;
+      if (snap && !isDrag) {
+        // Align single-click box bottom-left edge directly onto the visible 25px grid!
+        const bl = this._snapPt({ x: start.x - w * 0.5, y: start.y + h * 0.5 });
+        cx = bl.x + w * 0.5;
+        cy = bl.y - h * 0.5;
+      }
       let created;
       if (tool === 'wood') {
-        created = createWoodBox(cx, cy, isDrag ? Math.abs(dx) : 52, isDrag ? Math.abs(dy) : 52, matOpts);
+        created = createWoodBox(cx, cy, w, h, matOpts);
       } else if (tool === 'ice') {
-        created = createIceBlock(cx, cy, isDrag ? Math.abs(dx) : 64, isDrag ? Math.abs(dy) : 52, {
+        created = createIceBlock(cx, cy, w, h, {
           isStatic: this.toolOpts.materialStatic,
           temp: this.toolOpts.iceTemp,
         });
       } else if (tool === 'metal') {
-        created = createMetalBlock(cx, cy, isDrag ? Math.abs(dx) : 64, isDrag ? Math.abs(dy) : 44, matOpts);
+        created = createMetalBlock(cx, cy, w, h, matOpts);
       } else {
-        const defW = this.toolOpts.glassOrient === 'horizontal' ? 110 : 20;
-        const defH = this.toolOpts.glassOrient === 'horizontal' ? 20 : 100;
-        created = createGlassPane(cx, cy, isDrag ? Math.abs(dx) : defW, isDrag ? Math.abs(dy) : defH, matOpts);
+        created = createGlassPane(cx, cy, w, h, matOpts);
       }
       Composite.add(this.engine.world, created);
       this.sound.playSpawn();
@@ -3972,6 +4345,7 @@ class KineticLabApp {
           this.engine.world,
           createSuperBall(start.x, start.y, r, { restitution: this.toolOpts.ballRestitution })
         );
+        this.sound.playSpawn();
       } else if (tool === 'metalBall') {
         const r = isDrag ? Math.max(10, Math.min(400, dist)) : 26;
         Composite.add(
@@ -3981,38 +4355,75 @@ class KineticLabApp {
             temp: this.toolOpts.metalBallTemp,
           })
         );
+        this.sound.playSpawn();
       } else {
-        // Constant-module gear up to 100 teeth (~R=455px)!
-        if (isDrag) {
-          const r = Math.max(24, Math.min(455, dist));
-          createGear(this.engine.world, start.x, start.y, r, null, this.toolOpts.gearSpeed);
+        // Constant-module gear up to 100 teeth (~R=455px), mountable onto any other body!
+        const host =
+          this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
+        const res = isDrag
+          ? createGear(
+              this.engine.world,
+              start.x,
+              start.y,
+              Math.max(24, Math.min(455, dist)),
+              null,
+              this.toolOpts.gearSpeed,
+              { hostBody: host }
+            )
+          : createGear(
+              this.engine.world,
+              start.x,
+              start.y,
+              48,
+              this.toolOpts.gearTeeth,
+              this.toolOpts.gearSpeed,
+              { hostBody: host }
+            );
+        if (res.hostBody) {
+          this.sound.playAttach();
+          this.showToast(
+            `${res.body.sb.label} を ${res.hostBody.sb?.label || '物体'} に軸ピン取付しました`
+          );
         } else {
-          createGear(this.engine.world, start.x, start.y, 48, this.toolOpts.gearTeeth, this.toolOpts.gearSpeed);
+          this.sound.playSpawn();
         }
       }
-      this.sound.playSpawn();
       this.vfx.spawnRing(start.x, start.y, '#38bdf8', 28);
       return;
     }
 
     if (tool === 'wall') {
       this.pushUndoCheckpoint();
+      const snap = this.snapEnabled;
       const len = dist > 18 ? dist : 150;
-      const cx = dist > 18 ? (start.x + pt.x) / 2 : start.x;
-      const cy = dist > 18 ? (start.y + pt.y) / 2 : start.y;
-      Composite.add(this.engine.world, createWall(cx, cy, len, 22, angle));
+      const h = snap ? 25 : 22;
+      let cx = dist > 18 ? (start.x + pt.x) / 2 : start.x;
+      let cy = dist > 18 ? (start.y + pt.y) / 2 : start.y;
+      if (snap && dist <= 18) {
+        const bl = this._snapPt({ x: start.x - len * 0.5, y: start.y + h * 0.5 });
+        cx = bl.x + len * 0.5;
+        cy = bl.y - h * 0.5;
+      }
+      Composite.add(this.engine.world, createWall(cx, cy, len, h, angle));
       this.sound.playSpawn();
       return;
     }
 
     if (tool === 'conveyor') {
       this.pushUndoCheckpoint();
-      const len = dist > 24 ? dist : 220;
-      const cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
-      const cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
+      const snap = this.snapEnabled;
+      const len = dist > 24 ? dist : snap ? 200 : 220;
+      const h = snap ? 25 : 24;
+      let cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
+      let cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
+      if (snap && dist <= 24) {
+        const bl = this._snapPt({ x: start.x - len * 0.5, y: start.y + h * 0.5 });
+        cx = bl.x + len * 0.5;
+        cy = bl.y - h * 0.5;
+      }
       Composite.add(
         this.engine.world,
-        createConveyor(cx, cy, len, 24, angle, this.toolOpts.conveyorSpeed)
+        createConveyor(cx, cy, len, h, angle, this.toolOpts.conveyorSpeed)
       );
       this.sound.playSpawn();
       return;
@@ -4020,12 +4431,19 @@ class KineticLabApp {
 
     if (tool === 'bouncer') {
       this.pushUndoCheckpoint();
-      const len = dist > 24 ? dist : 120;
-      const cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
-      const cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
+      const snap = this.snapEnabled;
+      const len = dist > 24 ? dist : snap ? 125 : 120;
+      const h = snap ? 25 : 22;
+      let cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
+      let cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
+      if (snap && dist <= 24) {
+        const bl = this._snapPt({ x: start.x - len * 0.5, y: start.y + h * 0.5 });
+        cx = bl.x + len * 0.5;
+        cy = bl.y - h * 0.5;
+      }
       Composite.add(
         this.engine.world,
-        createBouncer(cx, cy, len, 22, angle, this.toolOpts.bouncerStrength)
+        createBouncer(cx, cy, len, h, angle, this.toolOpts.bouncerStrength)
       );
       this.sound.playSpawn();
       this.vfx.spawnRing(cx, cy, '#34d399', 36);
@@ -4034,12 +4452,19 @@ class KineticLabApp {
 
     if (tool === 'void') {
       this.pushUndoCheckpoint();
-      const len = dist > 24 ? dist : 130;
-      const cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
-      const cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
+      const snap = this.snapEnabled;
+      const len = dist > 24 ? dist : snap ? 125 : 130;
+      const h = snap ? 25 : 24;
+      let cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
+      let cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
+      if (snap && dist <= 24) {
+        const bl = this._snapPt({ x: start.x - len * 0.5, y: start.y + h * 0.5 });
+        cx = bl.x + len * 0.5;
+        cy = bl.y - h * 0.5;
+      }
       Composite.add(
         this.engine.world,
-        createVoidBlock(cx, cy, len, 24, angle, this.toolOpts.voidFilterMode)
+        createVoidBlock(cx, cy, len, h, angle, this.toolOpts.voidFilterMode)
       );
       this.sound.playSpawn();
       this.vfx.spawnRing(cx, cy, '#f43f5e', 34);
@@ -4144,10 +4569,18 @@ class KineticLabApp {
       case 'domino':
         Composite.add(world, createDomino(pt.x, pt.y));
         break;
-      case 'tnt':
+      case 'tnt': {
+        const tntSz = this.snapEnabled && this.toolOpts.tntSize === 48 ? 50 : this.toolOpts.tntSize;
+        let tx = pt.x;
+        let ty = pt.y;
+        if (this.snapEnabled) {
+          const bl = this._snapPt({ x: pt.x - tntSz * 0.5, y: pt.y + tntSz * 0.5 });
+          tx = bl.x + tntSz * 0.5;
+          ty = bl.y - tntSz * 0.5;
+        }
         Composite.add(
           world,
-          createTNT(pt.x, pt.y, this.toolOpts.tntSize, {
+          createTNT(tx, ty, tntSz, {
             power: this.toolOpts.tntPower,
             radius: this.toolOpts.tntRadius,
             keyActivate: this.toolOpts.tntKey,
@@ -4155,6 +4588,7 @@ class KineticLabApp {
         );
         this._renderControlsHUD();
         break;
+      }
       case 'bomb':
         Composite.add(
           world,
@@ -4299,12 +4733,14 @@ class KineticLabApp {
       beltToothed: this.toolOpts.beltToothed,
       mountHostBody:
         this.isPointerDown &&
-        (this.activeTool === 'thruster' ||
+        (this.activeTool === 'gear' ||
+          this.activeTool === 'thruster' ||
           this.activeTool === 'spawner' ||
           this.activeTool === 'laser' ||
           this.activeTool === 'thermal')
           ? this.mountHostBody
           : null,
+      rotateGizmo: this._computeRotateGizmo(),
       dragPreview:
         this.isPointerDown && this.dragStartWorld
           ? { start: this.dragStartWorld, end: constrainedRes.pt, tool: this.activeTool }
@@ -4318,6 +4754,13 @@ class KineticLabApp {
   _syncLiveVelocityReadout() {
     const b = this.selectedBody;
     if (!b || b.sb?._removed) return;
+    const angSlider = document.querySelector('#insp-body input[data-angle-slider="1"]');
+    const angReadout = document.querySelector('#insp-body span[data-angle-readout="1"]');
+    if (angSlider && document.activeElement !== angSlider) {
+      const deg = this._normalizeAngleDeg(b.angle);
+      angSlider.value = deg;
+      if (angReadout) angReadout.textContent = `${deg}°`;
+    }
     if (!b.isStatic && !b.isSensor) {
       const vxEl = document.querySelector('#insp-body input[data-vel-key="vx"]');
       const vyEl = document.querySelector('#insp-body input[data-vel-key="vy"]');

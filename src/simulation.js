@@ -388,18 +388,24 @@ export class SandboxSimulation {
     }
   }
 
-  hasActiveAxleConstraint(body) {
-    if (!body) return false;
+  getAxleMountInfo(body) {
+    if (!body) return null;
     for (const c of Composite.allConstraints(this.world)) {
+      if (c._sbRemoved) continue;
       const k = c.sb?.kind;
       if (
         (k === 'pin' || k === 'motorPin' || k === 'suspension') &&
         (c.bodyA === body || c.bodyB === body)
       ) {
-        return true;
+        const host = c.bodyA === body ? c.bodyB || null : c.bodyA || null;
+        return { constraint: c, host };
       }
     }
-    return false;
+    return null;
+  }
+
+  hasActiveAxleConstraint(body) {
+    return Boolean(this.getAxleMountInfo(body));
   }
 
   removeConstraintSafely(c) {
@@ -521,26 +527,38 @@ export class SandboxSimulation {
         sb.beltOffset = (sb.beltOffset + effSpeed * dt * 26) % 28;
       }
 
-      // Motorized axles & rotational brakes (supports key-bound Forward / Reverse / Brake!)
+      // Motorized axles & rotational brakes (supports key-bound Forward / Reverse / Brake
+      // and relative angular drive when mounted onto a moving/rotating host body!)
       const hasMotorKeys = Boolean(sb.keyForward || sb.keyReverse || sb.keyBrake);
       if ((sb.motorRadPerSec || sb.motorBrake || hasMotorKeys) && !body.isStatic) {
-        if (this.hasActiveAxleConstraint(body)) {
+        const axle = this.getAxleMountInfo(body);
+        if (axle) {
+          const hostOmega = axle.host && !axle.host.isStatic ? axle.host.angularVelocity : 0;
           const keyBraking = Boolean(sb.keyBrake && this.activeKeys.has(sb.keyBrake));
           if (sb.motorBrake || keyBraking) {
-            Body.setAngularVelocity(body, body.angularVelocity * 0.72);
+            Body.setAngularVelocity(
+              body,
+              body.angularVelocity + (hostOmega - body.angularVelocity) * 0.28
+            );
           } else if (sb.keyForward || sb.keyReverse) {
             const fwd = sb.keyForward && this.activeKeys.has(sb.keyForward);
             const rev = sb.keyReverse && this.activeKeys.has(sb.keyReverse);
             const mag = Math.abs(sb.motorRadPerSec) || 8.0;
             if (fwd && !rev) {
-              const targetOmega = mag * dt;
-              Body.setAngularVelocity(body, body.angularVelocity + (targetOmega - body.angularVelocity) * 0.24);
+              const targetOmega = hostOmega + mag * dt;
+              Body.setAngularVelocity(
+                body,
+                body.angularVelocity + (targetOmega - body.angularVelocity) * 0.24
+              );
             } else if (rev && !fwd) {
-              const targetOmega = -mag * dt;
-              Body.setAngularVelocity(body, body.angularVelocity + (targetOmega - body.angularVelocity) * 0.24);
+              const targetOmega = hostOmega - mag * dt;
+              Body.setAngularVelocity(
+                body,
+                body.angularVelocity + (targetOmega - body.angularVelocity) * 0.24
+              );
             }
           } else if (sb.motorRadPerSec) {
-            const targetOmega = sb.motorRadPerSec * dt;
+            const targetOmega = hostOmega + sb.motorRadPerSec * dt;
             const diff = targetOmega - body.angularVelocity;
             Body.setAngularVelocity(body, body.angularVelocity + diff * 0.22);
           }
