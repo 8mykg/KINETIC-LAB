@@ -50,6 +50,11 @@ import {
   createPiston,
   createLamp,
   createFan,
+  resizeFanWidth,
+  addCustomNoCollidePair,
+  removeCustomNoCollidePair,
+  hasCustomNoCollidePair,
+  clearCustomNoCollideForBody,
   createRagdoll,
   createCar,
   createWall,
@@ -67,11 +72,12 @@ const { Engine, Composite, Body, Constraint, Query } = window.Matter;
 const TOOLS = [
   // Interact & Constraints
   { id: 'grab', cat: 'interact', name: '選択 / 掴む', hint: 'クリック選択・回転ハンドルで角度調整（Shiftで15°）・空白ドラッグ視点移動・Shift+ドラッグ範囲選択' },
-  { id: 'boom', cat: 'interact', name: 'クリック爆破', hint: 'クリック位置に衝撃波と爆風を発生' },
-  { id: 'pin', cat: 'interact', name: '軸ピン', hint: '回転軸で固定 / 2物体を蝶番結合（電動モーター軸・負荷破損設定可・ドラッグで視点移動）' },
+  { id: 'boom', cat: 'interact', name: '爆破 / 力場', hint: 'クリックで衝撃波爆破 / モード切替で長押し引力・斥力カーソルフォースフィールド' },
+  { id: 'pin', cat: 'interact', name: '軸ピン', hint: '回転軸で固定 / 2物体を蝶番結合（電動モーター軸・トルク・負荷破損設定可・ドラッグで視点移動）' },
   { id: 'bolt', cat: 'interact', name: 'ボルト', hint: '回転しないようガッチリ剛結固定（回らない版軸ピン・ドラッグで視点移動）' },
   { id: 'spring', cat: 'interact', name: 'バネ', hint: '2点間をドラッグして正確な固定位置に伸縮バネを接続' },
   { id: 'rope', cat: 'interact', name: 'ロープ', hint: '2点間をドラッグして物理ロープを張る（強張力や右クリックで千切れる）' },
+  { id: 'noCollide', cat: 'interact', name: '干渉回避', hint: '2物体間をドラッグして個別に衝突無効化（普段は完全非表示・無限長・再ドラッグで解除）' },
   { id: 'erase', cat: 'interact', name: '消しゴム', hint: 'クリックまたはドラッグで物体・制約を削除（右クリックでも削除可）' },
 
   // Materials (drag-to-size supported on boxes/glass/balls/walls; water pours on drag)
@@ -112,7 +118,7 @@ const TOOLS = [
   { id: 'electromagnet', cat: 'electric', name: '電磁石', hint: 'クリックで配置・ドラッグで視点移動（通電で金属・溶融鉄を吸引/反発・物体上クリックでボルト取付）' },
   { id: 'piston', cat: 'electric', name: '電動ピストン', hint: 'ドラッグで伸縮方向を指定（通電で伸長・物体上からドラッグで自動ボルト取付・Shiftで15°）' },
   { id: 'lamp', cat: 'electric', name: 'ランプ / 電熱', hint: 'クリックで配置・ドラッグで視点移動（LED発光表示 / 電熱コイルによるジュール加熱）' },
-  { id: 'fan', cat: 'electric', name: '送風機', hint: 'ドラッグで風向を指定（送風/吸引・物体上ドラッグでボルト取付・配線で電気制御・Shiftで15°）' },
+  { id: 'fan', cat: 'electric', name: '送風機', hint: 'ドラッグで風向を指定（送風幅連動・貫通ダクト＆裏側吸引・物体上ドラッグでボルト取付・配線で電気制御）' },
 ];
 
 const GRAVITY_PRESETS = [
@@ -127,6 +133,7 @@ const GRAVITY_PRESETS = [
 const DRAG_TOOLS = new Set([
   'spring',
   'rope',
+  'noCollide',
   'wire',
   'wood',
   'ice',
@@ -257,6 +264,7 @@ class KineticLabApp {
       thermalMode: 'burner', // 'burner' | 'cooler'
       thermalPower: 1.3,
       thermalKey: '',
+      boomMode: 'blast', // 'blast' | 'attract' | 'repel'
       boomPower: 1.2,
       boomRadius: 230,
       mineArmDelay: 0.45,
@@ -272,9 +280,9 @@ class KineticLabApp {
       metalBallRestitution: 0.22,
       metalBallTemp: 20,
       glassOrient: 'vertical',
-      // Water
+      // Water (unified 6px particle size)
       waterRate: 4,
-      waterRadius: 7,
+      waterRadius: 6,
       // Constraints & Gizmos
       springStiffness: 0.045,
       springDamping: 0.035,
@@ -284,6 +292,7 @@ class KineticLabApp {
       pinBreakStrength: 1.6,
       pinMotorMode: 'off', // 'off' | 'electric' | 'always'
       pinMotorSpeed: 4.5,
+      pinMotorTorque: 1.0,
       boltBreakable: false,
       boltBreakStrength: 1.6,
       ropeStyle: 'chain', // 'chain' (draping multi-link) | 'wire' (straight tension line)
@@ -294,6 +303,7 @@ class KineticLabApp {
       beltStrength: 'normal', // 'weak' | 'normal' | 'strong'
       gearMountType: 'pin', // 'pin' | 'generator' | 'bolt' | 'none'
       gearSpeed: 3.2,
+      gearTorque: 1.0,
       gearTeeth: 12,
       // Electricity & Circuits
       batteryMode: 'battery', // 'battery' | 'storage' | 'generator'
@@ -315,6 +325,8 @@ class KineticLabApp {
       fanMode: 'blow', // 'blow' | 'suck'
       fanPower: 900,
       fanRange: 380,
+      fanWidth: 88,
+      fanPassThrough: true,
       fanKey: '',
       conveyorSpeed: 5.0,
       bouncerStrength: 18,
@@ -1540,9 +1552,27 @@ class KineticLabApp {
         this._renderSubOptions();
       });
     } else if (t === 'boom') {
-      addRange('威力', 0.4, 3.0, 0.1, this.toolOpts.boomPower, (v) => `${v.toFixed(1)}x`, (v) => {
-        this.toolOpts.boomPower = v;
-      });
+      addChips(
+        'モード',
+        [
+          { val: 'blast', label: '爆破' },
+          { val: 'attract', label: '引力 (長押し)' },
+          { val: 'repel', label: '斥力 (長押し)' },
+        ],
+        this.toolOpts.boomMode,
+        (v) => (this.toolOpts.boomMode = v)
+      );
+      addRange(
+        this.toolOpts.boomMode === 'blast' ? '威力' : '強さ',
+        0.4,
+        3.0,
+        0.1,
+        this.toolOpts.boomPower,
+        (v) => `${v.toFixed(1)}x`,
+        (v) => {
+          this.toolOpts.boomPower = v;
+        }
+      );
       addRange('範囲', 80, 600, 10, this.toolOpts.boomRadius, (v) => `${Math.round(v)}px`, (v) => {
         this.toolOpts.boomRadius = v;
       });
@@ -1566,16 +1596,6 @@ class KineticLabApp {
         ],
         this.toolOpts.waterRate,
         (v) => (this.toolOpts.waterRate = v)
-      );
-      addChips(
-        '粒子サイズ',
-        [
-          { val: 6, label: '6px' },
-          { val: 7, label: '7px' },
-          { val: 9, label: '9px' },
-        ],
-        this.toolOpts.waterRadius,
-        (v) => (this.toolOpts.waterRadius = v)
       );
     } else if (t === 'wood' || t === 'ice' || t === 'metal' || t === 'glass') {
       addToggle('固定 (Static)', this.toolOpts.materialStatic, (v) => {
@@ -1636,14 +1656,17 @@ class KineticLabApp {
         (v) => (this.toolOpts.pinMotorMode = v)
       );
       if (this.toolOpts.pinMotorMode !== 'off') {
-        addRange('回転速度', -24, 24, 0.5, this.toolOpts.pinMotorSpeed, (v) => `${v.toFixed(1)}`, (v) => {
+        addRange('回転速度', -60, 60, 0.5, this.toolOpts.pinMotorSpeed, (v) => `${v.toFixed(1)}`, (v) => {
           this.toolOpts.pinMotorSpeed = v;
+        });
+        addRange('トルク', 0.1, 5.0, 0.1, this.toolOpts.pinMotorTorque, (v) => `${v.toFixed(1)}x`, (v) => {
+          this.toolOpts.pinMotorTorque = v;
         });
         addChips(
           '',
           [
-            { val: -6.0, label: '逆転' },
-            { val: 6.0, label: '正転' },
+            { val: -12.0, label: '逆転' },
+            { val: 12.0, label: '正転' },
           ],
           this.toolOpts.pinMotorSpeed,
           (v) => (this.toolOpts.pinMotorSpeed = v)
@@ -1742,8 +1765,11 @@ class KineticLabApp {
         this.toolOpts.gearTeeth = v;
       });
       if (this.toolOpts.gearMountType === 'pin') {
-        addRange('回転速度', -12, 12, 0.5, this.toolOpts.gearSpeed, (v) => `${v.toFixed(1)}`, (v) => {
+        addRange('回転速度', -60, 60, 0.5, this.toolOpts.gearSpeed, (v) => `${v.toFixed(1)}`, (v) => {
           this.toolOpts.gearSpeed = v;
+        });
+        addRange('トルク', 0.1, 5.0, 0.1, this.toolOpts.gearTorque, (v) => `${v.toFixed(1)}x`, (v) => {
+          this.toolOpts.gearTorque = v;
         });
         addChips(
           '',
@@ -1751,6 +1777,7 @@ class KineticLabApp {
             { val: -3.2, label: '逆転' },
             { val: 0, label: 'フリー軸' },
             { val: 3.2, label: '正転' },
+            { val: 24, label: '高速' },
           ],
           this.toolOpts.gearSpeed,
           (v) => (this.toolOpts.gearSpeed = v)
@@ -1860,7 +1887,7 @@ class KineticLabApp {
           (v) => (this.toolOpts.carDir = v)
         );
       }
-      addRange('速度', 4, 24, 1, this.toolOpts.carSpeed, (v) => `${v}`, (v) => {
+      addRange('速度', 4, 60, 1, this.toolOpts.carSpeed, (v) => `${v}`, (v) => {
         this.toolOpts.carSpeed = v;
       });
     } else if (t === 'blackhole') {
@@ -2015,6 +2042,12 @@ class KineticLabApp {
       });
       addRange('到達距離', 160, 620, 20, this.toolOpts.fanRange, (v) => `${Math.round(v)}px`, (v) => {
         this.toolOpts.fanRange = v;
+      });
+      addRange('ダクト幅', 48, 180, 8, this.toolOpts.fanWidth, (v) => `${Math.round(v)}px`, (v) => {
+        this.toolOpts.fanWidth = v;
+      });
+      addToggle('貫通ダクト', this.toolOpts.fanPassThrough, (v) => {
+        this.toolOpts.fanPassThrough = v;
       });
       addKey('作動キー', this.toolOpts.fanKey, (v) => {
         this.toolOpts.fanKey = v;
@@ -2255,13 +2288,24 @@ class KineticLabApp {
       if (targetBody?.sb) {
         addRangeRow(
           '軸モーター速度',
-          -25,
-          25,
+          -60,
+          60,
           0.5,
           targetBody.sb.motorRadPerSec || 0,
           (v) => `${v.toFixed(1)} rad/s`,
           (v) => {
             targetBody.sb.motorRadPerSec = v;
+          }
+        );
+        addRangeRow(
+          'モータートルク',
+          0.1,
+          5.0,
+          0.1,
+          targetBody.sb.motorTorque ?? 1.0,
+          (v) => `${v.toFixed(1)}x`,
+          (v) => {
+            targetBody.sb.motorTorque = v;
           }
         );
         addToggleRow('通電時のみ作動 (電気モーター)', Boolean(targetBody.sb.electricControlled), (next) => {
@@ -2566,6 +2610,9 @@ class KineticLabApp {
       layerRow.appendChild(lGrp);
       container.appendChild(layerRow);
 
+      // Batch Render Z-Order (front/back layering)
+      this._appendZOrderControl(container, list);
+
       // Batch Key Controls for groups containing wheels/gears or thrusters (e.g. Cars / Rockets!)
       const driveBodies = list.filter((b) => b.sb?.kind === 'wheel' || b.sb?.kind === 'gear');
       const thrusterBodies = list.filter((b) => b.sb?.kind === 'thruster');
@@ -2602,10 +2649,17 @@ class KineticLabApp {
         if (driveBodies.length > 0) {
           const avgSpd =
             driveBodies.reduce((s, b) => s + Math.abs(b.sb.motorRadPerSec || 0), 0) / driveBodies.length;
-          addBatchRange('一括 モーター速度', 0, 24, 0.5, avgSpd || 12, (v) => `${v.toFixed(1)}`, (v) => {
+          addBatchRange('一括 モーター速度', 0, 60, 0.5, avgSpd || 12, (v) => `${v.toFixed(1)}`, (v) => {
             for (const d of driveBodies) {
               const sign = d.sb.motorRadPerSec < 0 && !d.sb.keyForward && !d.sb.keyReverse ? -1 : 1;
               d.sb.motorRadPerSec = sign * v;
+            }
+          });
+          const avgTrq =
+            driveBodies.reduce((s, b) => s + (b.sb.motorTorque ?? 1.0), 0) / driveBodies.length;
+          addBatchRange('一括 トルク', 0.1, 5.0, 0.1, avgTrq, (v) => `${v.toFixed(1)}x`, (v) => {
+            for (const d of driveBodies) {
+              d.sb.motorTorque = v;
             }
           });
           addBatchKey('前進 / 正転', driveBodies, 'keyForward');
@@ -2826,6 +2880,29 @@ class KineticLabApp {
       container.appendChild(layerRow);
     }
 
+    // Render Z-Order (front / back layering)
+    this._appendZOrderControl(container, [body]);
+
+    // Individual invisible No-Collide Links readout & clear button (when present)
+    if (Array.isArray(sb.customIgnoreIds) && sb.customIgnoreIds.length > 0) {
+      const ncRow = document.createElement('div');
+      ncRow.className = 'insp-row-inline';
+      ncRow.innerHTML = `<span class="insp-label">干渉回避リンク (${sb.customIgnoreIds.length}件)</span>`;
+      const ncBtn = document.createElement('button');
+      ncBtn.type = 'button';
+      ncBtn.className = 'insp-toggle';
+      ncBtn.textContent = '全解除';
+      ncBtn.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        clearCustomNoCollideForBody(this.engine.world, body);
+        this.showToast('干渉回避リンクをすべて解除しました');
+        this._renderInspector();
+      });
+      ncRow.appendChild(ncBtn);
+      container.appendChild(ncRow);
+    }
+
     // Direct Velocity X / Y (px/s) & Angular Velocity (rad/s) display & editor for dynamic bodies
     if (!body.isStatic && !body.isSensor) {
       const velWrap = document.createElement('div');
@@ -2993,13 +3070,24 @@ class KineticLabApp {
     if (sb.kind === 'wheel' || hasAxlePin) {
       addRangeRow(
         '軸モーター速度',
-        -24,
-        24,
+        -60,
+        60,
         0.5,
         sb.motorRadPerSec || 0,
         (v) => `${v.toFixed(1)} rad/s`,
         (v) => {
           sb.motorRadPerSec = v;
+        }
+      );
+      addRangeRow(
+        'モータートルク',
+        0.1,
+        5.0,
+        0.1,
+        sb.motorTorque ?? 1.0,
+        (v) => `${v.toFixed(1)}x`,
+        (v) => {
+          sb.motorTorque = v;
         }
       );
       addToggleRow('軸ブレーキ', Boolean(sb.motorBrake), (next) => {
@@ -3666,8 +3754,12 @@ class KineticLabApp {
       addRangeRow('到達距離', 120, 680, 20, sb.fanRange ?? 380, (v) => `${Math.round(v)}px`, (v) => {
         sb.fanRange = v;
       });
-      addRangeRow('送風幅', 48, 180, 8, sb.fanWidth ?? 96, (v) => `${Math.round(v)}px`, (v) => {
-        sb.fanWidth = v;
+      addRangeRow('ダクト幅 (送風幅)', 48, 180, 8, sb.h ?? sb.fanWidth ?? 84, (v) => `${Math.round(v)}px`, (v) => {
+        resizeFanWidth(body, v);
+      });
+      addToggleRow('貫通ダクト (すり抜け)', Boolean(body.isSensor), (next) => {
+        sb.fanPassThrough = next;
+        body.isSensor = next;
       });
       if (!sb.electricControlled && !sb.keyActivate) {
         addToggleRow('送風 ON/OFF', sb.fanActive !== false, (next) => {
@@ -3680,6 +3772,88 @@ class KineticLabApp {
         });
       }
     }
+  }
+
+  _getWorldZBounds() {
+    let minZ = 0;
+    let maxZ = 0;
+    for (const b of Composite.allBodies(this.engine.world)) {
+      if (!b.sb || b.sb.isBoundary || b.sb._removed) continue;
+      const z = b.sb.zIndex || 0;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    return { minZ, maxZ };
+  }
+
+  _appendZOrderControl(container, bodies) {
+    if (!bodies || bodies.length === 0) return;
+    const row = document.createElement('div');
+    row.className = 'insp-row-inline';
+    row.innerHTML = '<span class="insp-label">描画順 (前後)</span>';
+    const grp = document.createElement('div');
+    grp.className = 'z-order-group';
+
+    const curZ =
+      bodies.length === 1
+        ? bodies[0].sb?.zIndex || 0
+        : Math.round(bodies.reduce((s, b) => s + (b.sb?.zIndex || 0), 0) / bodies.length);
+    const actions = [
+      [
+        '最背',
+        '最背面へ送る',
+        () => {
+          const { minZ } = this._getWorldZBounds();
+          for (const b of bodies) b.sb.zIndex = minZ - 1;
+        },
+      ],
+      [
+        '-1',
+        '1段後ろへ',
+        () => {
+          for (const b of bodies) b.sb.zIndex = (b.sb.zIndex || 0) - 1;
+        },
+      ],
+      [
+        `Z:${curZ}`,
+        'クリックで Z:0 にリセット',
+        () => {
+          for (const b of bodies) b.sb.zIndex = 0;
+        },
+      ],
+      [
+        '+1',
+        '1段前へ',
+        () => {
+          for (const b of bodies) b.sb.zIndex = (b.sb.zIndex || 0) + 1;
+        },
+      ],
+      [
+        '最前',
+        '最前面へ出す',
+        () => {
+          const { maxZ } = this._getWorldZBounds();
+          for (const b of bodies) b.sb.zIndex = maxZ + 1;
+        },
+      ],
+    ];
+
+    for (const [label, title, fn] of actions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `z-btn${label.startsWith('Z:') ? ' z-val' : ''}`;
+      btn.textContent = label;
+      btn.title = title;
+      btn.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        fn();
+        this._renderInspector();
+      });
+      grp.appendChild(btn);
+    }
+    row.appendChild(grp);
+    container.appendChild(row);
   }
 
   duplicateSelected() {
@@ -4258,8 +4432,21 @@ class KineticLabApp {
     );
     const hits = Query.point(all, point);
     if (!hits.length) return null;
-    const hit = hits[hits.length - 1];
-    return hit.sbParent || hit.parent || hit;
+    // Pick visually topmost body according to zIndex (tie-break by body id)
+    let best = null;
+    let bestZ = -Infinity;
+    let bestId = -Infinity;
+    for (let i = 0; i < hits.length; i++) {
+      const root = hits[i].sbParent || hits[i].parent || hits[i];
+      const z = root.sb?.zIndex || 0;
+      const id = root.sb?.id || 0;
+      if (z > bestZ || (z === bestZ && id >= bestId)) {
+        best = root;
+        bestZ = z;
+        bestId = id;
+      }
+    }
+    return best;
   }
 
   _releaseGrab() {
@@ -4544,9 +4731,13 @@ class KineticLabApp {
         }
       }
 
-      // Single-click tools (TNT, bomb, mine, boom, pin, domino, car, ragdoll, blackhole):
+      // Single-click tools (TNT, bomb, mine, boom[blast], pin, domino, car, ragdoll, blackhole):
       // drag pans camera smoothly; click without dragging triggers the tool at click point!
-      if (PAN_ON_DRAG_TOOLS.has(this.activeTool)) {
+      // Exception: boom in 'attract' / 'repel' mode uses press-and-hold as a live cursor force field!
+      if (
+        PAN_ON_DRAG_TOOLS.has(this.activeTool) &&
+        !(this.activeTool === 'boom' && this.toolOpts.boomMode !== 'blast')
+      ) {
         this._startPan(sx, sy, false, this.activeTool, worldPt);
         return;
       }
@@ -5090,6 +5281,7 @@ class KineticLabApp {
         const applyPinMotor = (target) => {
           if (!target?.sb || target.isStatic || this.toolOpts.pinMotorMode === 'off') return false;
           target.sb.motorRadPerSec = this.toolOpts.pinMotorSpeed;
+          target.sb.motorTorque = this.toolOpts.pinMotorTorque;
           target.sb.electricControlled = this.toolOpts.pinMotorMode === 'electric';
           return true;
         };
@@ -5243,6 +5435,14 @@ class KineticLabApp {
       return;
     }
 
+    if (tool === 'boom' && this.toolOpts.boomMode !== 'blast') {
+      if (this._hasWorldContent()) {
+        this.pushUndoCheckpoint();
+      }
+      this.sound.playClick();
+      return;
+    }
+
     if (tool === 'water') {
       this.pushUndoCheckpoint();
       const spread = 12 + this.toolOpts.waterRate * 2;
@@ -5257,6 +5457,18 @@ class KineticLabApp {
         this.beltStartGear = g;
         this.dragStartWorld = g ? { x: g.position.x, y: g.position.y } : this._snapPt(pt);
         this.dragStartBody = g;
+        return;
+      }
+      if (tool === 'noCollide') {
+        const bodyUnder = this._queryBodyAt(pt, true);
+        if (!bodyUnder || bodyUnder.sb?.isBoundary) {
+          this.dragStartWorld = null;
+          this.dragStartBody = null;
+          this.showToast('干渉回避リンクは物体の上から別の物体へドラッグしてください');
+          return;
+        }
+        this.dragStartWorld = { x: bodyUnder.position.x, y: bodyUnder.position.y };
+        this.dragStartBody = bodyUnder;
         return;
       }
       if (tool === 'wire') {
@@ -5323,6 +5535,28 @@ class KineticLabApp {
     if (!this.dragStartWorld) return;
     const start = this.dragStartWorld;
     const tool = this.activeTool;
+
+    if (tool === 'noCollide') {
+      const startBody = this.dragStartBody;
+      const endBody = this._queryBodyAt(rawPt, true);
+      if (!startBody || !endBody || startBody === endBody || endBody.sb?.isBoundary) return;
+      this.pushUndoCheckpoint();
+      if (hasCustomNoCollidePair(startBody, endBody)) {
+        removeCustomNoCollidePair(this.engine.world, startBody, endBody);
+        this.sound.playSnap();
+        this.vfx.spawnRing(endBody.position.x, endBody.position.y, '#fb7185', 26);
+        this.showToast(`干渉回避リンクを解除: ${startBody.sb.label} ↔ ${endBody.sb.label}`);
+      } else {
+        addCustomNoCollidePair(startBody, endBody);
+        this.sound.playAttach();
+        this.vfx.spawnRing(endBody.position.x, endBody.position.y, '#c084fc', 26);
+        this.showToast(`干渉回避リンク設定: ${startBody.sb.label} ↔ ${endBody.sb.label}（普段は非表示・無限長）`);
+      }
+      if (this.selectedBody === startBody || this.selectedBody === endBody) {
+        this._renderInspector();
+      }
+      return;
+    }
 
     if (tool === 'wire') {
       const startBody = this.dragStartBody;
@@ -5525,7 +5759,12 @@ class KineticLabApp {
             ? this.mountHostBody
             : null;
         const motorSpd = mountType === 'pin' ? this.toolOpts.gearSpeed : 0;
-        const gearOpts = { hostBody: host, mountType, genLoadResist: this.toolOpts.genLoadResist };
+        const gearOpts = {
+          hostBody: host,
+          mountType,
+          motorTorque: this.toolOpts.gearTorque,
+          genLoadResist: this.toolOpts.genLoadResist,
+        };
         const res = isDrag
           ? createGear(
               this.engine.world,
@@ -5769,6 +6008,8 @@ class KineticLabApp {
         fanMode: this.toolOpts.fanMode,
         fanPower: this.toolOpts.fanPower,
         fanRange: this.toolOpts.fanRange,
+        fanWidth: this.toolOpts.fanWidth,
+        fanPassThrough: this.toolOpts.fanPassThrough,
         keyActivate: this.toolOpts.fanKey,
         isStatic: !host,
       });
@@ -6014,6 +6255,20 @@ class KineticLabApp {
       this.accumulator += rawDt * this.timeScale;
       let steps = 0;
       while (this.accumulator >= FIXED_DT && steps < 12) {
+        if (
+          this.isPointerDown &&
+          !this.isPanning &&
+          this.activeTool === 'boom' &&
+          this.toolOpts.boomMode !== 'blast'
+        ) {
+          this.sim.applyCursorForceField(
+            this.mouseWorld,
+            this.toolOpts.boomMode,
+            this.toolOpts.boomRadius,
+            this.toolOpts.boomPower,
+            FIXED_DT
+          );
+        }
         Engine.update(this.engine, FIXED_MS);
         this.sim.update(FIXED_DT);
         this.accumulator -= FIXED_DT;
@@ -6024,9 +6279,21 @@ class KineticLabApp {
       this.sim.computeLaserPreview();
     }
 
+    const noCollideHoverEnd =
+      this.isPointerDown && this.activeTool === 'noCollide' && this.dragStartBody
+        ? this._queryBodyAt(this.mouseWorld, true)
+        : null;
+    const noCollideValidEnd =
+      noCollideHoverEnd && noCollideHoverEnd !== this.dragStartBody && !noCollideHoverEnd.sb?.isBoundary
+        ? noCollideHoverEnd
+        : null;
     const wirePinSnap = this.activeTool === 'wire' ? this._findWirePinTarget(this.mouseWorld) : null;
     const baseEnd =
-      this.activeTool === 'wire' && wirePinSnap
+      this.activeTool === 'noCollide' && noCollideValidEnd
+        ? { x: noCollideValidEnd.position.x, y: noCollideValidEnd.position.y }
+        : this.activeTool === 'noCollide'
+        ? this.mouseWorld
+        : this.activeTool === 'wire' && wirePinSnap
         ? wirePinSnap.pt
         : this.activeTool === 'spring' || this.activeTool === 'rope' || this.activeTool === 'wire'
         ? this._queryBodyAt(this.mouseWorld, this.activeTool === 'wire')
@@ -6050,8 +6317,13 @@ class KineticLabApp {
       thermography: this.thermography,
       thermalMode: this.toolOpts.thermalMode,
       fanMode: this.toolOpts.fanMode,
+      fanWidth: this.toolOpts.fanWidth,
+      fanRange: this.toolOpts.fanRange,
       wirePinSnap,
       wireDragPinTag: Boolean(this.wireStartPort === 'pin' || wirePinSnap),
+      noCollideUnlinkPreview: Boolean(
+        noCollideValidEnd && hasCustomNoCollidePair(this.dragStartBody, noCollideValidEnd)
+      ),
       waterSpread: 12 + this.toolOpts.waterRate * 2,
       grabConstraint: this.grabConstraint,
       hoveredBody: this.hoveredBody,
@@ -6059,7 +6331,14 @@ class KineticLabApp {
       selectedBodies: this.selectedBodies,
       selectedConstraint: this.selectedConstraint,
       selectedWire: this.selectedWire,
+      boomMode: this.toolOpts.boomMode,
       boomRadius: this.toolOpts.boomRadius,
+      cursorForceFieldActive: Boolean(
+        this.isPointerDown &&
+          !this.isPanning &&
+          this.activeTool === 'boom' &&
+          this.toolOpts.boomMode !== 'blast'
+      ),
       isRightErasing: this.isRightErasing,
       boxSelect: this.boxSelectStart
         ? {

@@ -103,18 +103,18 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null, electr
     const mx = cx + 30;
     const ductL = createWall(mx - 105, floorY - 170, 14, 340, 0);
     const ductR = createWall(mx + 105, floorY - 170, 14, 340, 0);
-    const upFanL = createFan(mx - 42, floorY - 20, -Math.PI / 2, {
+    const upFanL = createFan(mx - 46, floorY - 20, -Math.PI / 2, {
       fanMode: 'blow',
       fanPower: 1380,
       fanRange: 500,
-      fanWidth: 112,
+      fanWidth: 88,
       isStatic: true,
     });
-    const upFanR = createFan(mx + 42, floorY - 20, -Math.PI / 2, {
+    const upFanR = createFan(mx + 46, floorY - 20, -Math.PI / 2, {
       fanMode: 'blow',
       fanPower: 1380,
       fanRange: 500,
-      fanWidth: 112,
+      fanWidth: 88,
       isStatic: true,
     });
     const glider = createWoodBox(mx, floorY - 190, 108, 12, { angle: -0.2 });
@@ -381,7 +381,7 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null, electr
         for (let col = 0; col < 24; col++) {
           const px = cx - 225 + col * 19 + (row % 2) * 8;
           const py = floorY - 20 - row * 16;
-          water.spawnDrop(px, py, 0, 0, 7);
+          water.spawnDrop(px, py, 0, 0, 6);
         }
       }
     }

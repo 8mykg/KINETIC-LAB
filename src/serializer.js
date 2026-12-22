@@ -72,7 +72,9 @@ const SERIALIZABLE_SB_KEYS = [
   'accent',
   'groupId',
   'groupName',
+  'zIndex',
   'layerMask',
+  'customIgnoreIds',
   'destructible',
   'explosive',
   '_ignited',
@@ -86,6 +88,7 @@ const SERIALIZABLE_SB_KEYS = [
   'blastRadius',
   'blastImpulse',
   'motorRadPerSec',
+  'motorTorque',
   'motorBrake',
   'conveyorSpeed',
   'beltOffset',
@@ -162,6 +165,7 @@ const SERIALIZABLE_SB_KEYS = [
   'fanPower',
   'fanRange',
   'fanWidth',
+  'fanPassThrough',
   'fanActive',
 ];
 
@@ -179,7 +183,7 @@ export function serializeScene(engine, water = null, meta = {}) {
     for (let k = 0; k < SERIALIZABLE_SB_KEYS.length; k++) {
       const key = SERIALIZABLE_SB_KEYS[k];
       if (sb[key] !== undefined && typeof sb[key] !== 'function') {
-        sbOut[key] = sb[key];
+        sbOut[key] = Array.isArray(sb[key]) ? [...sb[key]] : sb[key];
       }
     }
     // Preserve finite vs Infinite HP explicitly (JSON turns Infinity into null!)
@@ -485,7 +489,8 @@ function buildBodyFromSnapshot(world, snap) {
         fanMode: sb.fanMode,
         fanPower: sb.fanPower,
         fanRange: sb.fanRange,
-        fanWidth: sb.fanWidth,
+        fanWidth: sb.fanWidth ?? sb.h,
+        fanPassThrough: sb.fanPassThrough !== false,
         fanActive: sb.fanActive,
         electricControlled: sb.electricControlled,
         keyActivate: sb.keyActivate,
@@ -583,7 +588,7 @@ export function deserializeScene(data, engine, sim, water, arenaW = 1400, arenaH
     for (let k = 0; k < SERIALIZABLE_SB_KEYS.length; k++) {
       const key = SERIALIZABLE_SB_KEYS[k];
       if (sb[key] !== undefined && key !== 'tNx' && key !== 'tNy') {
-        body.sb[key] = sb[key];
+        body.sb[key] = Array.isArray(sb[key]) ? [...sb[key]] : sb[key];
       }
     }
     body.sb.maxHp = Number.isFinite(sb.maxHp) ? sb.maxHp : Infinity;
@@ -609,15 +614,23 @@ export function deserializeScene(data, engine, sim, water, arenaW = 1400, arenaH
     idToBody.set(body.sb.id, body);
   }
 
-  // 2. Restore per-pair collision exclusions (sbIgnore)
+  // 2. Restore per-pair collision exclusions (sbIgnore + customIgnoreIds)
   for (let i = 0; i < data.bodies.length; i++) {
     const snap = data.bodies[i];
-    if (!Array.isArray(snap.ignoreIds) || snap.ignoreIds.length === 0) continue;
     const bA = idToBody.get(snap.id);
     if (!bA) continue;
-    for (let j = 0; j < snap.ignoreIds.length; j++) {
-      const bB = idToBody.get(snap.ignoreIds[j]);
-      if (bB) ignoreCollisionPair(bA, bB);
+    if (Array.isArray(snap.ignoreIds)) {
+      for (let j = 0; j < snap.ignoreIds.length; j++) {
+        const bB = idToBody.get(snap.ignoreIds[j]);
+        if (bB) ignoreCollisionPair(bA, bB);
+      }
+    }
+    if (Array.isArray(bA.sb?.customIgnoreIds)) {
+      bA.sb.customIgnoreIds = bA.sb.customIgnoreIds.filter((pid) => idToBody.has(pid) && pid !== bA.sb.id);
+      for (let j = 0; j < bA.sb.customIgnoreIds.length; j++) {
+        const bB = idToBody.get(bA.sb.customIgnoreIds[j]);
+        if (bB) ignoreCollisionPair(bA, bB);
+      }
     }
   }
 

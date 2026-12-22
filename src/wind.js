@@ -134,30 +134,71 @@ export class WindSystem {
     const fans = this._activeFans;
     for (let i = 0; i < fans.length; i++) {
       const f = fans[i];
-      const rx = x - f.ox;
-      const ry = y - f.oy;
+      const rx = x - f.cx;
+      const ry = y - f.cy;
       const along = rx * f.dx + ry * f.dy;
-      if (along < -8 || along > f.range) continue;
       const perp = rx * f.nx + ry * f.ny;
       const absPerp = Math.abs(perp);
-      const coneHalf = f.halfW * (0.62 + 0.68 * Math.max(0, along / f.range));
-      if (absPerp > coneHalf) continue;
+      const backRange = f.range * 0.5;
 
-      const alongFrac = Math.max(0, along) / f.range;
-      const perpFrac = absPerp / Math.max(1, coneHalf);
-      const falloff = (1 - alongFrac * 0.86) * (1 - perpFrac * perpFrac);
-      if (falloff <= 0.01) continue;
+      // Zone A: Front side (+dx beyond nozzle, full 100% fanRange; width flush with fan duct!)
+      if (along >= f.halfLen && along <= f.halfLen + f.range) {
+        const distOut = along - f.halfLen;
+        const alongFrac = distOut / f.range;
+        const coneHalf = f.halfW * (0.98 + 0.22 * alongFrac);
+        if (absPerp > coneHalf) continue;
+        const perpFrac = absPerp / Math.max(1, coneHalf);
+        const falloff = (1 - alongFrac * 0.85) * (1 - perpFrac * perpFrac * 0.88);
+        if (falloff <= 0.01) continue;
 
-      if (f.suck) {
-        // Pull back toward intake center!
-        const pull = f.speed * falloff * 0.92;
-        const centerPull = -Math.sign(perp) * perpFrac * pull * 0.38;
-        wx += -f.dx * pull + f.nx * centerPull;
-        wy += -f.dy * pull + f.ny * centerPull;
-      } else {
-        const push = f.speed * falloff;
-        wx += f.dx * push;
-        wy += f.dy * push;
+        if (f.suck) {
+          const pull = f.speed * falloff * 0.96;
+          const centerPull = -Math.sign(perp) * perpFrac * pull * 0.42;
+          wx += -f.dx * pull + f.nx * centerPull;
+          wy += -f.dy * pull + f.ny * centerPull;
+        } else {
+          const push = f.speed * falloff;
+          wx += f.dx * push;
+          wy += f.dy * push;
+        }
+        continue;
+      }
+
+      // Zone B: Pass-through duct interior (-halfLen .. +halfLen): accelerates objects & fluid smoothly through!
+      if (along > -f.halfLen && along < f.halfLen) {
+        const ductHalf = f.halfW * 1.06;
+        if (absPerp > ductHalf) continue;
+        const perpFrac = absPerp / Math.max(1, ductHalf);
+        const dirSign = f.suck ? -1 : 1;
+        const coreSpd = f.speed * 1.08 * (1 - perpFrac * perpFrac * 0.38);
+        const centerPull = -Math.sign(perp) * perpFrac * f.speed * 0.32;
+        wx += f.dx * dirSign * coreSpd + f.nx * centerPull;
+        wy += f.dy * dirSign * coreSpd + f.ny * centerPull;
+        continue;
+      }
+
+      // Zone C: Rear side (-dx behind duct, 50% of fanRange): intake suction for blow fans / exhaust for suck fans!
+      if (along <= -f.halfLen && along >= -f.halfLen - backRange) {
+        const distBack = -along - f.halfLen;
+        const alongFrac = distBack / backRange;
+        const coneHalf = f.halfW * (0.98 + 0.26 * alongFrac);
+        if (absPerp > coneHalf) continue;
+        const perpFrac = absPerp / Math.max(1, coneHalf);
+        const falloff = (1 - alongFrac * 0.88) * (1 - perpFrac * perpFrac * 0.88);
+        if (falloff <= 0.01) continue;
+
+        if (f.suck) {
+          // Vacuum fan exhausts out the back (-dx)
+          const push = f.speed * falloff * 0.74;
+          wx += -f.dx * push;
+          wy += -f.dy * push;
+        } else {
+          // Blow fan sucks air, water & objects smoothly into the rear intake (+dx) and funnels them to center!
+          const pull = f.speed * falloff * 0.68;
+          const centerPull = -Math.sign(perp) * perpFrac * pull * 0.48;
+          wx += f.dx * pull + f.nx * centerPull;
+          wy += f.dy * pull + f.ny * centerPull;
+        }
       }
     }
 
@@ -202,18 +243,20 @@ export class WindSystem {
         const dy = Math.sin(b.angle);
         const nx = -dy;
         const ny = dx;
-        const nozzleOff = (sb.w || 34) * 0.5 + 4;
+        const halfLen = (sb.w || 34) * 0.5;
+        const ductW = sb.h || sb.fanWidth || 84;
         const suck = sb.fanMode === 'suck';
         fans.push({
           body: b,
-          ox: b.position.x + dx * nozzleOff,
-          oy: b.position.y + dy * nozzleOff,
+          cx: b.position.x,
+          cy: b.position.y,
+          halfLen,
           dx,
           dy,
           nx,
           ny,
-          range: sb.fanRange ?? 360,
-          halfW: (sb.fanWidth ?? 92) * 0.5,
+          range: sb.fanRange ?? 380,
+          halfW: ductW * 0.5,
           speed: effPower,
           suck,
         });
@@ -468,19 +511,38 @@ export class WindSystem {
       const spawnInFan = fans.length > 0 && (!hasAmbient || Math.random() < 0.52);
       if (spawnInFan) {
         const f = fans[Math.floor(Math.random() * fans.length)];
-        const along = f.suck ? f.range * (0.3 + Math.random() * 0.65) : 6 + Math.random() * (f.range * 0.55);
-        const spread = (Math.random() - 0.5) * 1.65 * f.halfW * (0.65 + 0.5 * (along / f.range));
-        s.x = f.ox + f.dx * along + f.nx * spread;
-        s.y = f.oy + f.dy * along + f.ny * spread;
+        const spawnRear = Math.random() < 0.32;
+        let along;
+        let spread;
+        if (spawnRear) {
+          // Spawn in rear intake (blow mode) or rear exhaust (suck mode) so streamlines pass right through the fan!
+          const backRange = f.range * 0.5;
+          const distBack = f.suck
+            ? 4 + Math.random() * (backRange * 0.7)
+            : backRange * (0.28 + Math.random() * 0.68);
+          along = -(f.halfLen + distBack);
+          const frac = distBack / backRange;
+          spread = (Math.random() - 0.5) * 1.85 * f.halfW * (0.94 + 0.24 * frac);
+          s.suck = !f.suck;
+        } else {
+          const distFront = f.suck
+            ? f.range * (0.25 + Math.random() * 0.72)
+            : 4 + Math.random() * (f.range * 0.78);
+          along = f.halfLen + distFront;
+          const frac = distFront / f.range;
+          spread = (Math.random() - 0.5) * 1.85 * f.halfW * (0.94 + 0.2 * frac);
+          s.suck = f.suck;
+        }
+        s.x = f.cx + f.dx * along + f.nx * spread;
+        s.y = f.cy + f.dy * along + f.ny * spread;
         s.px = s.x;
         s.py = s.y;
         const wv = this.sampleWindAt(s.x, s.y, out);
         s.vx = wv.x;
         s.vy = wv.y;
-        s.maxLife = 0.22 + Math.random() * 0.24;
+        s.maxLife = 0.24 + Math.random() * 0.28;
         s.life = s.maxLife;
         s.isFan = true;
-        s.suck = f.suck;
         s.active = true;
         needed--;
       } else if (hasAmbient) {

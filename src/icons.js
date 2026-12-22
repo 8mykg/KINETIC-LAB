@@ -38,6 +38,7 @@ export const ICONS = {
   bolt: svg('<polygon points="12 3 19.8 7.5 19.8 16.5 12 21 4.2 16.5 4.2 7.5"/><circle cx="12" cy="12" r="3.2"/><line x1="9.8" y1="9.8" x2="14.2" y2="14.2"/>'),
   spring: svg('<circle cx="4" cy="12" r="2"/><circle cx="20" cy="12" r="2"/><polyline points="6 12 8 6 10.5 18 13.5 6 16 18 18 12"/>'),
   rope: svg('<circle cx="5" cy="6" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M6.5 7.5C9 13 15 11 17.5 16.5"/>'),
+  noCollide: svg('<rect x="3.5" y="3.5" width="11" height="11" rx="2"/><rect x="9.5" y="9.5" width="11" height="11" rx="2" stroke-dasharray="2.5 2"/><line x1="4" y1="20" x2="20" y2="4"/>'),
   erase: svg('<path d="M19 20H8.5l-5-5a2 2 0 0 1 0-2.8l8.8-8.8a2 2 0 0 1 2.8 0l5.5 5.5a2 2 0 0 1 0 2.8L13.5 19"/><line x1="10" y1="7" x2="17" y2="14"/>'),
 
   // Tools - Materials

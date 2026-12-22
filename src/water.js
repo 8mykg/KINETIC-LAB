@@ -75,7 +75,7 @@ export class WaterSystem {
     return this.particles.length;
   }
 
-  spawnDrop(x, y, vx = 0, vy = 0, radius = 7, opts = {}) {
+  spawnDrop(x, y, vx = 0, vy = 0, radius = 6, opts = {}) {
     // Never delete or recycle already-existing fluid!
     if (this.particles.length >= this.maxParticles) {
       return null;
@@ -100,7 +100,7 @@ export class WaterSystem {
     return p;
   }
 
-  spawnStream(x, y, count = 4, spread = 14, vx = 0, vy = 40, radius = 7, opts = {}) {
+  spawnStream(x, y, count = 4, spread = 14, vx = 0, vy = 40, radius = 6, opts = {}) {
     for (let i = 0; i < count; i++) {
       if (this.particles.length >= this.maxParticles) break;
       const ang = Math.random() * Math.PI * 2;

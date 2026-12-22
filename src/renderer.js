@@ -127,7 +127,14 @@ export class SandboxRenderer {
 
     // Rigid bodies
     const bodies = Composite.allBodies(this.engine.world);
-    for (const body of bodies) {
+    // Rigid bodies sorted deterministically by zIndex (boundaries always stay behind all objects!)
+    const sortedBodies = bodies.slice().sort((a, b) => {
+      const za = a.sb?.isBoundary ? -1e9 : (a.sb?.zIndex || 0);
+      const zb = b.sb?.isBoundary ? -1e9 : (b.sb?.zIndex || 0);
+      if (za !== zb) return za - zb;
+      return (a.sb?.id || 0) - (b.sb?.id || 0);
+    });
+    for (const body of sortedBodies) {
       if (!body.sb) continue;
       this._drawBody(ctx, body, uiState);
     }
@@ -160,6 +167,10 @@ export class SandboxRenderer {
     if (this.sim.electric) {
       this._drawElectricWires(ctx, this.sim.electric, uiState);
     }
+
+    // Individual pair no-collide links: completely INVISIBLE during normal play,
+    // softly shown only while the No-Collide tool is active or when a linked body is selected!
+    this._drawNoCollideLinks(ctx, bodies, uiState);
 
     // Foreground VFX
     this.vfx.drawForeground(ctx);
@@ -442,7 +453,7 @@ export class SandboxRenderer {
         this._drawLamp(ctx, sb);
         break;
       case 'fan':
-        this._drawFan(ctx, sb);
+        this._drawFan(ctx, sb, body);
         break;
       default:
         ctx.restore();
@@ -2104,89 +2115,153 @@ export class SandboxRenderer {
     }
   }
 
-  _drawFan(ctx, sb) {
+  _drawFan(ctx, sb, body) {
     const { w, h, isFiring } = sb;
     const isSuck = sb.fanMode === 'suck';
+    const isPassThrough = Boolean(body?.isSensor);
     const accent = isSuck ? '#c084fc' : '#38bdf8';
     const fxLevel = this.vfx?.fxLevel || 'normal';
 
-    // Subtle airflow cone visualization when fan is active
+    // Full-range subtle dual-sided airflow cone gradients (100% of fanRange front + 50% rear intake/exhaust, width synced to duct!)
     if (isFiring && fxLevel !== 'minimal') {
-      const range = Math.min(260, (sb.fanRange || 380) * 0.65);
-      const halfW = (sb.fanWidth || 96) * 0.5;
+      const range = sb.fanRange || 380;
+      const backRange = range * 0.5;
+      const halfW = h * 0.5;
+      const frontA0 = fxLevel === 'low' ? 0.042 : 0.082;
+      const frontAMid = fxLevel === 'low' ? 0.018 : 0.034;
+      const backA0 = fxLevel === 'low' ? 0.028 : 0.056;
+
       ctx.save();
-      const grad = ctx.createLinearGradient(w / 2 + 4, 0, w / 2 + 4 + range, 0);
-      const a0 = fxLevel === 'low' ? 0.11 : 0.18;
-      if (isSuck) {
-        grad.addColorStop(0, `rgba(192, 132, 252, ${a0})`);
-        grad.addColorStop(1, 'rgba(192, 132, 252, 0)');
-      } else {
-        grad.addColorStop(0, `rgba(56, 189, 248, ${a0})`);
-        grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-      }
-      ctx.fillStyle = grad;
+      // Front side (+x, exact 100% fanRange reach)
+      const fStart = w / 2;
+      const fEnd = w / 2 + range;
+      const fGrad = ctx.createLinearGradient(fStart, 0, fEnd, 0);
+      const fRgb = isSuck ? '192, 132, 252' : '56, 189, 248';
+      fGrad.addColorStop(0, `rgba(${fRgb}, ${frontA0})`);
+      fGrad.addColorStop(0.55, `rgba(${fRgb}, ${frontAMid})`);
+      fGrad.addColorStop(1, `rgba(${fRgb}, 0)`);
+      ctx.fillStyle = fGrad;
       ctx.beginPath();
-      ctx.moveTo(w / 2 + 4, -halfW * 0.62);
-      ctx.lineTo(w / 2 + 4 + range, -halfW * 1.15);
-      ctx.lineTo(w / 2 + 4 + range, halfW * 1.15);
-      ctx.lineTo(w / 2 + 4, halfW * 0.62);
+      ctx.moveTo(fStart, -halfW * 0.98);
+      ctx.lineTo(fEnd, -halfW * 1.2);
+      ctx.lineTo(fEnd, halfW * 1.2);
+      ctx.lineTo(fStart, halfW * 0.98);
+      ctx.closePath();
+      ctx.fill();
+
+      // Rear side (-x, 50% fanRange: subtle purple intake suction for blow fan, subtle cyan exhaust for suck fan)
+      const bStart = -w / 2;
+      const bEnd = -w / 2 - backRange;
+      const bGrad = ctx.createLinearGradient(bStart, 0, bEnd, 0);
+      const bRgb = isSuck ? '56, 189, 248' : '168, 85, 247';
+      bGrad.addColorStop(0, `rgba(${bRgb}, ${backA0})`);
+      bGrad.addColorStop(0.6, `rgba(${bRgb}, ${backA0 * 0.36})`);
+      bGrad.addColorStop(1, `rgba(${bRgb}, 0)`);
+      ctx.fillStyle = bGrad;
+      ctx.beginPath();
+      ctx.moveTo(bStart, -halfW * 0.98);
+      ctx.lineTo(bEnd, -halfW * 1.24);
+      ctx.lineTo(bEnd, halfW * 1.24);
+      ctx.lineTo(bStart, halfW * 0.98);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
     }
 
-    // Fan duct housing
-    this._roundRect(ctx, -w / 2, -h / 2, w, h, 5);
-    ctx.fillStyle = '#0f172a';
-    ctx.fill();
-    ctx.strokeStyle = isFiring ? accent : '#64748b';
-    ctx.lineWidth = 1.9;
-    ctx.stroke();
+    if (isPassThrough) {
+      // Open pass-through wind duct: translucent chamber + armored top/bottom shroud rails
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.34)';
+      ctx.fillRect(-w / 2 + 1, -h / 2 + 5, w - 2, h - 10);
 
-    // Inner rotor chamber
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(-w / 2 + 4, -h / 2 + 5, w - 10, h - 10);
+      // Subtle open-aperture dashed boundary lines (front + rear)
+      ctx.strokeStyle = isFiring ? (isSuck ? 'rgba(192, 132, 252, 0.38)' : 'rgba(56, 189, 248, 0.38)') : 'rgba(148, 163, 184, 0.28)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(-w / 2, -h / 2 + 6);
+      ctx.lineTo(-w / 2, h / 2 - 6);
+      ctx.moveTo(w / 2, -h / 2 + 6);
+      ctx.lineTo(w / 2, h / 2 - 6);
+      ctx.stroke();
+      ctx.setLineDash([]);
 
-    // Animated spinning impeller blades (side-view oscillation)
+      // Top & bottom duct shroud walls
+      const railH = 6.5;
+      this._roundRect(ctx, -w / 2, -h / 2, w, railH, 2.5);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = isFiring ? accent : '#64748b';
+      ctx.lineWidth = 1.7;
+      ctx.stroke();
+
+      this._roundRect(ctx, -w / 2, h / 2 - railH, w, railH, 2.5);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = isFiring ? accent : '#64748b';
+      ctx.lineWidth = 1.7;
+      ctx.stroke();
+    } else {
+      // Solid enclosed fan housing
+      this._roundRect(ctx, -w / 2, -h / 2, w, h, 5);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = isFiring ? accent : '#64748b';
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+
+      // Inner rotor chamber
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(-w / 2 + 4, -h / 2 + 5, w - 10, h - 10);
+    }
+
+    // Animated spinning impeller blades (translucent when pass-through so passing objects remain crisp!)
     const phase = sb.bladePhase || 0;
-    const bladeCount = 3;
+    const bladeCount = h >= 120 ? 4 : 3;
+    ctx.save();
+    if (isPassThrough) ctx.globalAlpha = 0.65;
     ctx.strokeStyle = isFiring ? (isSuck ? '#e9d5ff' : '#bae6fd') : '#94a3b8';
-    ctx.lineWidth = 3.0;
+    ctx.lineWidth = 2.8;
     ctx.lineCap = 'round';
     for (let i = 0; i < bladeCount; i++) {
       const a = phase + (i * Math.PI * 2) / bladeCount;
-      const by = Math.sin(a) * (h * 0.36);
+      const by = Math.sin(a) * (h * 0.37);
       const tilt = Math.cos(a) * 5;
       ctx.beginPath();
       ctx.moveTo(-4, by - tilt);
       ctx.lineTo(4, by + tilt);
       ctx.stroke();
     }
+    ctx.restore();
 
     // Center motor hub
     ctx.fillStyle = isFiring ? accent : '#475569';
     ctx.beginPath();
-    ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+    ctx.arc(0, 0, isPassThrough ? 3.5 : 4.2, 0, Math.PI * 2);
     ctx.fill();
 
-    // Front protective vent grille bars (+x side)
-    ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = 1.3;
-    for (let y = -h * 0.36; y <= h * 0.36 + 1; y += 9) {
-      ctx.beginPath();
-      ctx.moveTo(w / 2 - 5, y);
-      ctx.lineTo(w / 2 + 1, y);
-      ctx.stroke();
+    // Front protective vent grille bars (solid mode only)
+    if (!isPassThrough) {
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 1.3;
+      for (let y = -h * 0.36; y <= h * 0.36 + 1; y += 9) {
+        ctx.beginPath();
+        ctx.moveTo(w / 2 - 5, y);
+        ctx.lineTo(w / 2 + 1, y);
+        ctx.stroke();
+      }
     }
 
-    // Direction chevron on back side (-x)
+    // Direction chevron on top shroud rail (or back side for solid)
     const dir = isSuck ? -1 : 1;
     ctx.strokeStyle = isFiring ? accent : '#94a3b8';
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.5;
+    const chevX = isPassThrough ? 0 : -w / 2 + 6;
+    const chevY = isPassThrough ? -h / 2 + 3.2 : 0;
+    const chevSz = isPassThrough ? 2.4 : 4;
     ctx.beginPath();
-    ctx.moveTo(-w / 2 + 6 - dir * 2, -4);
-    ctx.lineTo(-w / 2 + 6 + dir * 2.5, 0);
-    ctx.lineTo(-w / 2 + 6 - dir * 2, 4);
+    ctx.moveTo(chevX - dir * 2, chevY - chevSz);
+    ctx.lineTo(chevX + dir * 2.5, chevY);
+    ctx.lineTo(chevX - dir * 2, chevY + chevSz);
     ctx.stroke();
   }
 
@@ -2252,6 +2327,66 @@ export class SandboxRenderer {
         ctx.beginPath();
         ctx.arc(p.x, p.y, 3.6, 0, Math.PI * 2);
         ctx.fill();
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawNoCollideLinks(ctx, bodies, uiState) {
+    const showAll = uiState?.tool === 'noCollide';
+    const sel = uiState?.selectedBodies;
+    if (!showAll && (!sel || sel.size === 0)) return;
+
+    const idMap = new Map();
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i];
+      if (b.sb?.id && !b.sb._removed) idMap.set(b.sb.id, b);
+    }
+
+    const drawnPairs = new Set();
+    const z = Math.max(0.25, this.camera.zoom);
+    ctx.save();
+    for (let i = 0; i < bodies.length; i++) {
+      const a = bodies[i];
+      const ids = a.sb?.customIgnoreIds;
+      if (!ids || ids.length === 0 || a.sb._removed) continue;
+      for (let j = 0; j < ids.length; j++) {
+        const bid = ids[j];
+        const b = idMap.get(bid);
+        if (!b || b === a) continue;
+        const lo = Math.min(a.sb.id, b.sb.id);
+        const hi = Math.max(a.sb.id, b.sb.id);
+        const key = `${lo}:${hi}`;
+        if (drawnPairs.has(key)) continue;
+        drawnPairs.add(key);
+
+        const isSel = Boolean(sel && (sel.has(a) || sel.has(b)));
+        if (!showAll && !isSel) continue;
+
+        ctx.strokeStyle = isSel ? 'rgba(192, 132, 252, 0.82)' : 'rgba(168, 85, 247, 0.48)';
+        ctx.lineWidth = (isSel ? 2.1 : 1.6) / z;
+        ctx.setLineDash([7 / z, 5 / z]);
+        ctx.beginPath();
+        ctx.moveTo(a.position.x, a.position.y);
+        ctx.lineTo(b.position.x, b.position.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Midpoint tiny ghost-pass emblem
+        const mx = (a.position.x + b.position.x) * 0.5;
+        const my = (a.position.y + b.position.y) * 0.5;
+        const r = 5 / z;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.beginPath();
+        ctx.arc(mx, my, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = isSel ? '#d8b4fe' : '#a855f7';
+        ctx.lineWidth = 1.4 / z;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(mx - r * 0.65, my + r * 0.65);
+        ctx.lineTo(mx + r * 0.65, my - r * 0.65);
         ctx.stroke();
       }
     }
@@ -2655,6 +2790,28 @@ export class SandboxRenderer {
         ctx.fill();
         const pinTag = uiState.wireDragPinTag ? ' · 軸ピン非発熱給電' : '';
         this._drawDimensionTag(ctx, mx, my - 6, `導線接続 L=${Math.round(dist)}${pinTag}`);
+      } else if (tool === 'noCollide') {
+        const isUnlink = Boolean(uiState.noCollideUnlinkPreview);
+        const col = isUnlink ? '#fb7185' : '#c084fc';
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.moveTo(start.x, start.y);
+        ctx.lineTo(end.x, end.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(start.x, start.y, 4.5, 0, Math.PI * 2);
+        ctx.arc(end.x, end.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        this._drawDimensionTag(
+          ctx,
+          (start.x + end.x) * 0.5,
+          (start.y + end.y) * 0.5 - 6,
+          isUnlink ? '干渉回避リンクを解除' : '干渉回避リンク (不可視・無限長)'
+        );
       } else if (tool === 'wood' || tool === 'ice' || tool === 'metal' || tool === 'glass') {
         const w = Math.abs(end.x - start.x);
         const h = Math.abs(end.y - start.y);
@@ -2882,7 +3039,7 @@ export class SandboxRenderer {
         ctx.moveTo(start.x, start.y);
         const rayLen =
           tool === 'fan'
-            ? 220
+            ? uiState.fanRange || 380
             : tool === 'piston'
             ? 130
             : tool === 'thruster'
@@ -2895,23 +3052,34 @@ export class SandboxRenderer {
         ctx.setLineDash([]);
 
         if (tool === 'fan') {
-          // Fan duct & airflow cone outline
+          // Fan duct & synced full-range front + rear airflow cone outline
+          const fw = uiState.fanWidth || 84;
+          const halfFw = fw * 0.5;
+          const fr = uiState.fanRange || 380;
           ctx.save();
           ctx.translate(start.x, start.y);
           ctx.rotate(angle);
-          ctx.fillStyle = isFanSuck ? 'rgba(192, 132, 252, 0.14)' : 'rgba(56, 189, 248, 0.14)';
+          ctx.fillStyle = isFanSuck ? 'rgba(192, 132, 252, 0.11)' : 'rgba(56, 189, 248, 0.11)';
           ctx.beginPath();
-          ctx.moveTo(18, -30);
-          ctx.lineTo(220, -64);
-          ctx.lineTo(220, 64);
-          ctx.lineTo(18, 30);
+          ctx.moveTo(17, -halfFw);
+          ctx.lineTo(17 + fr, -halfFw * 1.2);
+          ctx.lineTo(17 + fr, halfFw * 1.2);
+          ctx.lineTo(17, halfFw);
           ctx.closePath();
           ctx.fill();
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+          ctx.fillStyle = isFanSuck ? 'rgba(56, 189, 248, 0.08)' : 'rgba(168, 85, 247, 0.08)';
+          ctx.beginPath();
+          ctx.moveTo(-17, -halfFw);
+          ctx.lineTo(-17 - fr * 0.5, -halfFw * 1.24);
+          ctx.lineTo(-17 - fr * 0.5, halfFw * 1.24);
+          ctx.lineTo(-17, halfFw);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
           ctx.strokeStyle = isFanSuck ? '#c084fc' : '#38bdf8';
           ctx.lineWidth = 2;
-          ctx.fillRect(-17, -37, 34, 74);
-          ctx.strokeRect(-17, -37, 34, 74);
+          ctx.fillRect(-17, -halfFw, 34, fw);
+          ctx.strokeRect(-17, -halfFw, 34, fw);
           ctx.restore();
         }
 
@@ -3126,22 +3294,65 @@ export class SandboxRenderer {
       ctx.restore();
     }
 
-    // Explosion tool cursor reticle (reflects actual configured blast radius!)
+    // Explosion / Cursor Force-Field tool cursor reticle (reflects blast / attract / repel mode & radius!)
     if (uiState.tool === 'boom' && uiState.mouseWorld) {
       const m = uiState.mouseWorld;
       const r = uiState.boomRadius || 230;
+      const mode = uiState.boomMode || 'blast';
+      const active = Boolean(uiState.cursorForceFieldActive);
+      const z = Math.max(0.25, this.camera.zoom);
       ctx.save();
-      ctx.strokeStyle = 'rgba(251, 146, 60, 0.45)';
-      ctx.lineWidth = 1.5 / this.camera.zoom;
-      ctx.setLineDash([8 / this.camera.zoom, 6 / this.camera.zoom]);
-      ctx.beginPath();
-      ctx.arc(m.x, m.y, r, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.arc(m.x, m.y, 4.5 / this.camera.zoom, 0, Math.PI * 2);
-      ctx.fillStyle = '#fb923c';
-      ctx.fill();
+      if (mode === 'blast') {
+        ctx.strokeStyle = 'rgba(251, 146, 60, 0.45)';
+        ctx.lineWidth = 1.5 / z;
+        ctx.setLineDash([8 / z, 6 / z]);
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, 4.5 / z, 0, Math.PI * 2);
+        ctx.fillStyle = '#fb923c';
+        ctx.fill();
+      } else {
+        const isRepel = mode === 'repel';
+        const rgb = isRepel ? '56, 189, 248' : '168, 85, 247';
+        const hex = isRepel ? '#38bdf8' : '#c084fc';
+        if (active) {
+          const grad = ctx.createRadialGradient(m.x, m.y, 4, m.x, m.y, r);
+          grad.addColorStop(0, `rgba(${rgb}, 0.22)`);
+          grad.addColorStop(0.55, `rgba(${rgb}, 0.08)`);
+          grad.addColorStop(1, `rgba(${rgb}, 0)`);
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(m.x, m.y, r, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 3 animated pulsing concentric force rings (inward for attract, outward for repel!)
+          for (let k = 0; k < 3; k++) {
+            const rawPhase = (this.time * 1.45 + k / 3) % 1;
+            const ringFrac = isRepel ? rawPhase : 1 - rawPhase;
+            const rr = Math.max(8, ringFrac * r);
+            const alpha = Math.sin(ringFrac * Math.PI) * 0.55;
+            ctx.strokeStyle = `rgba(${rgb}, ${alpha.toFixed(3)})`;
+            ctx.lineWidth = 1.9 / z;
+            ctx.beginPath();
+            ctx.arc(m.x, m.y, rr, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+        ctx.strokeStyle = `rgba(${rgb}, ${active ? 0.72 : 0.45})`;
+        ctx.lineWidth = (active ? 1.8 : 1.4) / z;
+        ctx.setLineDash([8 / z, 6 / z]);
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, (active ? 6.5 : 4.5) / z, 0, Math.PI * 2);
+        ctx.fillStyle = hex;
+        ctx.fill();
+      }
       ctx.restore();
     }
   }

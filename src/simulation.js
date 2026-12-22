@@ -13,6 +13,7 @@ import {
   thermalCellToWorld,
   stabilizePhaseSpawnedBody,
   restoreCollisionPairIfUnpinned,
+  clearCustomNoCollideForBody,
   createSuperBall,
   createWoodBox,
   createIceBlock,
@@ -462,6 +463,7 @@ export class SandboxSimulation {
     if (body.sb) body.sb._removed = true;
 
     this.electric?.removeWiresForBody(body);
+    clearCustomNoCollideForBody(this.world, body);
 
     const pairedToRemove = [];
     const constraints = Composite.allConstraints(this.world);
@@ -585,32 +587,33 @@ export class SandboxSimulation {
               ? Math.min(2.2, Math.max(0.5, axleV / 12))
               : 0
             : 1;
+          const torque = Math.max(0.1, Math.min(5.0, sb.motorTorque ?? 1.0));
+          const inertiaLoad = Math.max(0.4, Math.pow(Math.max(100, body.inertia || 2000) / 2200, 0.42));
+          const maxStepDelta = (0.048 * torque) / inertiaLoad;
+          const applyMotorOmega = (targetOmega, baseGain) => {
+            const gain = Math.min(0.92, baseGain * torque);
+            const rawDelta = (targetOmega - body.angularVelocity) * gain;
+            const clampedDelta = Math.max(-maxStepDelta, Math.min(maxStepDelta, rawDelta));
+            Body.setAngularVelocity(body, body.angularVelocity + clampedDelta);
+          };
+
           if (sb.motorBrake || keyBraking) {
+            const brakeGain = Math.min(0.94, 0.28 * Math.max(0.5, torque));
             Body.setAngularVelocity(
               body,
-              body.angularVelocity + (hostOmega - body.angularVelocity) * 0.28
+              body.angularVelocity + (hostOmega - body.angularVelocity) * brakeGain
             );
           } else if (elecScale > 0 && (sb.keyForward || sb.keyReverse)) {
             const fwd = sb.keyForward && this.activeKeys.has(sb.keyForward);
             const rev = sb.keyReverse && this.activeKeys.has(sb.keyReverse);
             const mag = (Math.abs(sb.motorRadPerSec) || 8.0) * elecScale;
             if (fwd && !rev) {
-              const targetOmega = hostOmega + mag * dt;
-              Body.setAngularVelocity(
-                body,
-                body.angularVelocity + (targetOmega - body.angularVelocity) * 0.24
-              );
+              applyMotorOmega(hostOmega + mag * dt, 0.24);
             } else if (rev && !fwd) {
-              const targetOmega = hostOmega - mag * dt;
-              Body.setAngularVelocity(
-                body,
-                body.angularVelocity + (targetOmega - body.angularVelocity) * 0.24
-              );
+              applyMotorOmega(hostOmega - mag * dt, 0.24);
             }
           } else if (elecScale > 0 && sb.motorRadPerSec) {
-            const targetOmega = hostOmega + sb.motorRadPerSec * elecScale * dt;
-            const diff = targetOmega - body.angularVelocity;
-            Body.setAngularVelocity(body, body.angularVelocity + diff * 0.22);
+            applyMotorOmega(hostOmega + sb.motorRadPerSec * elecScale * dt, 0.22);
           }
         } else {
           sb.motorRadPerSec = 0;
@@ -857,7 +860,7 @@ export class SandboxSimulation {
         spread,
         carryVx + dirX * launchPxPerSec,
         carryVy + dirY * launchPxPerSec,
-        sb.waterRadius ?? 7
+        sb.waterRadius ?? 6
       );
       sb.pulse = 0.65;
       return;
@@ -938,6 +941,87 @@ export class SandboxSimulation {
         x: body.velocity.x + nx * dv - ny * swirl,
         y: body.velocity.y + ny * dv + nx * swirl,
       });
+    }
+  }
+
+  // Live Hold-to-Attract / Hold-to-Repel cursor force field (affects rigid bodies AND SPH water smoothly!)
+  applyCursorForceField(worldPt, mode = 'attract', radius = 230, power = 1.2, dt = FIXED_DT) {
+    if (!worldPt) return;
+    const cx = worldPt.x;
+    const cy = worldPt.y;
+    const isRepel = mode === 'repel';
+    const sign = isRepel ? 1 : -1;
+    const bodies = Composite.allBodies(this.world);
+
+    if (Math.random() < 0.26) {
+      if (isRepel) {
+        this.vfx.spawnImpactSparks(cx, cy, 0.35, '#38bdf8', 2);
+      } else {
+        this.vfx.spawnVortexParticle(cx, cy, radius * 0.78);
+      }
+    }
+
+    for (let i = 0; i < bodies.length; i++) {
+      const body = bodies[i];
+      if (body.isStatic || body.isSensor || !body.sb || body.sb._removed || body.sb.isBoundary) continue;
+      const dx = body.position.x - cx;
+      const dy = body.position.y - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > radius) continue;
+
+      if (!isRepel && dist < 24) {
+        // Soft core capture damping so attracted objects gather cleanly at the cursor instead of slingshotting!
+        Body.setVelocity(body, {
+          x: body.velocity.x * 0.92 - dx * 0.015,
+          y: body.velocity.y * 0.92 - dy * 0.015,
+        });
+        continue;
+      }
+
+      const safeDist = Math.max(8, dist);
+      const nx = dx / safeDist;
+      const ny = dy / safeDist;
+      const falloff = Math.pow(Math.max(0, 1 - dist / radius), 0.72);
+      const massFactor = 1 / Math.pow(Math.max(0.45, body.mass), 0.3);
+      const accelPx = 1750 * power * falloff * massFactor;
+      const dv = (accelPx * dt) / 60;
+      const damp = !isRepel && dist < 72 ? 0.978 : 1.0;
+
+      let nvx = body.velocity.x * damp + nx * sign * dv;
+      let nvy = body.velocity.y * damp + ny * sign * dv;
+      const maxSpd = 34;
+      const spd = Math.hypot(nvx, nvy);
+      if (spd > maxSpd) {
+        const s = maxSpd / spd;
+        nvx *= s;
+        nvy *= s;
+      }
+      Body.setVelocity(body, { x: nvx, y: nvy });
+    }
+
+    // Pull or push SPH fluid particles smoothly inside the cursor field as well!
+    if (this.water && this.water.count > 0) {
+      const particles = this.water.particles;
+      const rSq = radius * radius;
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        const dx = p.x - cx;
+        const dy = p.y - cy;
+        const dSq = dx * dx + dy * dy;
+        if (dSq > rSq) continue;
+        const dist = Math.sqrt(dSq);
+        if (!isRepel && dist < 26) {
+          p.vx = p.vx * 0.82 - dx * 1.4;
+          p.vy = p.vy * 0.82 - dy * 1.4;
+          continue;
+        }
+        const safeDist = Math.max(8, dist);
+        const falloff = Math.pow(Math.max(0, 1 - dist / radius), 0.72);
+        const wDv = 1950 * power * falloff * dt;
+        const wDamp = !isRepel && dist < 88 ? 0.945 : 1.0;
+        p.vx = p.vx * wDamp + (dx / safeDist) * sign * wDv;
+        p.vy = p.vy * wDamp + (dy / safeDist) * sign * wDv;
+      }
     }
   }
 
@@ -1266,7 +1350,7 @@ export class SandboxSimulation {
             pt.y + (Math.random() - 0.5) * 14,
             (Math.random() - 0.5) * 40,
             20 + Math.random() * 35,
-            7,
+            6,
             { type: 'water', temp: 2 }
           );
         }
@@ -1287,7 +1371,7 @@ export class SandboxSimulation {
               body.position.y + (Math.random() - 0.5) * 16,
               (Math.random() - 0.5) * 55,
               -10 + Math.random() * 35,
-              7,
+              6,
               { type: 'water', temp: 2 }
             );
           }

@@ -561,6 +561,39 @@ body.json-dragover::after {
   color: #e0f2fe;
 }
 
+.z-order-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+}
+
+.z-btn {
+  appearance: none;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(30, 41, 59, 0.65);
+  color: var(--text-main);
+  font-size: 10px;
+  font-weight: 700;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.z-btn:hover {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: var(--border-strong);
+  color: #e0f2fe;
+}
+
+.z-btn.z-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--accent);
+  min-width: 34px;
+  text-align: center;
+}
+
 .vel-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

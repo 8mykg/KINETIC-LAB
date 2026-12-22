@@ -465,7 +465,9 @@ function tagBody(body, meta) {
     material: matKey,
     kind: meta.kind || 'block',
     label: meta.label || 'オブジェクト',
+    zIndex: meta.zIndex ?? 0,
     layerMask,
+    motorTorque: meta.motorTorque ?? 1.0,
     motorBrake: Boolean(meta.motorBrake),
     temp: initTemp,
     conductivity: th.conductivity,
@@ -820,8 +822,75 @@ export function ignoreCollisionPair(bodyA, bodyB) {
   bodyB.collisionFilter.sbIgnore?.add(bodyA.sb.id);
 }
 
+export function hasCustomNoCollidePair(bodyA, bodyB) {
+  if (!bodyA?.sb || !bodyB?.sb || bodyA === bodyB) return false;
+  return Boolean(bodyA.sb.customIgnoreIds?.includes(bodyB.sb.id));
+}
+
+// Invisible infinite-length individual pair no-collide link (completely separate from pin/bolt ignores!)
+export function addCustomNoCollidePair(bodyA, bodyB) {
+  if (!bodyA?.sb || !bodyB?.sb || bodyA === bodyB) return false;
+  if (bodyA.sb.isBoundary || bodyB.sb.isBoundary) return false;
+  if (!Array.isArray(bodyA.sb.customIgnoreIds)) bodyA.sb.customIgnoreIds = [];
+  if (!Array.isArray(bodyB.sb.customIgnoreIds)) bodyB.sb.customIgnoreIds = [];
+  if (bodyA.sb.customIgnoreIds.includes(bodyB.sb.id)) return false;
+  bodyA.sb.customIgnoreIds.push(bodyB.sb.id);
+  if (!bodyB.sb.customIgnoreIds.includes(bodyA.sb.id)) {
+    bodyB.sb.customIgnoreIds.push(bodyA.sb.id);
+  }
+  ignoreCollisionPair(bodyA, bodyB);
+  return true;
+}
+
+export function removeCustomNoCollidePair(world, bodyA, bodyB) {
+  if (!bodyA?.sb || !bodyB?.sb || bodyA === bodyB) return false;
+  let removed = false;
+  if (Array.isArray(bodyA.sb.customIgnoreIds)) {
+    const idx = bodyA.sb.customIgnoreIds.indexOf(bodyB.sb.id);
+    if (idx !== -1) {
+      bodyA.sb.customIgnoreIds.splice(idx, 1);
+      removed = true;
+    }
+  }
+  if (Array.isArray(bodyB.sb.customIgnoreIds)) {
+    const idx = bodyB.sb.customIgnoreIds.indexOf(bodyA.sb.id);
+    if (idx !== -1) {
+      bodyB.sb.customIgnoreIds.splice(idx, 1);
+      removed = true;
+    }
+  }
+  if (removed && world) {
+    restoreCollisionPairIfUnpinned(world, bodyA, bodyB);
+  }
+  return removed;
+}
+
+export function clearCustomNoCollideForBody(world, body) {
+  if (!body?.sb || !Array.isArray(body.sb.customIgnoreIds) || body.sb.customIgnoreIds.length === 0) return 0;
+  const partnerIds = [...body.sb.customIgnoreIds];
+  body.sb.customIgnoreIds.length = 0;
+  let cleared = 0;
+  if (world) {
+    const all = Composite.allBodies(world);
+    for (let i = 0; i < all.length; i++) {
+      const other = all[i];
+      if (!other?.sb || other === body) continue;
+      if (partnerIds.includes(other.sb.id)) {
+        if (Array.isArray(other.sb.customIgnoreIds)) {
+          const idx = other.sb.customIgnoreIds.indexOf(body.sb.id);
+          if (idx !== -1) other.sb.customIgnoreIds.splice(idx, 1);
+        }
+        restoreCollisionPairIfUnpinned(world, body, other);
+        cleared++;
+      }
+    }
+  }
+  return cleared;
+}
+
 export function restoreCollisionPairIfUnpinned(world, bodyA, bodyB) {
   if (!bodyA?.sb || !bodyB?.sb || bodyA === bodyB) return;
+  if (hasCustomNoCollidePair(bodyA, bodyB)) return;
   for (const c of Composite.allConstraints(world)) {
     const k = c.sb?.kind;
     if (k !== 'pin' && k !== 'bolt' && k !== 'boltAux') continue;
@@ -1210,6 +1279,7 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
     coreRadius: geom.coreRadius,
     teeth: geom.teeth,
     motorRadPerSec: effectiveMotor,
+    motorTorque: Math.max(0.1, Math.min(5.0, opts.motorTorque ?? 1.0)),
     electricControlled: Boolean(opts.electricControlled),
     keyForward: opts.keyForward || '',
     keyReverse: opts.keyReverse || '',
@@ -1323,7 +1393,7 @@ export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = 
     interval,
     launchSpeed: opts.launchSpeed ?? opts.waterSpeed ?? defaultSpeed,
     waterAmount: opts.waterAmount ?? 3,
-    waterRadius: opts.waterRadius ?? 7,
+    waterRadius: 6,
     timer: Math.min(0.25, interval),
     pulse: 0,
     keyActivate: opts.keyActivate || '',
@@ -1721,28 +1791,31 @@ export function createLamp(x, y, angle = 0, opts = {}) {
   });
 }
 
-// Electric / Standalone Fan (Blows or Sucks air, drives wind turbines & gliders, bolt-mountable!)
+// Electric / Standalone Fan (Blows or Sucks air, pass-through duct with rear intake, bolt-mountable!)
 export function createFan(x, y, angle = 0, opts = {}) {
   const fanMode = opts.fanMode === 'suck' ? 'suck' : 'blow';
   const w = opts.w ?? 34;
-  const h = opts.h ?? 74;
-  const body = Bodies.rectangle(x, y, w, h, {
+  const ductW = Math.max(48, Math.min(180, Math.round(opts.fanWidth ?? opts.h ?? 88)));
+  const fanPassThrough = opts.fanPassThrough !== false;
+  const body = Bodies.rectangle(x, y, w, ductW, {
     angle,
     density: 0.0024,
     friction: 0.45,
     restitution: 0.12,
     isStatic: opts.isStatic ?? true,
+    isSensor: fanPassThrough,
   });
   return tagBody(body, {
     kind: 'fan',
     label: fanMode === 'suck' ? '吸引ファン' : '送風機 (ファン)',
     material: 'metal',
     w,
-    h,
+    h: ductW,
     fanMode, // 'blow' | 'suck'
     fanPower: Math.max(150, Math.min(1800, opts.fanPower ?? 850)),
     fanRange: Math.max(120, Math.min(680, opts.fanRange ?? 380)),
-    fanWidth: Math.max(48, Math.min(180, opts.fanWidth ?? 96)),
+    fanWidth: ductW,
+    fanPassThrough,
     fanActive: opts.fanActive !== false,
     electricControlled: Boolean(opts.electricControlled),
     keyActivate: opts.keyActivate || '',
@@ -1752,6 +1825,33 @@ export function createFan(x, y, angle = 0, opts = {}) {
     color: '#1e293b',
     accent: fanMode === 'suck' ? '#a855f7' : '#38bdf8',
   });
+}
+
+// Safely resize an existing fan duct height (sb.h) in sync with sb.fanWidth without skewing rotated vertices!
+export function resizeFanWidth(body, newWidth) {
+  if (!body?.sb || body.sb.kind !== 'fan' || body.sb._removed) return;
+  const targetH = Math.max(48, Math.min(180, Math.round(newWidth)));
+  const oldH = Math.max(12, body.sb.h || body.sb.fanWidth || 84);
+  if (Math.abs(targetH - oldH) >= 0.5) {
+    const savedAngle = body.angle;
+    const savedStatic = body.isStatic;
+    const savedSensor = body.isSensor;
+    const savedPos = { x: body.position.x, y: body.position.y };
+    if (savedStatic) setBodyStaticSafe(body, false);
+    Body.setAngle(body, 0);
+    Body.scale(body, 1, targetH / oldH);
+    Body.setAngle(body, savedAngle);
+    Body.setPosition(body, savedPos);
+    if (savedStatic) {
+      setBodyStaticSafe(body, true);
+    } else {
+      Body.setVelocity(body, { x: 0, y: 0 });
+      Body.setAngularVelocity(body, 0);
+    }
+    body.isSensor = savedSensor;
+  }
+  body.sb.h = targetH;
+  body.sb.fanWidth = targetH;
 }
 
 export function createBlackHole(x, y, radius = 26, mode = 'attract', strength = 850, opts = {}) {
@@ -2570,7 +2670,8 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
         fanMode: sb.fanMode,
         fanPower: sb.fanPower,
         fanRange: sb.fanRange,
-        fanWidth: sb.fanWidth,
+        fanWidth: sb.fanWidth ?? sb.h,
+        fanPassThrough: sb.fanPassThrough !== false,
         fanActive: sb.fanActive,
         electricControlled: sb.electricControlled,
         keyActivate: sb.keyActivate,
@@ -2582,6 +2683,8 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
   }
 
   if (created) {
+    if (sb.zIndex) created.sb.zIndex = sb.zIndex;
+    if (sb.motorTorque !== undefined) created.sb.motorTorque = sb.motorTorque;
     if (sb.layerMask !== undefined) setBodyLayerMask(created, sb.layerMask);
     if (sb.tGrid && created.sb.tGrid && sb.tGrid.length === created.sb.tGrid.length) {
       created.sb.tGrid.set(sb.tGrid);
@@ -2643,6 +2746,7 @@ export function reconstructPartBody(snap) {
       material: 'rubber',
       radius: r,
       motorRadPerSec: sb.motorRadPerSec ?? 0,
+      motorTorque: sb.motorTorque ?? 1.0,
       motorBrake: Boolean(sb.motorBrake),
       keyForward: sb.keyForward || '',
       keyReverse: sb.keyReverse || '',
