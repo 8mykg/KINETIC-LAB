@@ -28,13 +28,14 @@ const MAX_DYNAMIC_BODIES = 220;
 const VEL_TO_60HZ = FIXED_HZ / 60; // 2.0 at 120Hz
 
 export class SandboxSimulation {
-  constructor(engine, vfx, sound, water = null, electric = null) {
+  constructor(engine, vfx, sound, water = null, electric = null, wind = null) {
     this.engine = engine;
     this.world = engine.world;
     this.vfx = vfx;
     this.sound = sound;
     this.water = water;
     this.electric = electric;
+    this.wind = wind;
     this.activeKeys = new Set();
     this.justPressedKeys = new Set();
     this.laserBeams = [];
@@ -291,6 +292,10 @@ export class SandboxSimulation {
               : '電源'
             : sb.kind === 'switch'
             ? 'スイッチ'
+            : sb.kind === 'fan'
+            ? sb.fanMode === 'suck'
+              ? '吸引ファン'
+              : '送風機'
             : '作動';
         add(sb.keyActivate, act);
       }
@@ -572,8 +577,8 @@ export class SandboxSimulation {
         if (axle) {
           const hostOmega = axle.host && !axle.host.isStatic ? axle.host.angularVelocity : 0;
           const keyBraking = Boolean(sb.keyBrake && this.activeKeys.has(sb.keyBrake));
-          // Electric motor axle accepts power from EITHER the spinning body OR the host frame it's pinned onto!
-          const axleV = Math.max(sb.voltage || 0, axle.host?.sb?.voltage || 0);
+          // Electric motor axle accepts power from insulated axle-pin terminal (non-heating!), spinning body, OR host frame!
+          const axleV = Math.max(sb.axleVoltage || 0, sb.voltage || 0, axle.host?.sb?.voltage || 0);
           const elecPower = axleV >= 3.0;
           const elecScale = sb.electricControlled
             ? elecPower
@@ -774,6 +779,9 @@ export class SandboxSimulation {
       const floorY = this.boundaries?.[0]?.sb?.floorY ?? 792;
       this.water.stepFrom120Hz(floorY);
     }
+
+    // Update Wind, Aerodynamic Drag/Lift, Windmill Torque & Electric Fans (60Hz deterministic + 120Hz blades)
+    this.wind?.stepFrom120Hz(this, dt);
 
     // Post-fluid grace velocity clamp so newly solidified bodies stay calm leaving the step
     const postBodies = Composite.allBodies(this.world);

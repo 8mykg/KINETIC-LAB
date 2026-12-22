@@ -144,6 +144,12 @@ export class SandboxRenderer {
       this.sim.water.draw(ctx, viewBounds, isThermo);
     }
 
+    // Wind & Fan airflow streamlines (zero-GC fixed pool)
+    if (this.sim.wind) {
+      this.sim.wind.updateStreamlines(dt, this.camera, width, height);
+      this.sim.wind.draw(ctx);
+    }
+
     // Constraints (springs, ropes, pins, bolts, axles, piston rods)
     const constraints = Composite.allConstraints(this.engine.world);
     for (const c of constraints) {
@@ -434,6 +440,9 @@ export class SandboxRenderer {
         break;
       case 'lamp':
         this._drawLamp(ctx, sb);
+        break;
+      case 'fan':
+        this._drawFan(ctx, sb);
         break;
       default:
         ctx.restore();
@@ -2095,6 +2104,92 @@ export class SandboxRenderer {
     }
   }
 
+  _drawFan(ctx, sb) {
+    const { w, h, isFiring } = sb;
+    const isSuck = sb.fanMode === 'suck';
+    const accent = isSuck ? '#c084fc' : '#38bdf8';
+    const fxLevel = this.vfx?.fxLevel || 'normal';
+
+    // Subtle airflow cone visualization when fan is active
+    if (isFiring && fxLevel !== 'minimal') {
+      const range = Math.min(260, (sb.fanRange || 380) * 0.65);
+      const halfW = (sb.fanWidth || 96) * 0.5;
+      ctx.save();
+      const grad = ctx.createLinearGradient(w / 2 + 4, 0, w / 2 + 4 + range, 0);
+      const a0 = fxLevel === 'low' ? 0.11 : 0.18;
+      if (isSuck) {
+        grad.addColorStop(0, `rgba(192, 132, 252, ${a0})`);
+        grad.addColorStop(1, 'rgba(192, 132, 252, 0)');
+      } else {
+        grad.addColorStop(0, `rgba(56, 189, 248, ${a0})`);
+        grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      }
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(w / 2 + 4, -halfW * 0.62);
+      ctx.lineTo(w / 2 + 4 + range, -halfW * 1.15);
+      ctx.lineTo(w / 2 + 4 + range, halfW * 1.15);
+      ctx.lineTo(w / 2 + 4, halfW * 0.62);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Fan duct housing
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 5);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = isFiring ? accent : '#64748b';
+    ctx.lineWidth = 1.9;
+    ctx.stroke();
+
+    // Inner rotor chamber
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(-w / 2 + 4, -h / 2 + 5, w - 10, h - 10);
+
+    // Animated spinning impeller blades (side-view oscillation)
+    const phase = sb.bladePhase || 0;
+    const bladeCount = 3;
+    ctx.strokeStyle = isFiring ? (isSuck ? '#e9d5ff' : '#bae6fd') : '#94a3b8';
+    ctx.lineWidth = 3.0;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < bladeCount; i++) {
+      const a = phase + (i * Math.PI * 2) / bladeCount;
+      const by = Math.sin(a) * (h * 0.36);
+      const tilt = Math.cos(a) * 5;
+      ctx.beginPath();
+      ctx.moveTo(-4, by - tilt);
+      ctx.lineTo(4, by + tilt);
+      ctx.stroke();
+    }
+
+    // Center motor hub
+    ctx.fillStyle = isFiring ? accent : '#475569';
+    ctx.beginPath();
+    ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Front protective vent grille bars (+x side)
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1.3;
+    for (let y = -h * 0.36; y <= h * 0.36 + 1; y += 9) {
+      ctx.beginPath();
+      ctx.moveTo(w / 2 - 5, y);
+      ctx.lineTo(w / 2 + 1, y);
+      ctx.stroke();
+    }
+
+    // Direction chevron on back side (-x)
+    const dir = isSuck ? -1 : 1;
+    ctx.strokeStyle = isFiring ? accent : '#94a3b8';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-w / 2 + 6 - dir * 2, -4);
+    ctx.lineTo(-w / 2 + 6 + dir * 2.5, 0);
+    ctx.lineTo(-w / 2 + 6 - dir * 2, 4);
+    ctx.stroke();
+  }
+
   _drawElectricWires(ctx, electric, uiState) {
     const wires = electric.wires;
     if (!wires || wires.length === 0) return;
@@ -2269,7 +2364,11 @@ export class SandboxRenderer {
       const isBrake = Boolean(drivenBody?.sb?.motorBrake);
       const isMotor = Math.abs(motor) > 0.01;
       const isElecMotor = isMotor && Boolean(drivenBody?.sb?.electricControlled);
-      const elecV = Math.max(drivenBody?.sb?.voltage || 0, hostBody?.sb?.voltage || 0);
+      const elecV = Math.max(
+        drivenBody?.sb?.axleVoltage || 0,
+        drivenBody?.sb?.voltage || 0,
+        hostBody?.sb?.voltage || 0
+      );
       const elecActive = isElecMotor && elecV >= 3.0;
 
       if (isSelected) {
@@ -2445,6 +2544,25 @@ export class SandboxRenderer {
       ctx.restore();
     }
 
+    // Axle-Pin insulated motor terminal snap guide when hovering a pin with the Wire tool!
+    if (uiState.wirePinSnap) {
+      const ps = uiState.wirePinSnap;
+      ctx.save();
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(ps.pt.x, ps.pt.y, 13, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.25)';
+      ctx.beginPath();
+      ctx.arc(ps.pt.x, ps.pt.y, 9, 0, Math.PI * 2);
+      ctx.fill();
+      this._drawDimensionTag(ctx, ps.pt.x, ps.pt.y - 14, '軸ピン端子にスナップ (非発熱給電)');
+      ctx.restore();
+    }
+
     // Center-snap target guide when hovering a Gear / Wheel with the Generator tool!
     if (uiState.generatorSnapTarget && !uiState.dragPreview) {
       const gt = uiState.generatorSnapTarget;
@@ -2535,7 +2653,8 @@ export class SandboxRenderer {
         ctx.arc(start.x, start.y, 4.5, 0, Math.PI * 2);
         ctx.arc(end.x, end.y, 4.5, 0, Math.PI * 2);
         ctx.fill();
-        this._drawDimensionTag(ctx, mx, my - 6, `導線接続 L=${Math.round(dist)}`);
+        const pinTag = uiState.wireDragPinTag ? ' · 軸ピン非発熱給電' : '';
+        this._drawDimensionTag(ctx, mx, my - 6, `導線接続 L=${Math.round(dist)}${pinTag}`);
       } else if (tool === 'wood' || tool === 'ice' || tool === 'metal' || tool === 'glass') {
         const w = Math.abs(end.x - start.x);
         const h = Math.abs(end.y - start.y);
@@ -2734,10 +2853,12 @@ export class SandboxRenderer {
         tool === 'spawner' ||
         tool === 'thruster' ||
         tool === 'thermal' ||
-        tool === 'piston'
+        tool === 'piston' ||
+        tool === 'fan'
       ) {
         const angle = Math.atan2(end.y - start.y, end.x - start.x);
         const isCoolerPreview = tool === 'thermal' && uiState.thermalMode === 'cooler';
+        const isFanSuck = tool === 'fan' && uiState.fanMode === 'suck';
         const col =
           tool === 'laser'
             ? 'rgba(255, 46, 99, 0.75)'
@@ -2745,6 +2866,10 @@ export class SandboxRenderer {
             ? 'rgba(251, 146, 60, 0.9)'
             : tool === 'piston'
             ? 'rgba(251, 191, 36, 0.9)'
+            : tool === 'fan'
+            ? isFanSuck
+              ? 'rgba(192, 132, 252, 0.9)'
+              : 'rgba(56, 189, 248, 0.9)'
             : tool === 'thermal'
             ? isCoolerPreview
               ? 'rgba(56, 189, 248, 0.9)'
@@ -2755,23 +2880,66 @@ export class SandboxRenderer {
         ctx.setLineDash([8, 6]);
         ctx.beginPath();
         ctx.moveTo(start.x, start.y);
-        const rayLen = tool === 'piston' ? 130 : tool === 'thruster' ? 120 : tool === 'thermal' ? 210 : 260;
+        const rayLen =
+          tool === 'fan'
+            ? 220
+            : tool === 'piston'
+            ? 130
+            : tool === 'thruster'
+            ? 120
+            : tool === 'thermal'
+            ? 210
+            : 260;
         ctx.lineTo(start.x + Math.cos(angle) * rayLen, start.y + Math.sin(angle) * rayLen);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        if (tool === 'thruster' || tool === 'piston') {
-          // Arrowhead pointing in forward thrust / extension direction
+        if (tool === 'fan') {
+          // Fan duct & airflow cone outline
+          ctx.save();
+          ctx.translate(start.x, start.y);
+          ctx.rotate(angle);
+          ctx.fillStyle = isFanSuck ? 'rgba(192, 132, 252, 0.14)' : 'rgba(56, 189, 248, 0.14)';
+          ctx.beginPath();
+          ctx.moveTo(18, -30);
+          ctx.lineTo(220, -64);
+          ctx.lineTo(220, 64);
+          ctx.lineTo(18, 30);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+          ctx.strokeStyle = isFanSuck ? '#c084fc' : '#38bdf8';
+          ctx.lineWidth = 2;
+          ctx.fillRect(-17, -37, 34, 74);
+          ctx.strokeRect(-17, -37, 34, 74);
+          ctx.restore();
+        }
+
+        if (tool === 'thruster' || tool === 'piston' || tool === 'fan') {
+          // Arrowhead pointing in forward thrust / extension / airflow direction
           const tx = start.x + Math.cos(angle) * rayLen;
           const ty = start.y + Math.sin(angle) * rayLen;
           ctx.save();
           ctx.translate(tx, ty);
           ctx.rotate(angle);
-          ctx.fillStyle = tool === 'piston' ? '#fbbf24' : '#fb923c';
+          ctx.fillStyle =
+            tool === 'piston'
+              ? '#fbbf24'
+              : tool === 'fan'
+              ? isFanSuck
+                ? '#c084fc'
+                : '#38bdf8'
+              : '#fb923c';
           ctx.beginPath();
-          ctx.moveTo(6, 0);
-          ctx.lineTo(-8, -6);
-          ctx.lineTo(-8, 6);
+          if (isFanSuck) {
+            ctx.moveTo(-6, 0);
+            ctx.lineTo(8, -6);
+            ctx.lineTo(8, 6);
+          } else {
+            ctx.moveTo(6, 0);
+            ctx.lineTo(-8, -6);
+            ctx.lineTo(-8, 6);
+          }
           ctx.closePath();
           ctx.fill();
           ctx.restore();

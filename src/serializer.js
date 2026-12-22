@@ -40,6 +40,7 @@ import {
   createElectromagnet,
   createPiston,
   createLamp,
+  createFan,
 } from './entities.js';
 
 const { Body, Composite, Constraint } = window.Matter;
@@ -155,6 +156,13 @@ const SERIALIZABLE_SB_KEYS = [
   'lampColor',
   'litLevel',
   'voltage',
+  'axleVoltage',
+  // Wind & Fan properties
+  'fanMode',
+  'fanPower',
+  'fanRange',
+  'fanWidth',
+  'fanActive',
 ];
 
 export function serializeScene(engine, water = null, meta = {}) {
@@ -250,6 +258,7 @@ export function serializeScene(engine, water = null, meta = {}) {
   }
 
   const wires = meta.electric ? meta.electric.serializeWires() : [];
+  const wind = meta.wind ? meta.wind.serializeConfig() : null;
 
   return {
     app: 'KINETIC_LAB_2D',
@@ -259,6 +268,7 @@ export function serializeScene(engine, water = null, meta = {}) {
       x: r4(engine.gravity.x),
       y: r4(engine.gravity.y),
     },
+    wind,
     camera: meta.camera
       ? {
           x: r2(meta.camera.x),
@@ -470,6 +480,20 @@ function buildBodyFromSnapshot(world, snap) {
         isStatic: Boolean(snap.isStatic),
       });
       break;
+    case 'fan':
+      body = createFan(x, y, 0, {
+        fanMode: sb.fanMode,
+        fanPower: sb.fanPower,
+        fanRange: sb.fanRange,
+        fanWidth: sb.fanWidth,
+        fanActive: sb.fanActive,
+        electricControlled: sb.electricControlled,
+        keyActivate: sb.keyActivate,
+        w: sb.w,
+        h: sb.h,
+        isStatic: Boolean(snap.isStatic),
+      });
+      break;
     case 'carBody':
     case 'wheel':
     case 'ragdollPart':
@@ -507,6 +531,7 @@ export function deserializeScene(data, engine, sim, water, arenaW = 1400, arenaH
     engine.gravity.x = data.gravity.x;
     engine.gravity.y = data.gravity.y;
   }
+  sim?.wind?.deserializeConfig(data.wind || null);
 
   const idToBody = new Map();
   const negGroupMap = new Map();

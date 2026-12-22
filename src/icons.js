@@ -17,6 +17,7 @@ export const ICONS = {
   snap: svg('<path d="M4 9h16M4 15h16M9 4v16M15 4v16"/><circle cx="9" cy="9" r="2" fill="currentColor"/>', 15),
   thermo: svg('<path d="M14 14.76V5a2 2 0 0 0-4 0v9.76a4 4 0 1 0 4 0z"/><circle cx="12" cy="17.5" r="1.5" fill="currentColor" stroke="none"/><line x1="12" y1="10" x2="12" y2="16"/>', 15),
   vfx: svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/>', 15),
+  wind: svg('<path d="M9.59 4.59A2 2 0 1 1 11 8H2"/><path d="M12.59 19.41A2 2 0 1 0 14 16H2"/><path d="M17.73 7.73A2.5 2.5 0 1 1 19.5 12H2"/>', 15),
   undo: svg('<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>', 14),
   redo: svg('<polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/>', 14),
   saveJson: svg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>', 14),
@@ -77,4 +78,5 @@ export const ICONS = {
   electromagnet: svg('<path d="M6 5v7a6 6 0 0 0 12 0V5"/><line x1="4.5" y1="5" x2="7.5" y2="5"/><line x1="16.5" y1="5" x2="19.5" y2="5"/><line x1="6" y1="9" x2="9" y2="9"/><line x1="15" y1="9" x2="18" y2="9"/>'),
   piston: svg('<rect x="2.5" y="7" width="10" height="10" rx="1.5"/><line x1="12.5" y1="12" x2="19" y2="12" stroke-width="2.4"/><line x1="19.5" y1="6.5" x2="19.5" y2="17.5" stroke-width="2.4"/><polyline points="15 9.5 17.5 12 15 14.5"/>'),
   lamp: svg('<circle cx="12" cy="10.5" r="5"/><path d="M9.5 15.5h5v2.2a1.5 1.5 0 0 1-1.5 1.5h-2a1.5 1.5 0 0 1-1.5-1.5v-2.2z"/><line x1="12" y1="2.5" x2="12" y2="3.8"/><line x1="4.5" y1="10.5" x2="5.8" y2="10.5"/><line x1="18.2" y1="10.5" x2="19.5" y2="10.5"/>'),
+  fan: svg('<rect x="3" y="5" width="7.5" height="14" rx="2"/><line x1="6.75" y1="7.5" x2="6.75" y2="16.5"/><path d="M13 8h6.5a2 2 0 1 0-1.4-3.4"/><path d="M13 12h8"/><path d="M13 16h5.5a2 2 0 1 1-1.4 3.4"/>'),
 };

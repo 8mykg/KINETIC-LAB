@@ -746,7 +746,7 @@ body.json-dragover::after {
   gap: 8px;
   z-index: 20;
   width: max-content;
-  max-width: min(calc(100vw - 24px), max(620px, calc(100vw - 496px)));
+  max-width: min(calc(100vw - 24px), max(620px, calc(100vw - 448px)));
   pointer-events: none;
 }
 
@@ -940,14 +940,14 @@ body.json-dragover::after {
   border: 1px solid rgba(148, 163, 184, 0.16);
   background: rgba(30, 41, 59, 0.62);
   color: #cbd5e1;
-  padding: 6px 8px;
+  padding: 6px 6px;
   border-radius: 9px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  min-width: 58px;
+  min-width: 56px;
   transition: transform 0.09s ease, background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 

@@ -238,6 +238,7 @@ const DEFAULT_DENSITY_TABLE = {
   piston: 0.0038,
   pistonHead: 0.0026,
   lamp: 0.002,
+  fan: 0.0024,
 };
 
 function initThermalField(body) {
@@ -444,6 +445,7 @@ const CONDUCTIVE_KINDS = new Set([
   'piston',
   'pistonHead',
   'lamp',
+  'fan',
 ]);
 
 function tagBody(body, meta) {
@@ -532,6 +534,7 @@ const DEFAULT_DENSITY_BY_KIND = {
   piston: 0.0038,
   pistonHead: 0.0026,
   lamp: 0.002,
+  fan: 0.0024,
 };
 
 // Safe Static <-> Dynamic switcher: Matter.js leaves mass/inertia=Infinity when unfreezing
@@ -1718,6 +1721,39 @@ export function createLamp(x, y, angle = 0, opts = {}) {
   });
 }
 
+// Electric / Standalone Fan (Blows or Sucks air, drives wind turbines & gliders, bolt-mountable!)
+export function createFan(x, y, angle = 0, opts = {}) {
+  const fanMode = opts.fanMode === 'suck' ? 'suck' : 'blow';
+  const w = opts.w ?? 34;
+  const h = opts.h ?? 74;
+  const body = Bodies.rectangle(x, y, w, h, {
+    angle,
+    density: 0.0024,
+    friction: 0.45,
+    restitution: 0.12,
+    isStatic: opts.isStatic ?? true,
+  });
+  return tagBody(body, {
+    kind: 'fan',
+    label: fanMode === 'suck' ? '吸引ファン' : '送風機 (ファン)',
+    material: 'metal',
+    w,
+    h,
+    fanMode, // 'blow' | 'suck'
+    fanPower: Math.max(150, Math.min(1800, opts.fanPower ?? 850)),
+    fanRange: Math.max(120, Math.min(680, opts.fanRange ?? 380)),
+    fanWidth: Math.max(48, Math.min(180, opts.fanWidth ?? 96)),
+    fanActive: opts.fanActive !== false,
+    electricControlled: Boolean(opts.electricControlled),
+    keyActivate: opts.keyActivate || '',
+    isFiring: opts.fanActive !== false && !opts.keyActivate && !opts.electricControlled,
+    bladePhase: 0,
+    conductive: true,
+    color: '#1e293b',
+    accent: fanMode === 'suck' ? '#a855f7' : '#38bdf8',
+  });
+}
+
 export function createBlackHole(x, y, radius = 26, mode = 'attract', strength = 850, opts = {}) {
   const mag = Math.max(50, Math.abs(strength));
   const isRepel = mode === 'repel';
@@ -2526,6 +2562,18 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
       created = createLamp(x, y, body.angle, {
         lampMode: sb.lampMode,
         lampColor: sb.lampColor,
+        isStatic: body.isStatic,
+      });
+      break;
+    case 'fan':
+      created = createFan(x, y, body.angle, {
+        fanMode: sb.fanMode,
+        fanPower: sb.fanPower,
+        fanRange: sb.fanRange,
+        fanWidth: sb.fanWidth,
+        fanActive: sb.fanActive,
+        electricControlled: sb.electricControlled,
+        keyActivate: sb.keyActivate,
         isStatic: body.isStatic,
       });
       break;

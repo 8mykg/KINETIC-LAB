@@ -31,12 +31,14 @@ import {
   createElectromagnet,
   createPiston,
   createLamp,
+  createFan,
 } from './entities.js';
 
 const { Composite, Body } = window.Matter;
 
 export const PRESETS = [
   { id: 'empty', name: '新規キャンバス（まっさら）', desc: 'ゼロから自由に設計・実験する' },
+  { id: 'wind_lab', name: 'サンプル: 風力発電＆空力ラボ', desc: 'F電動ファン風力発電→蓄電池・上昇気流風洞（翼/ボール浮遊 vs 鉄球）・水しぶき＆吸引ファン' },
   { id: 'electric_lab', name: 'サンプル: 電気回路＆電磁石ラボ', desc: '水車発電＋蓄電池レーザー・感圧→遅延リレー→ピストン・K電磁石・H電熱水沸騰' },
   { id: 'thermal_lab', name: 'サンプル: 1000℃鉄球＆溶融鉄ラボ', desc: '赤熱鉄球の氷融解・Fバーナー延焼＆鉄棒伝導・M鉄融解＆再凝固・C冷却氷結（Tサーモ）' },
   { id: 'rc_arena', name: 'サンプル: 操縦ロケット＆武装カー', desc: '矢印キー走行・↑ブースト・Wロケット・X砲撃・Bリモコン爆破' },
@@ -47,11 +49,106 @@ export const PRESETS = [
   { id: 'ragdoll_park', name: 'サンプル: スタント＆バネ実験場', desc: '車両・バウンサー・バネ吊り台・爆弾' },
 ];
 
-export function loadPreset(world, presetId, arenaW, arenaH, water = null, electric = null) {
+export function loadPreset(world, presetId, arenaW, arenaH, water = null, electric = null, wind = null) {
   const floorY = arenaH - 28;
   const cx = arenaW / 2;
 
   if (presetId === 'empty') {
+    return;
+  }
+
+  if (presetId === 'wind_lab') {
+    if (wind) {
+      wind.speed = 140;
+      wind.angleDeg = 0;
+      wind.turbulence = 0.25;
+      wind.airDragEnabled = true;
+      wind.airDragStrength = 1.0;
+    }
+
+    // 1. Left Station: Electric Wind Turbine! F-key 24V Fan spins a 16-tooth Generator Gear -> charges Storage Battery + Cyan LED!
+    const lx = cx - 350;
+    const bat24 = createBattery(world, lx - 165, floorY - 220, 0, { powerMode: 'battery', voltageOut: 24, isStatic: true });
+    const fanSw = createSwitch(lx - 90, floorY - 220, 0, { switchMode: 'key', switchOn: true, keyActivate: 'KeyF', isStatic: true });
+    const windFan = createFan(lx - 130, floorY - 190, 0, {
+      fanMode: 'blow',
+      fanPower: 1150,
+      fanRange: 420,
+      fanWidth: 100,
+      isStatic: true,
+    });
+    windFan.sb.electricControlled = true;
+
+    const turbine = createGear(world, lx + 48, floorY - 135, 72, 16, 0, {
+      mountType: 'generator',
+      genLoadResist: 0.45,
+    });
+    const stoBat = createBattery(world, lx + 165, floorY - 210, 0, {
+      powerMode: 'storage',
+      voltageOut: 12,
+      charge: 15,
+      chargeCapacity: 100,
+      isStatic: true,
+    });
+    const windLed = createLamp(lx + 165, floorY - 140, 0, { lampMode: 'led', lampColor: '#38bdf8', isStatic: true });
+    Composite.add(world, [fanSw, windFan, windLed]);
+    if (electric) {
+      electric.addWire(bat24, bat24.position, fanSw, fanSw.position);
+      electric.addWire(fanSw, fanSw.position, windFan, windFan.position);
+      electric.addWire(turbine.generator, turbine.generator.position, stoBat, stoBat.position);
+      electric.addWire(stoBat, stoBat.position, windLed, windLed.position);
+    }
+
+    // 2. Center Station: Vertical Updraft Wind Tunnel! Floats light glider plank, elastic ball & wood cube while heavy iron ball stays grounded!
+    const mx = cx + 30;
+    const ductL = createWall(mx - 105, floorY - 170, 14, 340, 0);
+    const ductR = createWall(mx + 105, floorY - 170, 14, 340, 0);
+    const upFanL = createFan(mx - 42, floorY - 20, -Math.PI / 2, {
+      fanMode: 'blow',
+      fanPower: 1380,
+      fanRange: 500,
+      fanWidth: 112,
+      isStatic: true,
+    });
+    const upFanR = createFan(mx + 42, floorY - 20, -Math.PI / 2, {
+      fanMode: 'blow',
+      fanPower: 1380,
+      fanRange: 500,
+      fanWidth: 112,
+      isStatic: true,
+    });
+    const glider = createWoodBox(mx, floorY - 190, 108, 12, { angle: -0.2 });
+    const floatBall = createSuperBall(mx - 46, floorY - 115, 20);
+    const floatWood = createWoodBox(mx + 46, floorY - 115, 36, 36);
+    const heavyIron = createHeavyBall(mx, floorY - 70, 22);
+    Composite.add(world, [ductL, ductR, upFanL, upFanR, glider, floatBall, floatWood, heavyIron]);
+
+    // 3. Right Station: Crosswind Water Curtain + Purple Suction Fan Vacuum!
+    const rx = cx + 355;
+    const faucet = createSpawner(rx - 95, floorY - 295, 'water', 0.11, Math.PI / 2, {
+      isStatic: true,
+      launchSpeed: 210,
+      waterAmount: 3,
+    });
+    const sprayFan = createFan(rx - 175, floorY - 185, -0.08, {
+      fanMode: 'blow',
+      fanPower: 980,
+      fanRange: 340,
+      fanWidth: 100,
+      isStatic: true,
+    });
+    const catchL = createWall(rx - 20, floorY - 40, 14, 80, 0);
+    const catchR = createWall(rx + 150, floorY - 40, 14, 80, 0);
+    const vacFan = createFan(rx + 185, floorY - 210, Math.PI, {
+      fanMode: 'suck',
+      fanPower: 1080,
+      fanRange: 340,
+      fanWidth: 110,
+      isStatic: true,
+    });
+    const lightCube1 = createWoodBox(rx + 40, floorY - 220, 28, 28);
+    const lightCube2 = createWoodBox(rx + 85, floorY - 185, 28, 28);
+    Composite.add(world, [faucet, sprayFan, catchL, catchR, vacFan, lightCube1, lightCube2]);
     return;
   }
 

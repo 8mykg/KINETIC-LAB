@@ -35,6 +35,7 @@ const AUTO_ELECTRIC_ACTUATORS = new Set([
   'spawner',
   'thruster',
   'blackhole',
+  'fan',
 ]);
 
 const WATER_CELL_SIZE = 32;
@@ -89,6 +90,7 @@ export class ElectricSystem {
     this._adj = new Map();
     this._extVoltMap = new Map();
     this._voltMap = new Map();
+    this._axleVoltMap = new Map();
     this._relayInV = new Map();
     this._waterCells = new Map();
     this._compId = new Map();
@@ -105,6 +107,7 @@ export class ElectricSystem {
     this._adj.clear();
     this._extVoltMap.clear();
     this._voltMap.clear();
+    this._axleVoltMap.clear();
     this._relayInV.clear();
     this._waterCells.clear();
     this._compId.clear();
@@ -156,12 +159,18 @@ export class ElectricSystem {
     };
     this.wires.push(wire);
 
-    // Auto-enable electric control on controllable gizmos (including motorized-pin bodies!) when wired by the user!
+    // Auto-enable electric control on controllable gizmos (or any axle-pin motor port!) when wired by the user!
     if (!opts.skipAutoElectricControl) {
-      if (AUTO_ELECTRIC_ACTUATORS.has(bodyA.sb.kind) || Math.abs(bodyA.sb.motorRadPerSec || 0) > 0.01) {
+      if (snapA.port === 'pin') {
+        bodyA.sb.electricControlled = true;
+        if (Math.abs(bodyA.sb.motorRadPerSec || 0) < 0.05) bodyA.sb.motorRadPerSec = 4.0;
+      } else if (AUTO_ELECTRIC_ACTUATORS.has(bodyA.sb.kind) || Math.abs(bodyA.sb.motorRadPerSec || 0) > 0.01) {
         bodyA.sb.electricControlled = true;
       }
-      if (AUTO_ELECTRIC_ACTUATORS.has(bodyB.sb.kind) || Math.abs(bodyB.sb.motorRadPerSec || 0) > 0.01) {
+      if (snapB.port === 'pin') {
+        bodyB.sb.electricControlled = true;
+        if (Math.abs(bodyB.sb.motorRadPerSec || 0) < 0.05) bodyB.sb.motorRadPerSec = 4.0;
+      } else if (AUTO_ELECTRIC_ACTUATORS.has(bodyB.sb.kind) || Math.abs(bodyB.sb.motorRadPerSec || 0) > 0.01) {
         bodyB.sb.electricControlled = true;
       }
     }
@@ -468,9 +477,10 @@ export class ElectricSystem {
       }
     }
 
-    // 3. Add explicit wire edges (respecting open switches and directional relay IN/OUT ports!)
+    // 3. Add explicit wire edges (respecting open switches, directional relay IN/OUT, and insulated axle-pin motor ports!)
     const relayInEdges = []; // { relayId, fromId }
     const relayOutEdges = []; // { relayId, toId }
+    const axlePinEdges = []; // { targetId, fromId, fromRelayOut }
 
     for (let i = 0; i < this.wires.length; i++) {
       const w = this.wires[i];
@@ -485,6 +495,23 @@ export class ElectricSystem {
 
       const isRelayA = sbA.kind === 'relay';
       const isRelayB = sbB.kind === 'relay';
+      const isPinA = w.portA === 'pin';
+      const isPinB = w.portB === 'pin';
+
+      // Insulated Axle-Pin Motor Terminals: deliver voltage directly to sb.axleVoltage WITHOUT energizing/overheating body!
+      if (isPinA && !isPinB) {
+        if (!isRelayB || w.portB === 'out') {
+          axlePinEdges.push({ targetId: sbA.id, fromId: sbB.id, fromRelayOut: isRelayB && w.portB === 'out' });
+        }
+        continue;
+      }
+      if (isPinB && !isPinA) {
+        if (!isRelayA || w.portA === 'out') {
+          axlePinEdges.push({ targetId: sbB.id, fromId: sbA.id, fromRelayOut: isRelayA && w.portA === 'out' });
+        }
+        continue;
+      }
+      if (isPinA && isPinB) continue;
 
       if (isRelayA && !isRelayB) {
         if (w.portA === 'in') relayInEdges.push({ relayId: sbA.id, fromId: sbB.id });
@@ -819,6 +846,7 @@ export class ElectricSystem {
           } else if (sb.electricControlled && v >= 3.0) {
             if (sb.kind === 'laser') loadSum += 1.65 * vNorm;
             else if (sb.kind === 'thermal' || sb.kind === 'thruster') loadSum += 1.9 * vNorm;
+            else if (sb.kind === 'fan') loadSum += 1.3 * vNorm;
             else if (Math.abs(sb.motorRadPerSec || 0) > 0.01) loadSum += 1.25 * vNorm;
             else loadSum += 0.95 * vNorm;
           } else if ((sb.kind === 'metal' || sb.kind === 'metalBall' || sb.kind === 'gear') && v >= 24) {
@@ -855,6 +883,34 @@ export class ElectricSystem {
       }
       compLoad.set(cid, loadSum);
       compDischargers.set(cid, dischargerCount);
+    }
+
+    // Resolve insulated axle-pin motor feeds (axlePinEdges -> sb.axleVoltage) & include their motor draw in compLoad!
+    const axleVoltMap = this._axleVoltMap;
+    axleVoltMap.clear();
+    const countedPinMotors = new Set();
+    for (let i = 0; i < axlePinEdges.length; i++) {
+      const e = axlePinEdges[i];
+      let srcV = 0;
+      if (e.fromRelayOut) {
+        const srcRelay = bodyById.get(e.fromId);
+        srcV = srcRelay?.sb?.relayOutputOn ? (srcRelay.sb.relayOutputV || 0) * 0.99 : 0;
+      } else {
+        srcV = (voltMap.get(e.fromId) || 0) * 0.99;
+      }
+      if (srcV > (axleVoltMap.get(e.targetId) || 0)) {
+        axleVoltMap.set(e.targetId, srcV);
+      }
+      if (srcV >= 3.0 && !countedPinMotors.has(e.targetId)) {
+        const tb = bodyById.get(e.targetId);
+        if (tb?.sb && Math.abs(tb.sb.motorRadPerSec || 0) > 0.01) {
+          countedPinMotors.add(e.targetId);
+          const srcCid = compId.get(e.fromId);
+          if (srcCid) {
+            compLoad.set(srcCid, (compLoad.get(srcCid) || 0) + 1.25 * (srcV / 12));
+          }
+        }
+      }
     }
 
     // Apply Storage Battery discharge drain proportional to actual circuit load!
@@ -908,6 +964,7 @@ export class ElectricSystem {
       const sb = b.sb;
       const v = sb.kind === 'relay' ? Math.max(sb.relayInputV || 0, sb.relayOutputV || 0) : voltMap.get(sb.id) || 0;
       sb.voltage = v;
+      sb.axleVoltage = axleVoltMap.get(sb.id) || 0;
 
       // A. Electric Detonation of TNT / Bombs / Mines!
       if (sb.explosive && !sb._ignited && v >= 6.0) {
@@ -936,7 +993,9 @@ export class ElectricSystem {
         }
       }
 
-      // C. High-Voltage Overcurrent Joule Heating in Metal Conductors (>= 24V)
+      // C. High-Voltage Overcurrent Joule Heating in Metal Conductors (>= 24V directly on body)
+      //    Note: Wiring directly to an Axle Pin (port === 'pin') feeds sb.axleVoltage ONLY (sb.voltage stays 0)
+      //    so axle-pin motor power NEVER overheats gears or metal beams!
       if ((sb.kind === 'metal' || sb.kind === 'metalBall' || sb.kind === 'gear') && v >= 24) {
         const excess = (v - 18) / 12; // 24V -> 0.5, 48V -> 2.5
         const targetCap = Math.min(1360, 120 + excess * 490);
@@ -948,9 +1007,9 @@ export class ElectricSystem {
           this.vfx?.spawnElectricSpark(
             b.position.x + (Math.random() - 0.5) * (sb.w || 24),
             b.position.y + (Math.random() - 0.5) * (sb.h || 24),
-            0.7
+            0.65
           );
-          this.sound?.playElectricZap(0.5);
+          this.sound?.playElectricZap(0.45);
         }
       }
 
@@ -977,13 +1036,17 @@ export class ElectricSystem {
         continue;
       }
       const vA =
-        sbA.kind === 'relay'
+        w.portA === 'pin'
+          ? sbA.axleVoltage || 0
+          : sbA.kind === 'relay'
           ? w.portA === 'out'
             ? sbA.relayOutputV || 0
             : sbA.relayInputV || 0
           : sbA.voltage || 0;
       const vB =
-        sbB.kind === 'relay'
+        w.portB === 'pin'
+          ? sbB.axleVoltage || 0
+          : sbB.kind === 'relay'
           ? w.portB === 'out'
             ? sbB.relayOutputV || 0
             : sbB.relayInputV || 0
