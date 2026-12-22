@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
-  <link rel="stylesheet" href="./style.css?v=21" />
+  <link rel="stylesheet" href="./style.css?v=22" />
 </head>
 <body>
   <canvas id="sandbox-canvas"></canvas>
@@ -44,6 +44,11 @@
       <button id="btn-thermo" class="ctrl-btn" title="サーモグラフィ温度表示 ON/OFF (T)">
         <span id="thermo-icon" class="icon-slot"></span>
         <span>サーモ</span>
+      </button>
+
+      <button id="btn-vfx" class="ctrl-btn" title="パーティクル・エフェクト表示切替（標準 / 控えめ / 最小）">
+        <span id="vfx-icon" class="icon-slot"></span>
+        <span id="vfx-label">演出:標準</span>
       </button>
 
       <button id="btn-mute" class="ctrl-btn icon-only" title="効果音 ON/OFF"></button>
@@ -183,19 +188,19 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/audio.js": "./src/audio.js?v=21",
-      "./src/electric.js": "./src/electric.js?v=21",
-      "./src/entities.js": "./src/entities.js?v=21",
-      "./src/icons.js": "./src/icons.js?v=21",
-      "./src/presets.js": "./src/presets.js?v=21",
-      "./src/renderer.js": "./src/renderer.js?v=21",
-      "./src/serializer.js": "./src/serializer.js?v=21",
-      "./src/simulation.js": "./src/simulation.js?v=21",
-      "./src/vfx.js": "./src/vfx.js?v=21",
-      "./src/water.js": "./src/water.js?v=21"
+      "./src/audio.js": "./src/audio.js?v=22",
+      "./src/electric.js": "./src/electric.js?v=22",
+      "./src/entities.js": "./src/entities.js?v=22",
+      "./src/icons.js": "./src/icons.js?v=22",
+      "./src/presets.js": "./src/presets.js?v=22",
+      "./src/renderer.js": "./src/renderer.js?v=22",
+      "./src/serializer.js": "./src/serializer.js?v=22",
+      "./src/simulation.js": "./src/simulation.js?v=22",
+      "./src/vfx.js": "./src/vfx.js?v=22",
+      "./src/water.js": "./src/water.js?v=22"
     }
   }
   </script>
-  <script type="module" src="./src/main.js?v=21"></script>
+  <script type="module" src="./src/main.js?v=22"></script>
 </body>
 </html>

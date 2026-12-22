@@ -331,7 +331,9 @@ export class SandboxRenderer {
 
     if (sb.kind === 'gear') {
       this._drawGear(ctx, body, isSelected, isHoveredErase);
-      if (uiState?.thermography || (sb.temp ?? 20) > 280) {
+      const maxT = sb.maxTemp ?? sb.temp ?? 20;
+      const minT = sb.minTemp ?? sb.temp ?? 20;
+      if (uiState?.thermography || maxT > 280 || minT < -8) {
         this._drawWorldPolyThermalOverlay(ctx, body, Boolean(uiState?.thermography));
       }
       ctx.restore();
@@ -776,15 +778,26 @@ export class SandboxRenderer {
   }
 
   _drawWorldPolyThermalOverlay(ctx, body, isThermo) {
-    const temp = body.sb?.temp ?? 20;
+    const sb = body.sb;
+    if (!sb) return;
+    const temp = sb.temp ?? 20;
+    const maxT = sb.maxTemp ?? temp;
+    const minT = sb.minTemp ?? temp;
     const parts = body.parts.length > 1 ? body.parts.slice(1) : [body];
     ctx.save();
-    let fill;
+    let fill = null;
     if (isThermo) {
-      fill = tempToThermoColor(temp, 0.8);
-    } else {
-      const heat = Math.min(1, (temp - 280) / 880);
-      fill = `rgba(255, ${Math.round(60 + heat * 185)}, ${Math.round(Math.max(0, heat - 0.5) * 400)}, ${(0.2 + heat * 0.65).toFixed(2)})`;
+      fill = tempToThermoColor(temp, 0.82);
+    } else if (maxT > 280) {
+      const heat = Math.min(1, (maxT - 280) / 880);
+      fill = `rgba(255, ${Math.round(52 + heat * 192)}, ${Math.round(Math.max(0, heat - 0.5) * 400)}, ${(0.18 + heat * 0.65).toFixed(2)})`;
+    } else if (minT < -8) {
+      const cold = Math.min(1, (-minT - 8) / 110);
+      fill = `rgba(125, 211, 252, ${(cold * 0.34).toFixed(2)})`;
+    }
+    if (!fill) {
+      ctx.restore();
+      return;
     }
     ctx.fillStyle = fill;
     for (const part of parts) {
@@ -1154,6 +1167,9 @@ export class SandboxRenderer {
       ctx.stroke();
     }
 
+    // Wrap local hub transform in save/restore so world-space overlays (e.g. thermography / heat glow)
+    // NEVER inherit a double translation + rotation (fixes floating orange ghost gear bug)!
+    ctx.save();
     ctx.translate(body.position.x, body.position.y);
     ctx.rotate(body.angle);
 
@@ -1194,6 +1210,7 @@ export class SandboxRenderer {
       ctx.arc(0, 0, sb.radius + 4, 0, Math.PI * 2);
       ctx.stroke();
     }
+    ctx.restore();
   }
 
   _drawLaserEmitter(ctx, sb) {
@@ -1629,8 +1646,9 @@ export class SandboxRenderer {
       ctx.fill();
       ctx.stroke();
 
-      // Copper stator coil segments
-      ctx.strokeStyle = '#d97706';
+      // Copper stator coil segments (brighten slightly when under real electrical load!)
+      const loadGlow = Math.min(1, (sb.genLoad || 0) / 3.0);
+      ctx.strokeStyle = loadGlow > 0.25 && lit > 0.1 ? '#fbbf24' : '#d97706';
       ctx.lineWidth = 3.2;
       for (let i = 0; i < 4; i++) {
         const a0 = i * (Math.PI / 2) + 0.2;
@@ -1655,6 +1673,73 @@ export class SandboxRenderer {
       ctx.beginPath();
       ctx.arc(0, 0, r * 0.34, 0, Math.PI * 2);
       ctx.fill();
+      return;
+    }
+
+    if (sb.powerMode === 'storage') {
+      const { w, h } = sb;
+      const cap = Math.max(20, sb.chargeCapacity || 100);
+      const ratio = Math.max(0, Math.min(1, (sb.charge ?? 0) / cap));
+      const pct = Math.round(ratio * 100);
+      const state = sb.chargeState || 'idle';
+      const isCharging = state === 'charging';
+      const isDischarging = state === 'discharging';
+      const v = Math.round(sb.voltageOut || 12);
+
+      // Battery shell
+      this._roundRect(ctx, -w / 2, -h / 2, w - 4, h, 5);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = isCharging
+        ? '#38bdf8'
+        : isDischarging
+        ? '#facc15'
+        : ratio > 0.05
+        ? '#10b981'
+        : '#475569';
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+
+      // Positive terminal nub on right side
+      ctx.fillStyle = isCharging ? '#7dd3fc' : ratio > 0.05 ? '#34d399' : '#64748b';
+      ctx.fillRect(w / 2 - 4, -h * 0.24, 5, h * 0.48);
+
+      // Charge bar background & segmented live fill
+      const barX = -w / 2 + 5;
+      const barY = -h / 2 + 5;
+      const barW = w - 14;
+      const barH = h - 10;
+      ctx.fillStyle = 'rgba(30, 41, 59, 0.9)';
+      this._roundRect(ctx, barX, barY, barW, barH, 3);
+      ctx.fill();
+
+      if (ratio > 0.005) {
+        const fillCol = isCharging
+          ? '#38bdf8'
+          : ratio > 0.45
+          ? '#10b981'
+          : ratio > 0.18
+          ? '#f59e0b'
+          : '#ef4444';
+        ctx.fillStyle = fillCol;
+        ctx.globalAlpha = 0.38;
+        this._roundRect(ctx, barX, barY, Math.max(3, barW * ratio), barH, 3);
+        ctx.fill();
+        ctx.globalAlpha = 0.95;
+        ctx.fillRect(barX, barY + barH - 4, Math.max(2, barW * ratio), 4);
+        ctx.globalAlpha = 1;
+      }
+
+      // Live charge % + voltage readout
+      ctx.fillStyle = isCharging ? '#e0f2fe' : '#f8fafc';
+      ctx.font = '800 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const tag = isCharging ? `+${pct}%` : `${pct}%`;
+      ctx.fillText(tag, -2, -3.5);
+      ctx.fillStyle = isDischarging ? '#fef08a' : '#94a3b8';
+      ctx.font = '700 8px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText(`${v}V`, -2, 6.5);
       return;
     }
 
@@ -1712,7 +1797,49 @@ export class SandboxRenderer {
       return;
     }
 
-    // Toggle switch housing
+    if (sb.switchMode === 'key') {
+      // Key-Only Toggle Switch (immune to physical impacts — clean illuminated keycap aesthetic!)
+      this._roundRect(ctx, -w / 2, -h / 2, w, h, 6);
+      ctx.fillStyle = on ? '#0f293a' : '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = on ? '#38bdf8' : '#64748b';
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+
+      // Inner keycap plate
+      this._roundRect(ctx, -w / 2 + 5, -h / 2 + 4, w - 10, h - 8, 4);
+      ctx.fillStyle = on ? 'rgba(56, 189, 248, 0.24)' : 'rgba(51, 65, 85, 0.45)';
+      ctx.fill();
+      ctx.strokeStyle = on ? '#7dd3fc' : '#475569';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      // Key label (e.g., K, H, Space, or KEY)
+      const rawKey = sb.keyActivate || '';
+      const shortKey = rawKey.startsWith('Key')
+        ? rawKey.slice(3)
+        : rawKey.startsWith('Digit')
+        ? rawKey.slice(5)
+        : rawKey === 'Space'
+        ? 'SPC'
+        : rawKey
+        ? rawKey.slice(0, 3).toUpperCase()
+        : 'KEY';
+      ctx.fillStyle = on ? '#e0f2fe' : '#cbd5e1';
+      ctx.font = '800 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(shortKey, 0, 0.5);
+
+      // Tiny status dot at corner
+      ctx.fillStyle = on ? '#4ade80' : '#475569';
+      ctx.beginPath();
+      ctx.arc(w / 2 - 5, -h / 2 + 5, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+
+    // Toggle switch housing (impact + key)
     this._roundRect(ctx, -w / 2, -h / 2, w, h, 5);
     ctx.fillStyle = '#0f172a';
     ctx.fill();
@@ -1789,23 +1916,36 @@ export class SandboxRenderer {
     const isRepel = sb.magnetMode === 'repel';
     const fieldCol = isRepel ? '#f43f5e' : '#38bdf8';
 
-    // Pulsing magnetic field waves when energized!
+    // Pulsing magnetic field waves when energized (scaled cleanly with VFX quality level!)
+    const fxLevel = this.vfx?.fxLevel || 'normal';
     if (active) {
       ctx.save();
-      const range = Math.min(180, (sb.magnetRange || 260) * 0.55);
-      for (let i = 0; i < 3; i++) {
-        const phase = (this.time * 1.4 + i / 3) % 1;
-        const t = isRepel ? phase : 1 - phase;
-        const rr = 22 + t * range;
-        const alpha = (1 - Math.abs(t - 0.5) * 1.8) * 0.42;
-        if (alpha <= 0.02) continue;
+      const range = Math.min(175, (sb.magnetRange || 260) * 0.52);
+      if (fxLevel === 'minimal') {
         ctx.strokeStyle = fieldCol;
-        ctx.globalAlpha = alpha;
-        ctx.lineWidth = 1.6;
-        ctx.setLineDash([7, 6]);
+        ctx.globalAlpha = 0.2;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([6, 6]);
         ctx.beginPath();
-        ctx.arc(0, 0, rr, 0, Math.PI * 2);
+        ctx.arc(0, 0, range, 0, Math.PI * 2);
         ctx.stroke();
+      } else {
+        const ringCount = fxLevel === 'low' ? 2 : 3;
+        const maxAlpha = fxLevel === 'low' ? 0.16 : 0.28;
+        for (let i = 0; i < ringCount; i++) {
+          const phase = (this.time * 1.3 + i / ringCount) % 1;
+          const t = isRepel ? phase : 1 - phase;
+          const rr = 22 + t * range;
+          const alpha = (1 - Math.abs(t - 0.5) * 1.8) * maxAlpha;
+          if (alpha <= 0.02) continue;
+          ctx.strokeStyle = fieldCol;
+          ctx.globalAlpha = alpha;
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([7, 6]);
+          ctx.beginPath();
+          ctx.arc(0, 0, rr, 0, Math.PI * 2);
+          ctx.stroke();
+        }
       }
       ctx.restore();
     }
@@ -1917,17 +2057,18 @@ export class SandboxRenderer {
       return;
     }
 
-    // LED Lamp module with additive glow halo!
+    // LED Lamp module with additive glow halo (respects VFX quality setting so busy scenes stay crisp!)
     const col = sb.lampColor || '#38bdf8';
-    if (lit > 0.05) {
+    const fxLevel = this.vfx?.fxLevel || 'normal';
+    if (lit > 0.05 && fxLevel !== 'minimal') {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      const glowR = Math.max(w, h) * (1.2 + lit * 0.9);
+      const glowR = Math.max(w, h) * (fxLevel === 'low' ? 0.85 + lit * 0.45 : 1.05 + lit * 0.72);
       const grad = ctx.createRadialGradient(0, 0, 3, 0, 0, glowR);
       grad.addColorStop(0, col);
       grad.addColorStop(0.45, col);
       grad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.globalAlpha = Math.min(0.65, lit * 0.48);
+      ctx.globalAlpha = Math.min(fxLevel === 'low' ? 0.22 : 0.38, lit * (fxLevel === 'low' ? 0.18 : 0.34));
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.arc(0, 0, glowR, 0, Math.PI * 2);
@@ -2122,20 +2263,53 @@ export class SandboxRenderer {
     if (kind === 'pin' || kind === 'motorPin') {
       const cx = pB.x;
       const cy = pB.y;
-      const motor = c.bodyB?.sb?.motorRadPerSec || c.bodyA?.sb?.motorRadPerSec || 0;
-      const isBrake = Boolean(c.bodyB?.sb?.motorBrake || c.bodyA?.sb?.motorBrake);
+      const drivenBody = (c.bodyB && !c.bodyB.isStatic && c.bodyB) || (c.bodyA && !c.bodyA.isStatic && c.bodyA) || null;
+      const hostBody = drivenBody === c.bodyB ? c.bodyA : c.bodyB;
+      const motor = drivenBody?.sb?.motorRadPerSec || 0;
+      const isBrake = Boolean(drivenBody?.sb?.motorBrake);
       const isMotor = Math.abs(motor) > 0.01;
+      const isElecMotor = isMotor && Boolean(drivenBody?.sb?.electricControlled);
+      const elecV = Math.max(drivenBody?.sb?.voltage || 0, hostBody?.sb?.voltage || 0);
+      const elecActive = isElecMotor && elecV >= 3.0;
+
       if (isSelected) {
         ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = 2;
         ctx.setLineDash([4, 3]);
         ctx.beginPath();
-        ctx.arc(cx, cy, 11.5, 0, Math.PI * 2);
+        ctx.arc(cx, cy, 12.5, 0, Math.PI * 2);
         ctx.stroke();
         ctx.setLineDash([]);
       }
+
+      // Electric Motor Pin outer halo ring (glows & spins when powered, dim dashed ring when idle!)
+      if (isElecMotor) {
+        ctx.save();
+        ctx.translate(cx, cy);
+        if (elecActive) {
+          ctx.rotate(this.time * Math.sign(motor) * 4.5);
+          ctx.strokeStyle = elecV >= 24 ? '#38bdf8' : '#facc15';
+          ctx.lineWidth = 2.0;
+          ctx.setLineDash([5, 4]);
+        } else {
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([3, 3]);
+        }
+        ctx.beginPath();
+        ctx.arc(0, 0, 9.2, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       ctx.fillStyle = isBrake
         ? '#f43f5e'
+        : isElecMotor
+        ? elecActive
+          ? motor >= 0
+            ? '#facc15'
+            : '#38bdf8'
+          : '#475569'
         : isMotor
         ? motor >= 0
           ? '#fbbf24'
@@ -2146,7 +2320,7 @@ export class SandboxRenderer {
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(cx, cy, isMotor || isBrake ? 5.5 : 5.2, 0, Math.PI * 2);
+      ctx.arc(cx, cy, isMotor || isBrake ? 5.6 : 5.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       if (c.bodyA && c.bodyB) {
@@ -2268,6 +2442,37 @@ export class SandboxRenderer {
       ctx.moveTo(s.x, s.y - 6);
       ctx.lineTo(s.x, s.y + 6);
       ctx.stroke();
+      ctx.restore();
+    }
+
+    // Center-snap target guide when hovering a Gear / Wheel with the Generator tool!
+    if (uiState.generatorSnapTarget && !uiState.dragPreview) {
+      const gt = uiState.generatorSnapTarget;
+      const gx = gt.position.x;
+      const gy = gt.position.y;
+      const gr = Math.max(16, Math.min(28, Math.round((gt.sb?.coreRadius || gt.sb?.radius || 28) * 0.56)));
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(gx, gy, gr + 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
+      ctx.beginPath();
+      ctx.arc(gx, gy, gr, 0, Math.PI * 2);
+      ctx.fill();
+      // Center crosshair
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(gx - 9, gy);
+      ctx.lineTo(gx + 9, gy);
+      ctx.moveTo(gx, gy - 9);
+      ctx.lineTo(gx, gy + 9);
+      ctx.stroke();
+      this._drawDimensionTag(ctx, gx, gy - gr - 6, '中心スナップ · 発電機取付');
       ctx.restore();
     }
 
@@ -2411,6 +2616,7 @@ export class SandboxRenderer {
       } else if (tool === 'gear') {
         const isBolt = uiState.gearMountType === 'bolt';
         const isNone = uiState.gearMountType === 'none';
+        const isGen = uiState.gearMountType === 'generator';
         const mountHost = isNone ? null : uiState.mountHostBody;
         if (mountHost) {
           ctx.strokeStyle = '#38bdf8';
@@ -2426,6 +2632,10 @@ export class SandboxRenderer {
         }
         const hostTag = isNone
           ? ' · 固定なし'
+          : isGen
+          ? mountHost
+            ? ' · 発電機付 (軸ピン取付)'
+            : ' · 発電機付'
           : mountHost
           ? isBolt
             ? ' · ボルト取付'
@@ -2439,8 +2649,12 @@ export class SandboxRenderer {
           ctx.save();
           ctx.translate(start.x, start.y);
           // Draw exact constant-size gear teeth preview!
-          ctx.fillStyle = isBolt || isNone ? 'rgba(148, 163, 184, 0.24)' : 'rgba(245, 158, 11, 0.22)';
-          ctx.strokeStyle = isBolt || isNone ? '#94a3b8' : '#fbbf24';
+          ctx.fillStyle = isGen
+            ? 'rgba(56, 189, 248, 0.22)'
+            : isBolt || isNone
+            ? 'rgba(148, 163, 184, 0.24)'
+            : 'rgba(245, 158, 11, 0.22)';
+          ctx.strokeStyle = isGen ? '#38bdf8' : isBolt || isNone ? '#94a3b8' : '#fbbf24';
           ctx.lineWidth = 1.4;
           const toothLen = geom.toothDepth + 4;
           const toothDist = geom.pitchRadius - 1.5;
@@ -2462,6 +2676,18 @@ export class SandboxRenderer {
           ctx.beginPath();
           ctx.arc(0, 0, geom.pitchRadius, 0, Math.PI * 2);
           ctx.stroke();
+          ctx.setLineDash([]);
+          // Built-in dynamo preview inside gear center!
+          if (isGen) {
+            const gr = Math.max(15, Math.min(28, Math.round(geom.coreRadius * 0.56)));
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(0, 0, gr, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
           ctx.restore();
           this._drawDimensionTag(
             ctx,
@@ -2469,12 +2695,12 @@ export class SandboxRenderer {
             start.y - geom.outerRadius,
             `${geom.teeth}枚  R=${Math.round(geom.outerRadius)}${hostTag}`
           );
-        } else if (mountHost || isBolt) {
-          ctx.fillStyle = isBolt ? '#94a3b8' : '#fbbf24';
+        } else if (mountHost || isBolt || isGen) {
+          ctx.fillStyle = isGen ? '#38bdf8' : isBolt ? '#94a3b8' : '#fbbf24';
           ctx.beginPath();
-          ctx.arc(start.x, start.y, 7, 0, Math.PI * 2);
+          ctx.arc(start.x, start.y, isGen ? 12 : 7, 0, Math.PI * 2);
           ctx.fill();
-          this._drawDimensionTag(ctx, start.x, start.y - 14, `歯車${hostTag}`);
+          this._drawDimensionTag(ctx, start.x, start.y - 16, `歯車${hostTag}`);
         }
       } else if (tool === 'wall' || tool === 'conveyor' || tool === 'bouncer' || tool === 'void') {
         const dx = end.x - start.x;

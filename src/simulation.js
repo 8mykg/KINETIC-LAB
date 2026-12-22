@@ -286,7 +286,9 @@ export class SandboxSimulation {
             : sb.kind === 'blackhole'
             ? '重力場'
             : sb.kind === 'battery'
-            ? '電源'
+            ? sb.powerMode === 'storage'
+              ? '蓄電池'
+              : '電源'
             : sb.kind === 'switch'
             ? 'スイッチ'
             : '作動';
@@ -570,10 +572,12 @@ export class SandboxSimulation {
         if (axle) {
           const hostOmega = axle.host && !axle.host.isStatic ? axle.host.angularVelocity : 0;
           const keyBraking = Boolean(sb.keyBrake && this.activeKeys.has(sb.keyBrake));
-          const elecPower = (sb.voltage || 0) >= 3.0;
+          // Electric motor axle accepts power from EITHER the spinning body OR the host frame it's pinned onto!
+          const axleV = Math.max(sb.voltage || 0, axle.host?.sb?.voltage || 0);
+          const elecPower = axleV >= 3.0;
           const elecScale = sb.electricControlled
             ? elecPower
-              ? Math.min(2.2, Math.max(0.5, (sb.voltage || 12) / 12))
+              ? Math.min(2.2, Math.max(0.5, axleV / 12))
               : 0
             : 1;
           if (sb.motorBrake || keyBraking) {

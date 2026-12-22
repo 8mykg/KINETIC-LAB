@@ -87,20 +87,32 @@ export class ElectricSystem {
 
     // Reusable per-step containers to minimize GC pressure
     this._adj = new Map();
+    this._extVoltMap = new Map();
     this._voltMap = new Map();
     this._relayInV = new Map();
     this._waterCells = new Map();
+    this._compId = new Map();
+    this._compLoad = new Map();
+    this._compDischargers = new Map();
     this._electrifiedDropCount = 0;
+    this._simTime = 0;
+    this._lastImpactSparkTime = -1;
   }
 
   clear() {
     this.wires.length = 0;
     this._stepToggle = 0;
     this._adj.clear();
+    this._extVoltMap.clear();
     this._voltMap.clear();
     this._relayInV.clear();
     this._waterCells.clear();
+    this._compId.clear();
+    this._compLoad.clear();
+    this._compDischargers.clear();
     this._electrifiedDropCount = 0;
+    this._simTime = 0;
+    this._lastImpactSparkTime = -1;
   }
 
   addWire(bodyA, worldPtA, bodyB, worldPtB, opts = {}) {
@@ -144,10 +156,14 @@ export class ElectricSystem {
     };
     this.wires.push(wire);
 
-    // Auto-enable electric control on controllable gizmos when wired by the user!
+    // Auto-enable electric control on controllable gizmos (including motorized-pin bodies!) when wired by the user!
     if (!opts.skipAutoElectricControl) {
-      if (AUTO_ELECTRIC_ACTUATORS.has(bodyA.sb.kind)) bodyA.sb.electricControlled = true;
-      if (AUTO_ELECTRIC_ACTUATORS.has(bodyB.sb.kind)) bodyB.sb.electricControlled = true;
+      if (AUTO_ELECTRIC_ACTUATORS.has(bodyA.sb.kind) || Math.abs(bodyA.sb.motorRadPerSec || 0) > 0.01) {
+        bodyA.sb.electricControlled = true;
+      }
+      if (AUTO_ELECTRIC_ACTUATORS.has(bodyB.sb.kind) || Math.abs(bodyB.sb.motorRadPerSec || 0) > 0.01) {
+        bodyB.sb.electricControlled = true;
+      }
     }
 
     return wire;
@@ -275,20 +291,29 @@ export class ElectricSystem {
     }
 
     // Spark flash when a live conductive object hits another conductive object with large voltage difference!
-    if (sbA.conductive && sbB.conductive && Math.abs((sbA.voltage || 0) - (sbB.voltage || 0)) >= 12) {
+    // Throttled cleanly so resting magnetized steel balls don't cloud the viewport with nonstop sparks.
+    if (
+      normalSpeed > 1.0 &&
+      this._simTime - this._lastImpactSparkTime > 0.11 &&
+      sbA.conductive &&
+      sbB.conductive &&
+      Math.abs((sbA.voltage || 0) - (sbB.voltage || 0)) >= 12
+    ) {
+      this._lastImpactSparkTime = this._simTime;
       const pt = contactPt || {
         x: (bodyA.position.x + bodyB.position.x) * 0.5,
         y: (bodyA.position.y + bodyB.position.y) * 0.5,
       };
       const vDiff = Math.abs((sbA.voltage || 0) - (sbB.voltage || 0));
-      this.vfx?.spawnElectricSpark(pt.x, pt.y, Math.min(1.4, vDiff / 24));
-      this.sound?.playElectricZap(Math.min(1.0, vDiff / 36));
+      this.vfx?.spawnElectricSpark(pt.x, pt.y, Math.min(1.2, vDiff / 26));
+      this.sound?.playElectricZap(Math.min(0.9, vDiff / 36));
     }
   }
 
   // Called once per 120Hz substep from SandboxSimulation.update(FIXED_DT)
   stepFrom120Hz(sim, dt120) {
-    // 1. Process key-bound toggle switches on EVERY 120Hz substep before sim.justPressedKeys.clear()
+    this._simTime += dt120;
+    // 1. Process key-bound toggle & key-only switches on EVERY 120Hz substep before sim.justPressedKeys.clear()
     //    so single key presses are never dropped on odd substeps!
     const justPressed = sim?.justPressedKeys;
     const allBodies = Composite.allBodies(this.world);
@@ -297,10 +322,19 @@ export class ElectricSystem {
       const sb = b.sb;
       if (!sb || sb._removed || sb.kind !== 'switch') continue;
       if (sb.toggleCooldown > 0) sb.toggleCooldown = Math.max(0, sb.toggleCooldown - dt120);
-      if (sb.switchMode === 'toggle' && sb.keyActivate && justPressed?.has(sb.keyActivate)) {
+      if (
+        (sb.switchMode === 'toggle' || sb.switchMode === 'key') &&
+        sb.keyActivate &&
+        justPressed?.has(sb.keyActivate)
+      ) {
         sb.switchOn = !sb.switchOn;
         this.sound?.playClick();
-        this.vfx?.spawnRing(b.position.x, b.position.y, sb.switchOn ? '#22c55e' : '#94a3b8', 20);
+        this.vfx?.spawnRing(
+          b.position.x,
+          b.position.y,
+          sb.switchOn ? (sb.switchMode === 'key' ? '#38bdf8' : '#22c55e') : '#94a3b8',
+          20
+        );
       }
     }
 
@@ -470,23 +504,43 @@ export class ElectricSystem {
       }
     }
 
-    // 4. Seed voltage sources (Batteries, Spinning Generators, Active Relay OUT ports)
-    const voltMap = this._voltMap;
-    voltMap.clear();
-    const queue = [];
+    // 4. Two-pass Voltage Propagation (keeps Storage Batteries from self-charging!):
+    //    Pass 1: External power sources ONLY (DC Supplies, Spinning Generators, Active Relay OUTs)
+    const extVoltMap = this._extVoltMap;
+    extVoltMap.clear();
+    const extQueue = [];
 
-    const seedVoltage = (id, v) => {
+    const seedInto = (map, q, id, v) => {
       if (v <= 0.2) return;
-      const cur = voltMap.get(id) || 0;
+      const cur = map.get(id) || 0;
       if (v > cur + 0.05) {
-        voltMap.set(id, v);
-        queue.push(id);
+        map.set(id, v);
+        q.push(id);
+      }
+    };
+
+    const propagateInto = (map, q) => {
+      let head = 0;
+      while (head < q.length && head < 4096) {
+        const curId = q[head++];
+        const curV = map.get(curId) || 0;
+        if (curV < 1.0) continue;
+        const neighbors = adj.get(curId);
+        if (!neighbors) continue;
+        for (let i = 0; i < neighbors.length; i++) {
+          const nb = neighbors[i];
+          const nextV = curV * nb.atten;
+          if (nextV > (map.get(nb.to) || 0) + 0.15) {
+            map.set(nb.to, nextV);
+            q.push(nb.to);
+          }
+        }
       }
     };
 
     for (const b of bodyById.values()) {
       const sb = b.sb;
-      if (sb.kind === 'battery') {
+      if (sb.kind === 'battery' && sb.powerMode !== 'storage') {
         const isActive =
           sb.powerMode === 'generator'
             ? (sb.generatedVoltage || 0) >= 1.0
@@ -495,37 +549,67 @@ export class ElectricSystem {
             : Boolean(sb.powerOn);
         const vOut = sb.powerMode === 'generator' ? sb.generatedVoltage || 0 : isActive ? sb.voltageOut || 12 : 0;
         sb.isFiring = vOut >= 1.5;
-        if (vOut >= 1.0) seedVoltage(sb.id, vOut);
+        if (vOut >= 1.0) seedInto(extVoltMap, extQueue, sb.id, vOut);
       } else if (sb.kind === 'relay' && sb.relayOutputOn && (sb.relayOutputV || 0) >= 2.0) {
-        // Seed all wires connected to this relay's OUT port!
         for (let e = 0; e < relayOutEdges.length; e++) {
           if (relayOutEdges[e].relayId === sb.id) {
-            seedVoltage(relayOutEdges[e].toId, sb.relayOutputV * 0.99);
+            seedInto(extVoltMap, extQueue, relayOutEdges[e].toId, sb.relayOutputV * 0.99);
           }
         }
       }
     }
+    propagateInto(extVoltMap, extQueue);
 
-    // 5. Propagate voltage across solid bodies + wires
-    const propagate = () => {
-      let head = 0;
-      while (head < queue.length && head < 4096) {
-        const curId = queue[head++];
-        const curV = voltMap.get(curId) || 0;
-        if (curV < 1.0) continue;
-        const neighbors = adj.get(curId);
-        if (!neighbors) continue;
-        for (let i = 0; i < neighbors.length; i++) {
-          const nb = neighbors[i];
-          const nextV = curV * nb.atten;
-          if (nextV > (voltMap.get(nb.to) || 0) + 0.15) {
-            voltMap.set(nb.to, nextV);
-            queue.push(nb.to);
-          }
-        }
+    // 5. Evaluate Storage Batteries (charge from extVoltMap OR discharge into Pass 2 voltMap!)
+    const voltMap = this._voltMap;
+    voltMap.clear();
+    const queue = [];
+    for (const [id, v] of extVoltMap.entries()) {
+      voltMap.set(id, v);
+    }
+
+    const seedVoltage = (id, v) => seedInto(voltMap, queue, id, v);
+    const propagate = () => propagateInto(voltMap, queue);
+
+    const dischargingStorageIds = new Set();
+    for (const b of bodyById.values()) {
+      const sb = b.sb;
+      if (sb.kind !== 'battery' || sb.powerMode !== 'storage') continue;
+      const cap = Math.max(20, sb.chargeCapacity || 100);
+      const curCharge = Math.max(0, Math.min(cap, sb.charge ?? 0));
+      sb.charge = curCharge;
+      const extV = extVoltMap.get(sb.id) || 0;
+      const outputAllowed = sb.keyActivate ? Boolean(activeKeys?.has(sb.keyActivate)) : Boolean(sb.powerOn);
+
+      if (extV >= 2.5 && curCharge < cap - 0.02) {
+        // Charging from external generator or power supply!
+        const gainPerSec = (extV / 12) * 14.0;
+        sb.charge = Math.min(cap, curCharge + gainPerSec * dt);
+        sb.chargeState = 'charging';
+        sb.chargeRate = gainPerSec;
+        sb.isFiring = true;
+      } else if (extV >= 2.5 && curCharge >= cap - 0.02) {
+        // Full & maintained by external supply
+        sb.charge = cap;
+        sb.chargeState = 'idle';
+        sb.chargeRate = 0;
+        sb.isFiring = true;
+      } else if (outputAllowed && curCharge > 0.08) {
+        // Discharging stored energy into the circuit!
+        const lowRatio = Math.min(1, curCharge / (cap * 0.12));
+        const vOut = (sb.voltageOut || 12) * (0.65 + 0.35 * lowRatio);
+        sb.chargeState = 'idle'; // Upgraded to 'discharging' below if circuit draws load!
+        sb.chargeRate = 0;
+        sb.isFiring = true;
+        dischargingStorageIds.add(sb.id);
+        seedVoltage(sb.id, vOut);
+      } else {
+        sb.chargeState = 'idle';
+        sb.chargeRate = 0;
+        sb.isFiring = false;
       }
-    };
-    propagate();
+    }
+    if (queue.length > 0) propagate();
 
     // 6. Water & Molten Metal Fluid Conduction + Leakage Sparks & Water Boiling!
     this._electrifiedDropCount = 0;
@@ -696,7 +780,130 @@ export class ElectricSystem {
       }
     }
 
-    // 8. Write final voltages onto all bodies & wires, then drive actuators & Joule heating!
+    // 8. Compute Per-Circuit-Island Electrical Load -> Drive Storage Battery Drain & Generator Lenz Resistance!
+    const compId = this._compId;
+    const compLoad = this._compLoad;
+    const compDischargers = this._compDischargers;
+    compId.clear();
+    compLoad.clear();
+    compDischargers.clear();
+    let nextComp = 1;
+
+    for (const [startId, startV] of voltMap.entries()) {
+      if (startV < 1.0 || compId.has(startId)) continue;
+      const cid = nextComp++;
+      compId.set(startId, cid);
+      const bfs = [startId];
+      let bHead = 0;
+      let loadSum = 0;
+      let dischargerCount = 0;
+
+      while (bHead < bfs.length) {
+        const curId = bfs[bHead++];
+        const b = bodyById.get(curId);
+        if (b?.sb) {
+          const sb = b.sb;
+          const v = voltMap.get(curId) || 0;
+          const vNorm = v / 12;
+          if (dischargingStorageIds.has(curId)) {
+            dischargerCount++;
+          } else if (sb.kind === 'battery' && sb.powerMode === 'storage' && sb.chargeState === 'charging') {
+            loadSum += 1.15 * vNorm;
+          } else if (sb.kind === 'lamp') {
+            if (sb.lampMode === 'heater' && v >= 3.0) loadSum += 2.5 * vNorm * vNorm;
+            else if (v >= 2.5) loadSum += 0.25 * vNorm;
+          } else if (sb.kind === 'electromagnet' && v >= 3.0) {
+            loadSum += 1.55 * (sb.magnetPower || 1.25) * vNorm;
+          } else if (sb.kind === 'piston' && v >= 3.0) {
+            loadSum += 1.1 * vNorm;
+          } else if (sb.electricControlled && v >= 3.0) {
+            if (sb.kind === 'laser') loadSum += 1.65 * vNorm;
+            else if (sb.kind === 'thermal' || sb.kind === 'thruster') loadSum += 1.9 * vNorm;
+            else if (Math.abs(sb.motorRadPerSec || 0) > 0.01) loadSum += 1.25 * vNorm;
+            else loadSum += 0.95 * vNorm;
+          } else if ((sb.kind === 'metal' || sb.kind === 'metalBall' || sb.kind === 'gear') && v >= 24) {
+            loadSum += 0.8 * ((v - 18) / 12);
+          }
+        }
+        const nbs = adj.get(curId);
+        if (nbs) {
+          for (let i = 0; i < nbs.length; i++) {
+            const nid = nbs[i].to;
+            if (!compId.has(nid) && (voltMap.get(nid) || 0) >= 1.0) {
+              compId.set(nid, cid);
+              bfs.push(nid);
+            }
+          }
+        }
+      }
+      // Also account for relay input coil slight load + electrified water leakage load if any
+      if (this._electrifiedDropCount > 0 && loadSum < 4.5) {
+        // Check if any body in this component is touching electrified water
+        for (let i = 0; i < bfs.length; i++) {
+          const b = bodyById.get(bfs[i]);
+          if (b?.sb?.conductive && (voltMap.get(bfs[i]) || 0) >= 6) {
+            const bnd = b.bounds;
+            const cx = Math.floor((bnd.min.x + bnd.max.x) * 0.5 / WATER_CELL_SIZE);
+            const cy = Math.floor((bnd.min.y + bnd.max.y) * 0.5 / WATER_CELL_SIZE);
+            const cell = this._waterCells.get(`${cx},${cy}`);
+            if (cell && cell.v >= 3) {
+              loadSum += Math.min(1.6, cell.indices.length * 0.08) * (cell.v / 12);
+              break;
+            }
+          }
+        }
+      }
+      compLoad.set(cid, loadSum);
+      compDischargers.set(cid, dischargerCount);
+    }
+
+    // Apply Storage Battery discharge drain proportional to actual circuit load!
+    for (const sid of dischargingStorageIds) {
+      const b = bodyById.get(sid);
+      if (!b?.sb) continue;
+      const cid = compId.get(sid);
+      const load = cid ? compLoad.get(cid) || 0 : 0;
+      const share = Math.max(1, cid ? compDischargers.get(cid) || 1 : 1);
+      if (load > 0.02) {
+        const drainPerSec = (load / share) * 6.5;
+        b.sb.charge = Math.max(0, (b.sb.charge || 0) - drainPerSec * dt);
+        b.sb.chargeState = 'discharging';
+        b.sb.chargeRate = -drainPerSec;
+      } else {
+        b.sb.chargeState = 'idle';
+        b.sb.chargeRate = 0;
+      }
+    }
+
+    // Apply Lenz Back-EMF Generator Resistance (rotational electromagnetic braking under electrical load!)
+    const allConstraints = Composite.allConstraints(this.world);
+    for (const b of bodyById.values()) {
+      const sb = b.sb;
+      if (sb.kind !== 'battery' || sb.powerMode !== 'generator') continue;
+      const cid = compId.get(sb.id);
+      const load = cid ? compLoad.get(cid) || 0 : 0;
+      sb.genLoad = load;
+      const resist = sb.genLoadResist ?? 1.0;
+      if (resist > 0.001 && (sb.generatedVoltage || 0) >= 0.6 && Math.abs(b.angularVelocity) > 0.0005) {
+        // Core friction (tiny) + Lenz electromagnetic drag proportional to electrical load!
+        const loadDrag = (0.04 + Math.min(8.5, load * 0.52)) * resist;
+        const brakeFactor = Math.exp(-loadDrag * 2.1 * dt);
+        if (!b.isStatic) {
+          Body.setAngularVelocity(b, b.angularVelocity * brakeFactor);
+        }
+        // Also brake any dynamic rotor (e.g. waterwheel/gear) bolted directly to this generator!
+        for (let ci = 0; ci < allConstraints.length; ci++) {
+          const c = allConstraints[ci];
+          if (c._sbRemoved || c.sb?.kind !== 'bolt') continue;
+          const host = c.bodyA === b ? c.bodyB : c.bodyB === b ? c.bodyA : null;
+          if (host && !host.isStatic && !host.sb?._removed) {
+            Body.setAngularVelocity(host, host.angularVelocity * brakeFactor);
+          }
+        }
+      }
+    }
+
+    // 9. Write final voltages onto all bodies & wires, then drive actuators & Joule heating!
     for (const b of bodyById.values()) {
       const sb = b.sb;
       const v = sb.kind === 'relay' ? Math.max(sb.relayInputV || 0, sb.relayOutputV || 0) : voltMap.get(sb.id) || 0;

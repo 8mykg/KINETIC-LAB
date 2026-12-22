@@ -10,8 +10,26 @@ export class VFXSystem {
     this.shake = 0;
     this.shakeAngle = 0;
     this.hitstopTimer = 0;
-    this.maxParticles = 900;
+    this.maxParticles = 720;
+    this.fxLevel = 'normal'; // 'normal' | 'low' | 'minimal'
     this.viewportProvider = null;
+  }
+
+  setFxLevel(level) {
+    this.fxLevel = level === 'low' || level === 'minimal' ? level : 'normal';
+    this.maxParticles = this.fxLevel === 'minimal' ? 60 : this.fxLevel === 'low' ? 240 : 720;
+    if (this.fxLevel === 'minimal') {
+      this.particles.length = 0;
+      this.localFlashes.length = 0;
+      this.shake = 0;
+      this.hitstopTimer = 0;
+      if (this.arcs.length > 6) this.arcs.length = 6;
+    } else if (this.fxLevel === 'low') {
+      if (this.particles.length > this.maxParticles) {
+        this.particles.splice(0, this.particles.length - this.maxParticles);
+      }
+      if (this.arcs.length > 12) this.arcs.length = 12;
+    }
   }
 
   setViewportProvider(fn) {
@@ -58,58 +76,66 @@ export class VFXSystem {
 
   spawnExplosion(x, y, radius = 180, power = 1.0) {
     const prox = this.getViewportProximity(x, y);
+    const fx = this.fxLevel;
 
-    if (prox > 0.05) {
-      this.addShake(7.5 * power * prox);
+    if (fx !== 'minimal') {
+      if (prox > 0.05) {
+        this.addShake(7.5 * power * prox * (fx === 'low' ? 0.45 : 1.0));
+      }
+      if (fx === 'normal' && prox > 0.65 && power >= 1.0) {
+        this.addHitstop(0.018);
+      }
+      // Local world-space radial bloom flash at the blast origin (replaces full-screen flashing!)
+      this.localFlashes.push({
+        x,
+        y,
+        radius: radius * 0.42,
+        maxRadius: radius * (fx === 'low' ? 1.15 : 1.38),
+        life: 0.2,
+        maxLife: 0.2,
+        alpha: Math.min(0.85, 0.65 * power) * (fx === 'low' ? 0.45 : 1.0),
+      });
     }
-    if (prox > 0.65 && power >= 1.0) {
-      this.addHitstop(0.018);
-    }
 
-    // Local world-space radial bloom flash at the blast origin (replaces full-screen flashing!)
-    this.localFlashes.push({
-      x,
-      y,
-      radius: radius * 0.45,
-      maxRadius: radius * 1.45,
-      life: 0.22,
-      maxLife: 0.22,
-      alpha: Math.min(0.9, 0.72 * power),
-    });
-
-    // Dual shockwave rings
+    // Dual shockwave rings (kept crisp even in minimal mode as physical blast-radius indicator!)
     this.shockwaves.push({
       x,
       y,
       radius: 10,
-      maxRadius: radius * 1.15,
+      maxRadius: radius * 1.12,
       color: '#ffae42',
-      lineWidth: 7 * power,
-      alpha: 0.95,
+      lineWidth: (fx === 'minimal' ? 2.5 : fx === 'low' ? 4.5 : 6.5) * power,
+      alpha: fx === 'minimal' ? 0.65 : 0.9,
       speed: radius * 5.2,
     });
-    this.shockwaves.push({
-      x,
-      y,
-      radius: 4,
-      maxRadius: radius * 0.72,
-      color: '#fff6d6',
-      lineWidth: 4 * power,
-      alpha: 0.9,
-      speed: radius * 6.5,
-    });
+    if (fx !== 'minimal') {
+      this.shockwaves.push({
+        x,
+        y,
+        radius: 4,
+        maxRadius: radius * 0.72,
+        color: '#fff6d6',
+        lineWidth: 3.5 * power,
+        alpha: fx === 'low' ? 0.55 : 0.85,
+        speed: radius * 6.5,
+      });
+    }
+
+    if (fx === 'minimal') return prox;
 
     // Subtle ground/backdrop scorch mark
     this.scorches.push({
       x,
       y,
-      radius: radius * 0.38,
-      alpha: 0.28,
+      radius: radius * 0.36,
+      alpha: fx === 'low' ? 0.16 : 0.24,
     });
-    if (this.scorches.length > 35) this.scorches.shift();
+    if (this.scorches.length > 30) this.scorches.shift();
+
+    const mult = fx === 'low' ? 0.35 : 0.85;
 
     // Fireball particles
-    const fireCount = Math.round(28 * power);
+    const fireCount = Math.max(3, Math.round(28 * power * mult));
     const firePalette = ['#fff5cc', '#ffd166', '#ff8c32', '#ff4d2e'];
     for (let i = 0; i < fireCount; i++) {
       const ang = Math.random() * Math.PI * 2;
@@ -119,10 +145,10 @@ export class VFXSystem {
         y: y + (Math.random() - 0.5) * 14,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd - 30,
-        size: (8 + Math.random() * 18) * power,
+        size: (7 + Math.random() * 14) * power,
         color: firePalette[Math.floor(Math.random() * firePalette.length)],
-        life: 0.28 + Math.random() * 0.34,
-        maxLife: 0.62,
+        life: 0.24 + Math.random() * 0.28,
+        maxLife: 0.52,
         gravity: -120,
         drag: 0.92,
         shape: 'circle',
@@ -131,7 +157,7 @@ export class VFXSystem {
     }
 
     // Smoke plumes
-    const smokeCount = Math.round(16 * power);
+    const smokeCount = Math.round(14 * power * mult);
     for (let i = 0; i < smokeCount; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = (30 + Math.random() * 140) * power;
@@ -140,10 +166,10 @@ export class VFXSystem {
         y: y + (Math.random() - 0.5) * 18,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd - 50,
-        size: (14 + Math.random() * 24) * power,
+        size: (12 + Math.random() * 18) * power,
         color: '#2b303d',
-        life: 0.65 + Math.random() * 0.65,
-        maxLife: 1.3,
+        life: 0.52 + Math.random() * 0.45,
+        maxLife: 0.97,
         gravity: -70,
         drag: 0.94,
         shape: 'smoke',
@@ -152,7 +178,7 @@ export class VFXSystem {
     }
 
     // Fast hot sparks
-    const sparkCount = Math.round(32 * power);
+    const sparkCount = Math.max(4, Math.round(28 * power * mult));
     for (let i = 0; i < sparkCount; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = (180 + Math.random() * 480) * power;
@@ -161,10 +187,10 @@ export class VFXSystem {
         y,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd,
-        size: 2.2 + Math.random() * 2.4,
+        size: 2.0 + Math.random() * 2.0,
         color: Math.random() > 0.35 ? '#ffe082' : '#ff6b35',
-        life: 0.25 + Math.random() * 0.45,
-        maxLife: 0.7,
+        life: 0.22 + Math.random() * 0.38,
+        maxLife: 0.6,
         gravity: 420,
         drag: 0.97,
         shape: 'spark',
@@ -176,7 +202,9 @@ export class VFXSystem {
   }
 
   spawnImpactSparks(x, y, intensity = 0.5, color = '#ffd97d', count = 6) {
-    const n = Math.min(18, Math.max(2, Math.round(count * intensity)));
+    if (this.fxLevel === 'minimal') return;
+    const scale = this.fxLevel === 'low' ? 0.4 : 0.8;
+    const n = Math.min(14, Math.max(1, Math.round(count * intensity * scale)));
     for (let i = 0; i < n; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = (60 + Math.random() * 220) * (0.5 + intensity);
@@ -185,10 +213,10 @@ export class VFXSystem {
         y,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd,
-        size: 1.8 + Math.random() * 2.2,
+        size: 1.6 + Math.random() * 1.8,
         color,
-        life: 0.16 + Math.random() * 0.22,
-        maxLife: 0.38,
+        life: 0.14 + Math.random() * 0.18,
+        maxLife: 0.32,
         gravity: 360,
         drag: 0.96,
         shape: 'spark',
@@ -198,7 +226,9 @@ export class VFXSystem {
   }
 
   spawnShatter(x, y, width, height, material = 'glass', baseColor = '#93e5ff') {
-    const count = material === 'glass' ? 22 : 16;
+    if (this.fxLevel === 'minimal') return;
+    const baseCount = material === 'glass' ? 20 : 14;
+    const count = Math.max(4, Math.round(baseCount * (this.fxLevel === 'low' ? 0.4 : 1.0)));
     for (let i = 0; i < count; i++) {
       const px = x + (Math.random() - 0.5) * width * 0.85;
       const py = y + (Math.random() - 0.5) * height * 0.85;
@@ -237,18 +267,21 @@ export class VFXSystem {
   }
 
   spawnLaserSparks(x, y) {
-    for (let i = 0; i < 3; i++) {
+    if (this.fxLevel === 'minimal') return;
+    if (this.fxLevel === 'low' && Math.random() > 0.35) return;
+    const n = this.fxLevel === 'low' ? 1 : 2;
+    for (let i = 0; i < n; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const spd = 70 + Math.random() * 190;
+      const spd = 70 + Math.random() * 170;
       this._pushParticle({
         x,
         y,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd,
-        size: 1.8 + Math.random() * 2,
+        size: 1.6 + Math.random() * 1.6,
         color: Math.random() > 0.4 ? '#ff3b6b' : '#fff0b3',
-        life: 0.14 + Math.random() * 0.18,
-        maxLife: 0.32,
+        life: 0.12 + Math.random() * 0.14,
+        maxLife: 0.26,
         gravity: 260,
         drag: 0.95,
         shape: 'spark',
@@ -258,6 +291,8 @@ export class VFXSystem {
   }
 
   spawnThrusterExhaust(x, y, dirX, dirY, power = 1.0) {
+    if (this.fxLevel === 'minimal') return;
+    if (this.fxLevel === 'low' && Math.random() > 0.4) return;
     // Emit bright jet flame + trailing smoke opposite to thrust direction
     const exX = -dirX;
     const exY = -dirY;
@@ -302,31 +337,33 @@ export class VFXSystem {
   }
 
   spawnFire(x, y, intensity = 1.0) {
+    if (this.fxLevel === 'minimal') return;
+    if (this.fxLevel === 'low' && Math.random() > 0.35) return;
     const colors = ['#fef08a', '#fb923c', '#f97316', '#ef4444'];
     this._pushParticle({
       x: x + (Math.random() - 0.5) * 14,
       y: y + (Math.random() - 0.5) * 10,
-      vx: (Math.random() - 0.5) * 38,
-      vy: -55 - Math.random() * 75 * intensity,
-      size: (5 + Math.random() * 6.5) * Math.min(1.5, 0.7 + intensity * 0.4),
+      vx: (Math.random() - 0.5) * 34,
+      vy: -50 - Math.random() * 68 * intensity,
+      size: (4.5 + Math.random() * 5.2) * Math.min(1.35, 0.65 + intensity * 0.35),
       color: colors[Math.floor(Math.random() * colors.length)],
-      life: 0.22 + Math.random() * 0.24,
-      maxLife: 0.46,
+      life: 0.18 + Math.random() * 0.2,
+      maxLife: 0.38,
       gravity: -120,
       drag: 0.93,
       shape: 'circle',
       glow: true,
     });
-    if (Math.random() < 0.28) {
+    if (this.fxLevel === 'normal' && Math.random() < 0.2) {
       this._pushParticle({
         x: x + (Math.random() - 0.5) * 12,
         y: y - 10,
-        vx: (Math.random() - 0.5) * 26,
-        vy: -50 - Math.random() * 45,
-        size: 7 + Math.random() * 9,
+        vx: (Math.random() - 0.5) * 24,
+        vy: -45 - Math.random() * 40,
+        size: 6 + Math.random() * 7,
         color: '#334155',
-        life: 0.45 + Math.random() * 0.45,
-        maxLife: 0.9,
+        life: 0.36 + Math.random() * 0.34,
+        maxLife: 0.7,
         gravity: -65,
         drag: 0.94,
         shape: 'smoke',
@@ -336,17 +373,19 @@ export class VFXSystem {
   }
 
   spawnSteam(x, y, intensity = 0.8) {
-    const n = intensity > 1.1 ? 2 : 1;
+    if (this.fxLevel === 'minimal') return;
+    if (this.fxLevel === 'low' && Math.random() > 0.35) return;
+    const n = this.fxLevel === 'low' ? 1 : intensity > 1.2 ? 2 : 1;
     for (let i = 0; i < n; i++) {
       this._pushParticle({
-        x: x + (Math.random() - 0.5) * 14,
-        y: y + (Math.random() - 0.5) * 10,
-        vx: (Math.random() - 0.5) * 44,
-        vy: -60 - Math.random() * 70,
-        size: (8 + Math.random() * 11) * Math.min(1.4, 0.7 + intensity * 0.35),
+        x: x + (Math.random() - 0.5) * 12,
+        y: y + (Math.random() - 0.5) * 8,
+        vx: (Math.random() - 0.5) * 38,
+        vy: -55 - Math.random() * 60,
+        size: (6.5 + Math.random() * 8.5) * Math.min(1.25, 0.65 + intensity * 0.3),
         color: Math.random() > 0.35 ? '#e2e8f0' : '#cbd5e1',
-        life: 0.42 + Math.random() * 0.4,
-        maxLife: 0.82,
+        life: 0.32 + Math.random() * 0.3,
+        maxLife: 0.62,
         gravity: -75,
         drag: 0.94,
         shape: 'smoke',
@@ -356,6 +395,8 @@ export class VFXSystem {
   }
 
   spawnThermalJet(x, y, dirX, dirY, mode = 'burner', power = 1.0) {
+    if (this.fxLevel === 'minimal') return;
+    if (this.fxLevel === 'low' && Math.random() > 0.35) return;
     const isCooler = mode === 'cooler';
     const spd = (220 + Math.random() * 190) * Math.min(1.6, 0.65 + power * 0.4);
     const spread = (Math.random() - 0.5) * (isCooler ? 0.42 : 0.34);
@@ -369,7 +410,7 @@ export class VFXSystem {
       y: y + (Math.random() - 0.5) * 5,
       vx,
       vy,
-      size: (5 + Math.random() * 6.5) * Math.min(1.5, 0.7 + power * 0.35),
+      size: (4.2 + Math.random() * 5.2) * Math.min(1.35, 0.65 + power * 0.32),
       color: isCooler
         ? Math.random() > 0.45
           ? '#67e8f9'
@@ -379,8 +420,8 @@ export class VFXSystem {
         : Math.random() > 0.35
         ? '#fb923c'
         : '#fde047',
-      life: 0.24 + Math.random() * 0.16,
-      maxLife: 0.4,
+      life: 0.2 + Math.random() * 0.14,
+      maxLife: 0.34,
       gravity: isCooler ? 15 : -65,
       drag: 0.93,
       shape: 'circle',
@@ -389,6 +430,8 @@ export class VFXSystem {
   }
 
   spawnVortexParticle(cx, cy, radius) {
+    if (this.fxLevel === 'minimal') return;
+    if (this.fxLevel === 'low' && Math.random() > 0.35) return;
     const ang = Math.random() * Math.PI * 2;
     const dist = radius * (0.45 + Math.random() * 0.55);
     const x = cx + Math.cos(ang) * dist;
@@ -421,15 +464,16 @@ export class VFXSystem {
   }
 
   spawnElectricArc(x1, y1, x2, y2, color = '#7dd3fc', life = 0.09) {
-    if (this.arcs.length > 48) this.arcs.shift();
+    const cap = this.fxLevel === 'minimal' ? 6 : this.fxLevel === 'low' ? 12 : 24;
+    if (this.arcs.length >= cap) this.arcs.shift();
     const dx = x2 - x1;
     const dy = y2 - y1;
     const dist = Math.hypot(dx, dy);
     if (dist < 2) return;
-    const segs = Math.max(3, Math.min(8, Math.round(dist / 16)));
+    const segs = Math.max(3, Math.min(7, Math.round(dist / 16)));
     const nx = -dy / dist;
     const ny = dx / dist;
-    const jitter = Math.min(14, Math.max(3, dist * 0.16));
+    const jitter = Math.min(11, Math.max(2.5, dist * 0.14));
     const pts = [{ x: x1, y: y1 }];
     for (let i = 1; i < segs; i++) {
       const t = i / segs;
@@ -444,29 +488,41 @@ export class VFXSystem {
   }
 
   spawnElectricSpark(x, y, intensity = 0.8) {
-    const count = Math.max(2, Math.min(8, Math.round(3 + intensity * 4)));
+    if (this.fxLevel === 'minimal') {
+      if (Math.random() < 0.35) {
+        const a2 = Math.random() * Math.PI * 2;
+        const len = 8 + Math.random() * 10;
+        this.spawnElectricArc(x, y, x + Math.cos(a2) * len, y + Math.sin(a2) * len, '#7dd3fc', 0.06);
+      }
+      return;
+    }
+    if (this.fxLevel === 'low' && Math.random() > 0.45) return;
+    const count =
+      this.fxLevel === 'low'
+        ? Math.max(1, Math.min(3, Math.round(1 + intensity * 1.5)))
+        : Math.max(2, Math.min(5, Math.round(2 + intensity * 2.5)));
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spd = 70 + Math.random() * (140 + intensity * 120);
+      const spd = 65 + Math.random() * (120 + intensity * 100);
       this._pushParticle({
-        x: x + (Math.random() - 0.5) * 6,
-        y: y + (Math.random() - 0.5) * 6,
+        x: x + (Math.random() - 0.5) * 5,
+        y: y + (Math.random() - 0.5) * 5,
         vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd - 35,
-        size: 1.6 + Math.random() * 1.4,
+        vy: Math.sin(a) * spd - 30,
+        size: 1.3 + Math.random() * 1.1,
         color: Math.random() < 0.45 ? '#ffffff' : Math.random() < 0.7 ? '#38bdf8' : '#fde047',
-        life: 0.1 + Math.random() * 0.14,
-        maxLife: 0.24,
+        life: 0.08 + Math.random() * 0.11,
+        maxLife: 0.19,
         gravity: 340,
         drag: 0.9,
         shape: 'spark',
         glow: true,
       });
     }
-    // Tiny jagged arc burst
+    // Crisp jagged arc burst (shorter & cleaner so objects stay legible!)
     const a2 = Math.random() * Math.PI * 2;
-    const len = 14 + Math.random() * 22 * Math.max(0.5, intensity);
-    this.spawnElectricArc(x, y, x + Math.cos(a2) * len, y + Math.sin(a2) * len, '#bae6fd', 0.08);
+    const len = (this.fxLevel === 'low' ? 9 : 11) + Math.random() * 14 * Math.max(0.45, intensity);
+    this.spawnElectricArc(x, y, x + Math.cos(a2) * len, y + Math.sin(a2) * len, '#bae6fd', 0.07);
   }
 
   update(dt) {
@@ -594,29 +650,31 @@ export class VFXSystem {
       ctx.restore();
     }
 
+    const alphaMult = this.fxLevel === 'minimal' ? 0.45 : this.fxLevel === 'low' ? 0.68 : 0.9;
+
     // Particles
     for (const p of this.particles) {
       const ratio = Math.max(0, p.life / p.maxLife);
       ctx.save();
 
       if (p.shape === 'smoke') {
-        ctx.globalAlpha = ratio * 0.45;
+        ctx.globalAlpha = ratio * 0.34 * alphaMult;
         ctx.fillStyle = p.color;
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
         ctx.fill();
       } else if (p.shape === 'spark') {
-        ctx.globalAlpha = Math.min(1, ratio * 1.4);
-        if (p.glow) {
+        ctx.globalAlpha = Math.min(1, ratio * 1.25) * alphaMult;
+        if (p.glow && this.fxLevel === 'normal') {
           ctx.shadowColor = p.color;
-          ctx.shadowBlur = 8;
+          ctx.shadowBlur = 6;
         }
         ctx.strokeStyle = p.color;
         ctx.lineWidth = p.size;
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(p.x, p.y);
-        ctx.lineTo(p.x - p.vx * 0.025, p.y - p.vy * 0.025);
+        ctx.lineTo(p.x - p.vx * 0.022, p.y - p.vy * 0.022);
         ctx.stroke();
       } else if (p.shape === 'shard') {
         ctx.globalAlpha = Math.min(1, ratio * 1.3);
@@ -630,10 +688,10 @@ export class VFXSystem {
         ctx.closePath();
         ctx.fill();
       } else {
-        ctx.globalAlpha = ratio;
-        if (p.glow) {
+        ctx.globalAlpha = ratio * 0.85 * alphaMult;
+        if (p.glow && this.fxLevel === 'normal') {
           ctx.shadowColor = p.color;
-          ctx.shadowBlur = 12;
+          ctx.shadowBlur = 8;
         }
         ctx.fillStyle = p.color;
         ctx.beginPath();
@@ -649,13 +707,15 @@ export class VFXSystem {
       const pts = arc.pts;
       if (!pts || pts.length < 2) continue;
       ctx.save();
-      ctx.globalAlpha = Math.min(1, ratio * 1.35);
+      ctx.globalAlpha = Math.min(1, ratio * 1.2) * (this.fxLevel === 'minimal' ? 0.6 : this.fxLevel === 'low' ? 0.75 : 0.92);
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      ctx.shadowColor = '#38bdf8';
-      ctx.shadowBlur = 10;
+      if (this.fxLevel === 'normal') {
+        ctx.shadowColor = '#38bdf8';
+        ctx.shadowBlur = 7;
+      }
       ctx.strokeStyle = arc.color || '#7dd3fc';
-      ctx.lineWidth = 2.6 * ratio + 0.8;
+      ctx.lineWidth = (this.fxLevel === 'minimal' ? 1.4 : 2.1) * ratio + 0.6;
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       for (let j = 1; j < pts.length; j++) ctx.lineTo(pts[j].x, pts[j].y);
@@ -663,7 +723,7 @@ export class VFXSystem {
 
       ctx.shadowBlur = 0;
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.1;
+      ctx.lineWidth = 0.9;
       ctx.stroke();
       ctx.restore();
     }

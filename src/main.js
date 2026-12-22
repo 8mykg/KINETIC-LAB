@@ -66,7 +66,7 @@ const TOOLS = [
   // Interact & Constraints
   { id: 'grab', cat: 'interact', name: '選択 / 掴む', hint: 'クリック選択・回転ハンドルで角度調整（Shiftで15°）・空白ドラッグ視点移動・Shift+ドラッグ範囲選択' },
   { id: 'boom', cat: 'interact', name: 'クリック爆破', hint: 'クリック位置に衝撃波と爆風を発生' },
-  { id: 'pin', cat: 'interact', name: '軸ピン', hint: '回転軸で固定 / 2物体を蝶番結合（負荷破損設定可・ドラッグで視点移動）' },
+  { id: 'pin', cat: 'interact', name: '軸ピン', hint: '回転軸で固定 / 2物体を蝶番結合（電動モーター軸・負荷破損設定可・ドラッグで視点移動）' },
   { id: 'bolt', cat: 'interact', name: 'ボルト', hint: '回転しないようガッチリ剛結固定（回らない版軸ピン・ドラッグで視点移動）' },
   { id: 'spring', cat: 'interact', name: 'バネ', hint: '2点間をドラッグして正確な固定位置に伸縮バネを接続' },
   { id: 'rope', cat: 'interact', name: 'ロープ', hint: '2点間をドラッグして物理ロープを張る（強張力や右クリックで千切れる）' },
@@ -92,7 +92,7 @@ const TOOLS = [
   { id: 'blackhole', cat: 'explosives', name: '重力特異点', hint: 'クリックで配置・ドラッグで視点移動 / 吸引または反発する重力場' },
 
   // Gizmos
-  { id: 'gear', cat: 'gizmos', name: '歯車', hint: 'ドラッグで歯サイズ一定のまま歯数・半径を変更（軸ピン/ボルト/固定なし切替・物体上から自動取付）' },
+  { id: 'gear', cat: 'gizmos', name: '歯車', hint: 'ドラッグで歯サイズ一定のまま歯数・半径を変更（軸ピン/発電機付/ボルト/固定なし切替・物体上から自動取付）' },
   { id: 'belt', cat: 'gizmos', name: '駆動ベルト', hint: '2つの歯車や丸プーリー間をドラッグしてベルトを巻く（歯付き/歯なし切替可）' },
   { id: 'conveyor', cat: 'gizmos', name: 'コンベア', hint: 'ドラッグで長さ・角度を指定して搬送ベルトを設置' },
   { id: 'bouncer', cat: 'gizmos', name: 'バウンサー', hint: 'ドラッグで幅・角度を指定して高反発ジャンプ台を設置' },
@@ -104,8 +104,8 @@ const TOOLS = [
 
   // Electricity & Circuits
   { id: 'wire', cat: 'electric', name: '導線', hint: '2つの物体間をドラッグして電気回路を接続（リレーは左=IN/右=OUT・右クリックで切断）' },
-  { id: 'battery', cat: 'electric', name: '電源 / 発電機', hint: 'クリックで配置・ドラッグで視点移動（バッテリー6〜48V / 回転発電機・物体上クリックでボルト取付）' },
-  { id: 'switch', cat: 'electric', name: 'スイッチ', hint: 'クリックで配置・ドラッグで視点移動（感圧プレート / トグル・衝撃やキーでON/OFF）' },
+  { id: 'battery', cat: 'electric', name: '電源 / 発電機', hint: '定電圧電源 / 蓄電池 (充放電) / 回転発電機（歯車・車輪上で中心スナップ自動取付）' },
+  { id: 'switch', cat: 'electric', name: 'スイッチ', hint: '感圧プレート / トグル (衝撃+キー) / キー専用スイッチ（物体上クリックでボルト取付）' },
   { id: 'relay', cat: 'electric', name: '遅延リレー', hint: 'クリックで配置・ドラッグで視点移動（左IN→右OUT・オン遅延やクロックパルス生成）' },
   { id: 'electromagnet', cat: 'electric', name: '電磁石', hint: 'クリックで配置・ドラッグで視点移動（通電で金属・溶融鉄を吸引/反発・物体上クリックでボルト取付）' },
   { id: 'piston', cat: 'electric', name: '電動ピストン', hint: 'ドラッグで伸縮方向を指定（通電で伸長・物体上からドラッグで自動ボルト取付・Shiftで15°）' },
@@ -276,6 +276,8 @@ class KineticLabApp {
       springBreakStretch: 180,
       pinBreakable: false,
       pinBreakStrength: 1.6,
+      pinMotorMode: 'off', // 'off' | 'electric' | 'always'
+      pinMotorSpeed: 4.5,
       boltBreakable: false,
       boltBreakStrength: 1.6,
       ropeStyle: 'chain', // 'chain' (draping multi-link) | 'wire' (straight tension line)
@@ -284,14 +286,17 @@ class KineticLabApp {
       beltToothed: true, // true (timing belt) | false (smooth flat belt)
       beltBreakable: true,
       beltStrength: 'normal', // 'weak' | 'normal' | 'strong'
-      gearMountType: 'pin', // 'pin' (rotating axle) | 'bolt' (rotation-locked weld) | 'none' (free loose gear)
+      gearMountType: 'pin', // 'pin' | 'generator' | 'bolt' | 'none'
       gearSpeed: 3.2,
       gearTeeth: 12,
       // Electricity & Circuits
-      batteryMode: 'battery', // 'battery' | 'generator'
+      batteryMode: 'battery', // 'battery' | 'storage' | 'generator'
       batteryVoltage: 12,
       batteryKey: '',
-      switchMode: 'pressure', // 'pressure' | 'toggle'
+      storageChargeRatio: 0.5, // 0..1 initial charge %
+      storageCapacity: 100,
+      genLoadResist: 1.0,
+      switchMode: 'pressure', // 'pressure' | 'toggle' | 'key'
       switchKey: '',
       relayMode: 'delayOn', // 'delayOn' | 'clock'
       relayDelay: 1.0,
@@ -603,6 +608,7 @@ class KineticLabApp {
     document.getElementById('gravity-icon').innerHTML = ICONS.gravityDown;
     document.getElementById('snap-icon').innerHTML = ICONS.snap;
     document.getElementById('thermo-icon').innerHTML = ICONS.thermo;
+    document.getElementById('vfx-icon').innerHTML = ICONS.vfx;
     document.getElementById('btn-mute').innerHTML = ICONS.soundOn;
     document.getElementById('btn-undo').innerHTML = ICONS.undo;
     document.getElementById('btn-redo').innerHTML = ICONS.redo;
@@ -751,6 +757,22 @@ class KineticLabApp {
     btnThermo.addEventListener('click', () => {
       this.sound.unlock();
       this.toggleThermography();
+    });
+
+    // Visual Effects (VFX) clarity cycle: normal -> low -> minimal
+    const savedFx = (() => {
+      try {
+        return localStorage.getItem('kinetic_lab_vfx_level_v1') || 'normal';
+      } catch {
+        return 'normal';
+      }
+    })();
+    this.vfx.setFxLevel(savedFx);
+    this._syncVfxButton();
+    const btnVfx = document.getElementById('btn-vfx');
+    btnVfx.addEventListener('click', () => {
+      this.sound.unlock();
+      this.cycleVfxLevel();
     });
 
     // Mute toggle
@@ -1484,6 +1506,30 @@ class KineticLabApp {
         (v) => (this.toolOpts.metalBallTemp = v)
       );
     } else if (t === 'pin') {
+      addChips(
+        'モーター',
+        [
+          { val: 'off', label: 'OFF' },
+          { val: 'electric', label: '電動 (通電時)' },
+          { val: 'always', label: '常時回転' },
+        ],
+        this.toolOpts.pinMotorMode,
+        (v) => (this.toolOpts.pinMotorMode = v)
+      );
+      if (this.toolOpts.pinMotorMode !== 'off') {
+        addRange('回転速度', -24, 24, 0.5, this.toolOpts.pinMotorSpeed, (v) => `${v.toFixed(1)}`, (v) => {
+          this.toolOpts.pinMotorSpeed = v;
+        });
+        addChips(
+          '',
+          [
+            { val: -6.0, label: '逆転' },
+            { val: 6.0, label: '正転' },
+          ],
+          this.toolOpts.pinMotorSpeed,
+          (v) => (this.toolOpts.pinMotorSpeed = v)
+        );
+      }
       addToggle('負荷で壊れる', this.toolOpts.pinBreakable, (v) => {
         this.toolOpts.pinBreakable = v;
       });
@@ -1566,6 +1612,7 @@ class KineticLabApp {
         '中心固定',
         [
           { val: 'pin', label: '軸ピン (回転)' },
+          { val: 'generator', label: '発電機付' },
           { val: 'bolt', label: 'ボルト (固定)' },
           { val: 'none', label: '固定なし' },
         ],
@@ -1589,6 +1636,10 @@ class KineticLabApp {
           this.toolOpts.gearSpeed,
           (v) => (this.toolOpts.gearSpeed = v)
         );
+      } else if (this.toolOpts.gearMountType === 'generator') {
+        addRange('発電抵抗', 0.0, 3.0, 0.1, this.toolOpts.genLoadResist, (v) => `${v.toFixed(1)}x`, (v) => {
+          this.toolOpts.genLoadResist = v;
+        });
       }
     } else if (t === 'conveyor') {
       addRange('搬送速度', -12, 12, 0.5, this.toolOpts.conveyorSpeed, (v) => `${v.toFixed(1)}`, (v) => {
@@ -1710,13 +1761,14 @@ class KineticLabApp {
       addChips(
         'タイプ',
         [
-          { val: 'battery', label: 'バッテリー' },
+          { val: 'battery', label: '定電圧電源' },
+          { val: 'storage', label: '蓄電池 (充放電)' },
           { val: 'generator', label: '発電機 (回転)' },
         ],
         this.toolOpts.batteryMode,
         (v) => (this.toolOpts.batteryMode = v)
       );
-      if (this.toolOpts.batteryMode === 'battery') {
+      if (this.toolOpts.batteryMode === 'battery' || this.toolOpts.batteryMode === 'storage') {
         addRange('電圧', 6, 48, 6, this.toolOpts.batteryVoltage, (v) => `${Math.round(v)}V`, (v) => {
           this.toolOpts.batteryVoltage = v;
         });
@@ -1725,14 +1777,35 @@ class KineticLabApp {
           [
             { val: 12, label: '12V' },
             { val: 24, label: '24V' },
-            { val: 48, label: '48V (高圧)' },
+            { val: 48, label: '48V' },
           ],
           this.toolOpts.batteryVoltage,
           (v) => (this.toolOpts.batteryVoltage = v)
         );
-        addKey('電源キー', this.toolOpts.batteryKey, (v) => {
+      }
+      if (this.toolOpts.batteryMode === 'storage') {
+        addChips(
+          '初期残量',
+          [
+            { val: 0, label: '空 0%' },
+            { val: 0.5, label: '50%' },
+            { val: 1.0, label: '満 100%' },
+          ],
+          this.toolOpts.storageChargeRatio,
+          (v) => (this.toolOpts.storageChargeRatio = v)
+        );
+        addRange('容量', 40, 300, 20, this.toolOpts.storageCapacity, (v) => `${Math.round(v)}`, (v) => {
+          this.toolOpts.storageCapacity = v;
+        });
+      }
+      if (this.toolOpts.batteryMode === 'battery' || this.toolOpts.batteryMode === 'storage') {
+        addKey('出力キー', this.toolOpts.batteryKey, (v) => {
           this.toolOpts.batteryKey = v;
           this._renderSubOptions();
+        });
+      } else if (this.toolOpts.batteryMode === 'generator') {
+        addRange('発電抵抗', 0.0, 3.0, 0.1, this.toolOpts.genLoadResist, (v) => `${v.toFixed(1)}x`, (v) => {
+          this.toolOpts.genLoadResist = v;
         });
       }
     } else if (t === 'switch') {
@@ -1741,11 +1814,12 @@ class KineticLabApp {
         [
           { val: 'pressure', label: '感圧プレート' },
           { val: 'toggle', label: 'トグル (衝撃/キー)' },
+          { val: 'key', label: 'キー専用' },
         ],
         this.toolOpts.switchMode,
         (v) => (this.toolOpts.switchMode = v)
       );
-      if (this.toolOpts.switchMode === 'toggle') {
+      if (this.toolOpts.switchMode === 'toggle' || this.toolOpts.switchMode === 'key') {
         addKey('切替キー', this.toolOpts.switchKey, (v) => {
           this.toolOpts.switchKey = v;
           this._renderSubOptions();
@@ -2038,11 +2112,12 @@ class KineticLabApp {
     if (kind === 'pin' || kind === 'motorPin') {
       const targetBody =
         (c.bodyB && !c.bodyB.isStatic && c.bodyB) || (c.bodyA && !c.bodyA.isStatic && c.bodyA) || null;
+      const hostBody = targetBody === c.bodyB ? c.bodyA : c.bodyB;
       if (targetBody?.sb) {
         addRangeRow(
           '軸モーター速度',
-          -16,
-          16,
+          -25,
+          25,
           0.5,
           targetBody.sb.motorRadPerSec || 0,
           (v) => `${v.toFixed(1)} rad/s`,
@@ -2050,6 +2125,23 @@ class KineticLabApp {
             targetBody.sb.motorRadPerSec = v;
           }
         );
+        addToggleRow('通電時のみ作動 (電気モーター)', Boolean(targetBody.sb.electricControlled), (next) => {
+          targetBody.sb.electricControlled = next;
+          if (next && Math.abs(targetBody.sb.motorRadPerSec || 0) < 0.05) {
+            targetBody.sb.motorRadPerSec = 4.5;
+          }
+        });
+        const pvRow = document.createElement('div');
+        pvRow.className = 'insp-row-inline';
+        const pvVal = document.createElement('span');
+        pvVal.className = 'insp-num';
+        pvVal.dataset.pinVoltReadout = '1';
+        const axleV = Math.max(targetBody.sb.voltage || 0, hostBody?.sb?.voltage || 0);
+        pvVal.textContent = `${axleV.toFixed(1)}V${axleV >= 3 ? ' · 通電中' : ''}`;
+        pvRow.innerHTML = '<span class="insp-label">軸印加電圧</span>';
+        pvRow.appendChild(pvVal);
+        container.appendChild(pvRow);
+
         addToggleRow('軸ブレーキ', Boolean(targetBody.sb.motorBrake), (next) => {
           targetBody.sb.motorBrake = next;
         });
@@ -3142,7 +3234,7 @@ class KineticLabApp {
       if (sb.powerMode === 'battery') {
         addRangeRow('出力電圧', 6, 48, 6, sb.voltageOut ?? 12, (v) => `${Math.round(v)}V`, (v) => {
           sb.voltageOut = v;
-          sb.label = `電源 (${Math.round(v)}V)`;
+          sb.label = `定電圧電源 (${Math.round(v)}V)`;
         });
         if (!sb.keyActivate) {
           addToggleRow('電源出力', Boolean(sb.powerOn), (next) => {
@@ -3152,15 +3244,133 @@ class KineticLabApp {
         addKeyRow('出力キー', sb.keyActivate, (code) => {
           sb.keyActivate = code;
         });
+      } else if (sb.powerMode === 'storage') {
+        const cap = Math.max(20, sb.chargeCapacity || 100);
+        const pct = Math.round(((sb.charge ?? 0) / cap) * 100);
+        const stLbl =
+          sb.chargeState === 'charging' ? '充電中' : sb.chargeState === 'discharging' ? '放電中' : '待機';
+
+        // Live battery level readout & slider
+        const cRow = document.createElement('div');
+        cRow.className = 'insp-row';
+        const cHead = document.createElement('div');
+        cHead.className = 'insp-label';
+        const cVal = document.createElement('span');
+        cVal.className = 'insp-num';
+        cVal.dataset.chargeReadout = '1';
+        cVal.textContent = `${pct}% (${stLbl})`;
+        cHead.innerHTML = '<span>蓄電残量</span>';
+        cHead.appendChild(cVal);
+        const cSlider = document.createElement('input');
+        cSlider.type = 'range';
+        cSlider.className = 'insp-range';
+        cSlider.dataset.chargeSlider = '1';
+        cSlider.min = 0;
+        cSlider.max = 100;
+        cSlider.step = 1;
+        cSlider.value = pct;
+        cSlider.addEventListener('input', () => {
+          const p = parseFloat(cSlider.value);
+          sb.charge = (p / 100) * Math.max(20, sb.chargeCapacity || 100);
+          cVal.textContent = `${Math.round(p)}%`;
+        });
+        cRow.appendChild(cHead);
+        cRow.appendChild(cSlider);
+        container.appendChild(cRow);
+
+        const qRow = document.createElement('div');
+        qRow.className = 'insp-row-inline';
+        qRow.innerHTML = '<span class="insp-label">クイック充放電</span>';
+        const qBtns = document.createElement('div');
+        qBtns.style.display = 'flex';
+        qBtns.style.gap = '4px';
+        for (const [qLbl, ratio] of [
+          ['空 0%', 0],
+          ['満 100%', 1],
+        ]) {
+          const qb = document.createElement('button');
+          qb.type = 'button';
+          qb.className = 'insp-toggle';
+          qb.textContent = qLbl;
+          qb.addEventListener('click', () => {
+            this.sound.unlock();
+            this.sound.playClick();
+            sb.charge = Math.max(20, sb.chargeCapacity || 100) * ratio;
+            this._renderInspector();
+          });
+          qBtns.appendChild(qb);
+        }
+        qRow.appendChild(qBtns);
+        container.appendChild(qRow);
+
+        addRangeRow('蓄電容量', 40, 400, 20, cap, (v) => `${Math.round(v)}`, (v) => {
+          const prevRatio = (sb.charge ?? 0) / Math.max(20, sb.chargeCapacity || 100);
+          sb.chargeCapacity = v;
+          sb.charge = v * prevRatio;
+        });
+        addRangeRow('放電電圧', 6, 48, 6, sb.voltageOut ?? 12, (v) => `${Math.round(v)}V`, (v) => {
+          sb.voltageOut = v;
+          sb.label = `蓄電池 (${Math.round(v)}V)`;
+        });
+        if (!sb.keyActivate) {
+          addToggleRow('放電出力', Boolean(sb.powerOn), (next) => {
+            sb.powerOn = next;
+          });
+        }
+        addKeyRow('放電キー', sb.keyActivate, (code) => {
+          sb.keyActivate = code;
+        });
+      } else if (sb.powerMode === 'generator') {
+        const lRow = document.createElement('div');
+        lRow.className = 'insp-row-inline';
+        const lVal = document.createElement('span');
+        lVal.className = 'insp-num';
+        lVal.dataset.genloadReadout = '1';
+        lVal.textContent = `${(sb.genLoad || 0).toFixed(2)} load`;
+        lRow.innerHTML = '<span class="insp-label">接続負荷</span>';
+        lRow.appendChild(lVal);
+        container.appendChild(lRow);
+
+        addRangeRow('発電抵抗 (重さ)', 0.0, 3.0, 0.1, sb.genLoadResist ?? 1.0, (v) => `${v.toFixed(1)}x`, (v) => {
+          sb.genLoadResist = v;
+        });
       }
     }
 
     if (sb.kind === 'switch') {
-      const stRow = document.createElement('div');
-      stRow.className = 'insp-row-inline';
-      stRow.innerHTML = `<span class="insp-label">モード</span><span class="insp-num">${sb.switchMode === 'pressure' ? '感圧プレート' : 'トグルスイッチ'}</span>`;
-      container.appendChild(stRow);
-      if (sb.switchMode === 'toggle') {
+      if (sb.switchMode === 'pressure') {
+        const stRow = document.createElement('div');
+        stRow.className = 'insp-row-inline';
+        stRow.innerHTML = '<span class="insp-label">モード</span><span class="insp-num">感圧プレート</span>';
+        container.appendChild(stRow);
+      } else {
+        const mRow = document.createElement('div');
+        mRow.className = 'insp-row-inline';
+        mRow.innerHTML = '<span class="insp-label">動作方式</span>';
+        const mBtns = document.createElement('div');
+        mBtns.style.display = 'flex';
+        mBtns.style.gap = '4px';
+        for (const [mVal, mLbl] of [
+          ['toggle', '衝撃+キー'],
+          ['key', 'キー専用'],
+        ]) {
+          const mb = document.createElement('button');
+          mb.type = 'button';
+          mb.className = `insp-toggle${sb.switchMode === mVal ? ' on' : ''}`;
+          mb.textContent = mLbl;
+          mb.addEventListener('click', () => {
+            this.sound.unlock();
+            this.sound.playClick();
+            sb.switchMode = mVal;
+            sb.label = mVal === 'key' ? 'キー専用スイッチ' : 'トグルスイッチ';
+            sb.accent = mVal === 'key' ? '#38bdf8' : '#22c55e';
+            this._renderInspector();
+          });
+          mBtns.appendChild(mb);
+        }
+        mRow.appendChild(mBtns);
+        container.appendChild(mRow);
+
         addToggleRow('スイッチ状態', Boolean(sb.switchOn), (next) => {
           sb.switchOn = next;
         });
@@ -3423,6 +3633,55 @@ class KineticLabApp {
     document.getElementById('btn-thermo').classList.toggle('active', this.thermography);
     this.sound.playClick();
     this.showToast(this.thermography ? 'サーモグラフィ温度表示: ON' : 'サーモグラフィ温度表示: OFF');
+  }
+
+  _syncVfxButton() {
+    const btn = document.getElementById('btn-vfx');
+    const lbl = document.getElementById('vfx-label');
+    if (!btn || !lbl) return;
+    const fx = this.vfx.fxLevel;
+    lbl.textContent = fx === 'minimal' ? '演出:最小' : fx === 'low' ? '演出:控えめ' : '演出:標準';
+    btn.classList.toggle('active', fx !== 'normal');
+  }
+
+  cycleVfxLevel() {
+    const order = ['normal', 'low', 'minimal'];
+    const next = order[(order.indexOf(this.vfx.fxLevel) + 1) % order.length];
+    this.vfx.setFxLevel(next);
+    try {
+      localStorage.setItem('kinetic_lab_vfx_level_v1', next);
+    } catch {
+      // Ignore storage errors
+    }
+    this._syncVfxButton();
+    this.sound.playClick();
+    const desc =
+      next === 'minimal'
+        ? '演出: 最小（構造・回路の見やすさ最優先）'
+        : next === 'low'
+        ? '演出: 控えめ（パーティクル・光を軽減）'
+        : '演出: 標準';
+    this.showToast(desc);
+  }
+
+  _findGeneratorSnapTarget(pt) {
+    if (this.activeTool !== 'battery' || this.toolOpts.batteryMode !== 'generator') return null;
+    const all = Composite.allBodies(this.engine.world);
+    let best = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < all.length; i++) {
+      const b = all[i];
+      const sb = b.sb;
+      if (!sb || sb._removed || sb.isBoundary) continue;
+      if (sb.kind !== 'gear' && sb.kind !== 'wheel') continue;
+      const r = sb.radius || 36;
+      const d = Math.hypot(pt.x - b.position.x, pt.y - b.position.y);
+      if (d <= r * 1.05 && d < bestDist) {
+        best = b;
+        bestDist = d;
+      }
+    }
+    return best;
   }
 
   togglePause() {
@@ -4521,6 +4780,12 @@ class KineticLabApp {
           breakable: this.toolOpts.pinBreakable,
           breakStretch: this.toolOpts.pinBreakStrength,
         };
+        const applyPinMotor = (target) => {
+          if (!target?.sb || target.isStatic || this.toolOpts.pinMotorMode === 'off') return false;
+          target.sb.motorRadPerSec = this.toolOpts.pinMotorSpeed;
+          target.sb.electricControlled = this.toolOpts.pinMotorMode === 'electric';
+          return true;
+        };
         if (unique.length >= 2) {
           this.pushUndoCheckpoint();
           const [b0, b1] = unique;
@@ -4532,20 +4797,33 @@ class KineticLabApp {
             if (this._detachWorldPinsOnBody(b1) > 0) detachedGear = b1;
           }
           createPinConstraint(this.engine.world, b0, p, b1, p, pinOpts);
+          const driven = !b1.isStatic ? b1 : !b0.isStatic ? b0 : null;
+          const hasMotor = applyPinMotor(driven);
           this.sound.playAttach();
-          this.vfx.spawnRing(p.x, p.y, '#e2e8f0', 28);
+          this.vfx.spawnRing(p.x, p.y, hasMotor ? '#facc15' : '#e2e8f0', 28);
           this.showToast(
             detachedGear
               ? `${detachedGear.sb.label}の空間固定を解除して物体へ軸ピン結合しました`
+              : hasMotor
+              ? this.toolOpts.pinMotorMode === 'electric'
+                ? '電動モーター軸ピンで2物体を結合（通電で回転）'
+                : 'モーター軸ピンで2物体を結合'
               : '2物体を軸ピンで結合（干渉回避 ON）'
           );
           this._renderInspector();
         } else if (unique.length === 1 && !unique[0].isStatic) {
           this.pushUndoCheckpoint();
           createPinConstraint(this.engine.world, null, p, unique[0], p, pinOpts);
+          const hasMotor = applyPinMotor(unique[0]);
           this.sound.playAttach();
-          this.vfx.spawnRing(p.x, p.y, '#e2e8f0', 28);
-          this.showToast('軸ピンで固定（ピン選択または物体選択で編集可）');
+          this.vfx.spawnRing(p.x, p.y, hasMotor ? '#facc15' : '#e2e8f0', 28);
+          this.showToast(
+            hasMotor
+              ? this.toolOpts.pinMotorMode === 'electric'
+                ? '電動モーター軸ピンで固定（通電すると回転）'
+                : 'モーター軸ピンで固定'
+              : '軸ピンで固定（ピン選択または物体選択で編集可）'
+          );
         }
       } else {
         const boltOpts = {
@@ -4904,18 +5182,21 @@ class KineticLabApp {
         );
         this.sound.playSpawn();
       } else {
-        // Constant-module gear up to 100 teeth (~R=455px), mountable with axle pin, rigid bolt, or free!
+        // Constant-module gear up to 100 teeth (~R=455px), mountable with axle pin, built-in generator, rigid bolt, or free!
         const mountType =
           this.toolOpts.gearMountType === 'bolt'
             ? 'bolt'
             : this.toolOpts.gearMountType === 'none'
             ? 'none'
+            : this.toolOpts.gearMountType === 'generator'
+            ? 'generator'
             : 'pin';
         const host =
           mountType !== 'none' && this.mountHostBody && !this.mountHostBody.sb?._removed
             ? this.mountHostBody
             : null;
         const motorSpd = mountType === 'pin' ? this.toolOpts.gearSpeed : 0;
+        const gearOpts = { hostBody: host, mountType, genLoadResist: this.toolOpts.genLoadResist };
         const res = isDrag
           ? createGear(
               this.engine.world,
@@ -4924,7 +5205,7 @@ class KineticLabApp {
               Math.max(24, Math.min(455, dist)),
               null,
               motorSpd,
-              { hostBody: host, mountType }
+              gearOpts
             )
           : createGear(
               this.engine.world,
@@ -4933,9 +5214,16 @@ class KineticLabApp {
               48,
               this.toolOpts.gearTeeth,
               motorSpd,
-              { hostBody: host, mountType }
+              gearOpts
             );
-        if (res.hostBody) {
+        if (mountType === 'generator') {
+          this.sound.playAttach();
+          this.showToast(
+            res.hostBody
+              ? `${res.body.sb.label} を ${res.hostBody.sb?.label || '物体'} に軸ピン取付しました`
+              : `${res.body.sb.label}（発電機内蔵）を配置しました`
+          );
+        } else if (res.hostBody) {
           this.sound.playAttach();
           const attachLbl = mountType === 'bolt' ? 'ボルト取付' : '軸ピン取付';
           this.showToast(
@@ -5231,15 +5519,30 @@ class KineticLabApp {
         this._renderControlsHUD();
         break;
       case 'battery': {
-        const host = this._queryBodyAt(pt, false);
-        const created = createBattery(world, pt.x, pt.y, 0, {
-          powerMode: this.toolOpts.batteryMode,
+        const mode = this.toolOpts.batteryMode;
+        const genSnap = mode === 'generator' ? this._findGeneratorSnapTarget(pt) : null;
+        const spawnPt = genSnap ? { x: genSnap.position.x, y: genSnap.position.y } : pt;
+        const host = genSnap || this._queryBodyAt(spawnPt, false);
+        const genRadius =
+          genSnap && mode === 'generator'
+            ? Math.max(15, Math.min(28, Math.round((genSnap.sb.coreRadius || genSnap.sb.radius || 28) * 0.56)))
+            : undefined;
+        const created = createBattery(world, spawnPt.x, spawnPt.y, 0, {
+          powerMode: mode,
           voltageOut: this.toolOpts.batteryVoltage,
-          keyActivate: this.toolOpts.batteryMode === 'battery' ? this.toolOpts.batteryKey : '',
+          chargeCapacity: this.toolOpts.storageCapacity,
+          chargeRatio: this.toolOpts.storageChargeRatio,
+          genLoadResist: this.toolOpts.genLoadResist,
+          radius: genRadius,
+          keyActivate: mode === 'battery' || mode === 'storage' ? this.toolOpts.batteryKey : '',
           hostBody: host,
-          isStatic: this.toolOpts.batteryMode === 'battery' ? !host : false,
+          isStatic: mode === 'generator' ? false : !host,
         });
-        if (host) {
+        if (genSnap) {
+          this.sound.playAttach();
+          this.vfx.spawnRing(spawnPt.x, spawnPt.y, '#38bdf8', 30);
+          this.showToast(`発電機を ${genSnap.sb?.label || '歯車'} の中心にスナップ取付しました`);
+        } else if (host) {
           this.sound.playAttach();
           this.showToast(`${created.sb.label} を ${host.sb?.label || '物体'} にボルト取付しました`);
         }
@@ -5248,9 +5551,10 @@ class KineticLabApp {
       }
       case 'switch': {
         const host = this._queryBodyAt(pt, false);
+        const mode = this.toolOpts.switchMode;
         const created = createSwitch(pt.x, pt.y, 0, {
-          switchMode: this.toolOpts.switchMode,
-          keyActivate: this.toolOpts.switchMode === 'toggle' ? this.toolOpts.switchKey : '',
+          switchMode: mode,
+          keyActivate: mode === 'toggle' || mode === 'key' ? this.toolOpts.switchKey : '',
           isStatic: !host,
         });
         Composite.add(world, created);
@@ -5420,6 +5724,7 @@ class KineticLabApp {
           ? this.mountHostBody
           : null,
       gearMountType: this.toolOpts.gearMountType,
+      generatorSnapTarget: this._findGeneratorSnapTarget(this.mouseWorld),
       rotateGizmo: this._computeRotateGizmo(),
       dragPreview:
         this.isPointerDown && this.dragStartWorld
@@ -5432,6 +5737,19 @@ class KineticLabApp {
   }
 
   _syncLiveVelocityReadout() {
+    // Also live-update pin constraint electric voltage when a pin is selected!
+    if (this.selectedConstraint && !this.selectedConstraint._sbRemoved) {
+      const pv = document.querySelector('#insp-body span[data-pin-volt-readout="1"]');
+      if (pv) {
+        const c = this.selectedConstraint;
+        const driven = (c.bodyB && !c.bodyB.isStatic && c.bodyB) || (c.bodyA && !c.bodyA.isStatic && c.bodyA) || null;
+        const host = driven === c.bodyB ? c.bodyA : c.bodyB;
+        const axleV = Math.max(driven?.sb?.voltage || 0, host?.sb?.voltage || 0);
+        pv.textContent = `${axleV.toFixed(1)}V${axleV >= 3 ? ' · 通電中' : ''}`;
+      }
+      return;
+    }
+
     const b = this.selectedBody;
     if (!b || b.sb?._removed) return;
     const angSlider = document.querySelector('#insp-body input[data-angle-slider="1"]');
@@ -5468,6 +5786,20 @@ class KineticLabApp {
           ? b.sb.generatedVoltage || 0
           : b.sb.voltage || 0;
       vReadout.textContent = `${curV.toFixed(1)}V${b.sb.conductive ? ' · 導体' : ''}`;
+    }
+    const cReadout = document.querySelector('#insp-body span[data-charge-readout="1"]');
+    const cSlider = document.querySelector('#insp-body input[data-charge-slider="1"]');
+    if (cReadout && b.sb?.powerMode === 'storage') {
+      const cap = Math.max(20, b.sb.chargeCapacity || 100);
+      const pct = Math.round(((b.sb.charge ?? 0) / cap) * 100);
+      const stLbl =
+        b.sb.chargeState === 'charging' ? '充電中' : b.sb.chargeState === 'discharging' ? '放電中' : '待機';
+      cReadout.textContent = `${pct}% (${stLbl})`;
+      if (cSlider && document.activeElement !== cSlider) cSlider.value = pct;
+    }
+    const glReadout = document.querySelector('#insp-body span[data-genload-readout="1"]');
+    if (glReadout && b.sb?.powerMode === 'generator') {
+      glReadout.textContent = `${(b.sb.genLoad || 0).toFixed(2)} load`;
     }
   }
 

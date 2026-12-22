@@ -1161,10 +1161,17 @@ export function computeGearGeometry(targetRadius = 48, explicitTeeth = null) {
   };
 }
 
-// Compound gear body + center axle pin, rigid bolt, OR completely unpinned free wheel!
+// Compound gear body + center axle pin, built-in generator, rigid bolt, OR completely unpinned free wheel!
 export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSec = 3.2, opts = {}) {
   const geom = computeGearGeometry(radius, teeth);
-  const mountType = opts.mountType === 'bolt' ? 'bolt' : opts.mountType === 'none' ? 'none' : 'pin';
+  const mountType =
+    opts.mountType === 'bolt'
+      ? 'bolt'
+      : opts.mountType === 'none'
+      ? 'none'
+      : opts.mountType === 'generator'
+      ? 'generator'
+      : 'pin';
   const effectiveMotor = mountType === 'pin' ? motorRadPerSec : 0;
   const parts = [];
   const coreSegments = Math.max(28, Math.min(72, geom.teeth * 2));
@@ -1193,7 +1200,7 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
 
   tagBody(gear, {
     kind: 'gear',
-    label: `歯車 (${geom.teeth}枚)`,
+    label: mountType === 'generator' ? `発電歯車 (${geom.teeth}枚)` : `歯車 (${geom.teeth}枚)`,
     material: 'gear',
     radius: geom.outerRadius,
     pitchRadius: geom.pitchRadius,
@@ -1218,13 +1225,28 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
       ? opts.hostBody
       : null;
   let constraint = null;
+  let generator = null;
   if (!opts.skipPin && mountType !== 'none') {
     constraint =
       mountType === 'bolt'
         ? createBoltConstraint(world, host, { x, y }, gear, { x, y })
         : createPinConstraint(world, host, { x, y }, gear, { x, y });
+    if (mountType === 'generator') {
+      const genRadius = Math.max(15, Math.min(28, Math.round(geom.coreRadius * 0.56)));
+      generator = createBattery(world, x, y, 0, {
+        powerMode: 'generator',
+        hostBody: gear,
+        radius: genRadius,
+        genLoadResist: opts.genLoadResist ?? 1.0,
+      });
+      const gid = genGroupId();
+      gear.sb.groupId = gid;
+      gear.sb.groupName = '発電歯車';
+      generator.sb.groupId = gid;
+      generator.sb.groupName = '発電歯車';
+    }
   }
-  return { body: gear, constraint, hostBody: host, mountType };
+  return { body: gear, constraint, generator, hostBody: host, mountType };
 }
 
 export function createLaserEmitter(x, y, angle = 0, opts = {}) {
@@ -1367,7 +1389,8 @@ export function createVoidBlock(x, y, w = 130, h = 24, angle = 0, filterMode = '
 // ============================================================================
 
 export function createBattery(world, x, y, angle = 0, opts = {}) {
-  const powerMode = opts.powerMode === 'generator' ? 'generator' : 'battery';
+  const powerMode =
+    opts.powerMode === 'generator' ? 'generator' : opts.powerMode === 'storage' ? 'storage' : 'battery';
   const voltageOut = Math.max(6, Math.min(48, opts.voltageOut ?? 12));
   const hostBody =
     opts.hostBody && !opts.hostBody.sb?._removed && !opts.hostBody.sb?.isBoundary ? opts.hostBody : null;
@@ -1375,6 +1398,7 @@ export function createBattery(world, x, y, angle = 0, opts = {}) {
   let body;
   if (powerMode === 'generator') {
     const r = opts.radius ?? 26;
+    const genLoadResist = Math.max(0, Math.min(3.0, opts.genLoadResist ?? 1.0));
     body = Bodies.circle(
       x,
       y,
@@ -1398,10 +1422,46 @@ export function createBattery(world, x, y, angle = 0, opts = {}) {
       voltageOut,
       powerOn: opts.powerOn ?? true,
       generatedVoltage: 0,
+      genLoadResist,
+      genLoad: 0,
       keyActivate: opts.keyActivate || '',
       conductive: true,
       color: '#1e293b',
       accent: '#38bdf8',
+    });
+  } else if (powerMode === 'storage') {
+    const w = opts.w ?? 64;
+    const h = opts.h ?? 36;
+    const chargeCapacity = Math.max(20, Math.min(500, opts.chargeCapacity ?? 100));
+    const initCharge =
+      opts.charge !== undefined
+        ? Math.max(0, Math.min(chargeCapacity, opts.charge))
+        : Math.round(chargeCapacity * (opts.chargeRatio ?? 0.4));
+    body = Bodies.rectangle(x, y, w, h, {
+      angle,
+      density: 0.0042,
+      friction: 0.48,
+      restitution: 0.1,
+      isStatic: hostBody ? false : (opts.isStatic ?? false),
+    });
+    tagBody(body, {
+      kind: 'battery',
+      label: `蓄電池 (${Math.round(voltageOut)}V)`,
+      material: 'metal',
+      w,
+      h,
+      powerMode: 'storage',
+      voltageOut,
+      powerOn: opts.powerOn ?? true,
+      charge: initCharge,
+      chargeCapacity,
+      chargeState: 'idle', // 'idle' | 'charging' | 'discharging'
+      chargeRate: 0,
+      generatedVoltage: 0,
+      keyActivate: opts.keyActivate || '',
+      conductive: true,
+      color: '#1e293b',
+      accent: '#10b981',
     });
   } else {
     const w = opts.w ?? 56;
@@ -1415,7 +1475,7 @@ export function createBattery(world, x, y, angle = 0, opts = {}) {
     });
     tagBody(body, {
       kind: 'battery',
-      label: `電源 (${Math.round(voltageOut)}V)`,
+      label: `定電圧電源 (${Math.round(voltageOut)}V)`,
       material: 'metal',
       w,
       h,
@@ -1444,8 +1504,9 @@ export function createBattery(world, x, y, angle = 0, opts = {}) {
 }
 
 export function createSwitch(x, y, angle = 0, opts = {}) {
-  const switchMode = opts.switchMode === 'toggle' ? 'toggle' : 'pressure';
-  const w = opts.w ?? (switchMode === 'pressure' ? 68 : 44);
+  const switchMode =
+    opts.switchMode === 'key' ? 'key' : opts.switchMode === 'toggle' ? 'toggle' : 'pressure';
+  const w = opts.w ?? (switchMode === 'pressure' ? 68 : 46);
   const h = opts.h ?? (switchMode === 'pressure' ? 16 : 30);
   const body = Bodies.rectangle(x, y, w, h, {
     angle,
@@ -1456,17 +1517,22 @@ export function createSwitch(x, y, angle = 0, opts = {}) {
   });
   return tagBody(body, {
     kind: 'switch',
-    label: switchMode === 'pressure' ? '感圧スイッチ' : 'トグルスイッチ',
+    label:
+      switchMode === 'pressure'
+        ? '感圧スイッチ'
+        : switchMode === 'key'
+        ? 'キー専用スイッチ'
+        : 'トグルスイッチ',
     material: 'metal',
     w,
     h,
-    switchMode, // 'pressure' | 'toggle'
+    switchMode, // 'pressure' | 'toggle' | 'key'
     switchOn: Boolean(opts.switchOn),
     toggleCooldown: 0,
     keyActivate: opts.keyActivate || '',
     conductive: true,
     color: '#1e293b',
-    accent: '#22c55e',
+    accent: switchMode === 'key' ? '#38bdf8' : '#22c55e',
   });
 }
 
@@ -2421,6 +2487,9 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
         powerMode: sb.powerMode,
         voltageOut: sb.voltageOut,
         powerOn: sb.powerOn,
+        charge: sb.charge,
+        chargeCapacity: sb.chargeCapacity,
+        genLoadResist: sb.genLoadResist,
         keyActivate: sb.keyActivate,
         isStatic: body.isStatic,
       });
