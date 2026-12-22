@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
-  <link rel="stylesheet" href="./style.css?v=26" />
+  <link rel="stylesheet" href="./style.css?v=27" />
 </head>
 <body>
   <canvas id="sandbox-canvas"></canvas>
@@ -116,14 +116,14 @@
       <div class="insp-row">
         <div class="insp-label">
           <span>上下重力 (Y)</span>
-          <span id="grav-y-val" class="insp-num">1.00 G</span>
+          <span class="range-num-wrap"><input id="grav-y-input" class="range-num-input" type="number" min="-2.5" max="3.0" step="0.05" value="1.00" /><span class="range-unit">G</span></span>
         </div>
         <input id="grav-y-slider" class="insp-range" type="range" min="-2.5" max="3.0" step="0.05" value="1.0" />
       </div>
       <div class="insp-row">
         <div class="insp-label">
           <span>横重力 (X)</span>
-          <span id="grav-x-val" class="insp-num">0.00 G</span>
+          <span class="range-num-wrap"><input id="grav-x-input" class="range-num-input" type="number" min="-2.0" max="2.0" step="0.05" value="0.00" /><span class="range-unit">G</span></span>
         </div>
         <input id="grav-x-slider" class="insp-range" type="range" min="-2.0" max="2.0" step="0.05" value="0.0" />
       </div>
@@ -141,21 +141,21 @@
       <div class="insp-row">
         <div class="insp-label">
           <span>風速</span>
-          <span id="wind-speed-val" class="insp-num">0</span>
+          <span class="range-num-wrap"><input id="wind-speed-input" class="range-num-input" type="number" min="0" max="1200" step="20" value="0" /></span>
         </div>
         <input id="wind-speed-slider" class="insp-range" type="range" min="0" max="1200" step="20" value="0" />
       </div>
       <div class="insp-row">
         <div class="insp-label">
           <span>風向</span>
-          <span id="wind-angle-val" class="insp-num">0° →</span>
+          <span class="range-num-wrap"><input id="wind-angle-input" class="range-num-input" type="number" min="-180" max="180" step="15" value="0" /><span id="wind-angle-unit" class="range-unit">° →</span></span>
         </div>
         <input id="wind-angle-slider" class="insp-range" type="range" min="-180" max="180" step="15" value="0" />
       </div>
       <div class="insp-row">
         <div class="insp-label">
           <span>乱流・突風</span>
-          <span id="wind-turb-val" class="insp-num">25%</span>
+          <span class="range-num-wrap"><input id="wind-turb-input" class="range-num-input" type="number" min="0" max="100" step="5" value="25" /><span class="range-unit">%</span></span>
         </div>
         <input id="wind-turb-slider" class="insp-range" type="range" min="0" max="1" step="0.05" value="0.25" />
       </div>
@@ -166,7 +166,7 @@
       <div class="insp-row">
         <div class="insp-label">
           <span>空気抵抗の強さ</span>
-          <span id="wind-drag-val" class="insp-num">1.0x</span>
+          <span class="range-num-wrap"><input id="wind-drag-input" class="range-num-input" type="number" min="0.2" max="2.5" step="0.1" value="1.0" /><span class="range-unit">x</span></span>
         </div>
         <input id="wind-drag-slider" class="insp-range" type="range" min="0.2" max="2.5" step="0.1" value="1.0" />
       </div>
@@ -208,7 +208,8 @@
         <div class="tool-tabs">
           <button class="tab-btn active" data-cat="interact">操作・接続</button>
           <button class="tab-btn" data-cat="materials">素材</button>
-          <button class="tab-btn" data-cat="explosives">破壊・爆発</button>
+          <button class="tab-btn" data-cat="explosives">爆薬</button>
+          <button class="tab-btn" data-cat="energy">エネルギー・場</button>
           <button class="tab-btn" data-cat="gizmos">ギミック</button>
           <button class="tab-btn" data-cat="electric">電気・回路</button>
         </div>
@@ -240,20 +241,20 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/audio.js": "./src/audio.js?v=26",
-      "./src/electric.js": "./src/electric.js?v=26",
-      "./src/entities.js": "./src/entities.js?v=26",
-      "./src/icons.js": "./src/icons.js?v=26",
-      "./src/presets.js": "./src/presets.js?v=26",
-      "./src/renderer.js": "./src/renderer.js?v=26",
-      "./src/serializer.js": "./src/serializer.js?v=26",
-      "./src/simulation.js": "./src/simulation.js?v=26",
-      "./src/vfx.js": "./src/vfx.js?v=26",
-      "./src/water.js": "./src/water.js?v=26",
-      "./src/wind.js": "./src/wind.js?v=26"
+      "./src/audio.js": "./src/audio.js?v=27",
+      "./src/electric.js": "./src/electric.js?v=27",
+      "./src/entities.js": "./src/entities.js?v=27",
+      "./src/icons.js": "./src/icons.js?v=27",
+      "./src/presets.js": "./src/presets.js?v=27",
+      "./src/renderer.js": "./src/renderer.js?v=27",
+      "./src/serializer.js": "./src/serializer.js?v=27",
+      "./src/simulation.js": "./src/simulation.js?v=27",
+      "./src/vfx.js": "./src/vfx.js?v=27",
+      "./src/water.js": "./src/water.js?v=27",
+      "./src/wind.js": "./src/wind.js?v=27"
     }
   }
   </script>
-  <script type="module" src="./src/main.js?v=26"></script>
+  <script type="module" src="./src/main.js?v=27"></script>
 </body>
 </html>

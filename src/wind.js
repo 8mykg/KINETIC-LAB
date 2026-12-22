@@ -164,14 +164,17 @@ export class WindSystem {
         continue;
       }
 
-      // Zone B: Pass-through duct interior (-halfLen .. +halfLen): accelerates objects & fluid smoothly through!
+      // Zone B & Zone C (Pass-through duct interior + rear intake/exhaust) ONLY active when fanOpenBack is ON!
+      if (!f.openBack) continue;
+
+      // Zone B: Open hollow duct interior (-halfLen .. +halfLen): accelerates objects & fluid smoothly between the 2 rails!
       if (along > -f.halfLen && along < f.halfLen) {
-        const ductHalf = f.halfW * 1.06;
+        const ductHalf = Math.max(8, f.halfW - 6);
         if (absPerp > ductHalf) continue;
         const perpFrac = absPerp / Math.max(1, ductHalf);
         const dirSign = f.suck ? -1 : 1;
-        const coreSpd = f.speed * 1.08 * (1 - perpFrac * perpFrac * 0.38);
-        const centerPull = -Math.sign(perp) * perpFrac * f.speed * 0.32;
+        const coreSpd = f.speed * 1.1 * (1 - perpFrac * perpFrac * 0.35);
+        const centerPull = -Math.sign(perp) * perpFrac * f.speed * 0.34;
         wx += f.dx * dirSign * coreSpd + f.nx * centerPull;
         wy += f.dy * dirSign * coreSpd + f.ny * centerPull;
         continue;
@@ -244,7 +247,7 @@ export class WindSystem {
         const nx = -dy;
         const ny = dx;
         const halfLen = (sb.w || 34) * 0.5;
-        const ductW = sb.h || sb.fanWidth || 84;
+        const ductW = sb.h || sb.fanWidth || 88;
         const suck = sb.fanMode === 'suck';
         fans.push({
           body: b,
@@ -259,12 +262,13 @@ export class WindSystem {
           halfW: ductW * 0.5,
           speed: effPower,
           suck,
+          openBack: Boolean(sb.fanOpenBack),
         });
 
-        // Subtle aerodynamic Newton recoil for dynamic bolt-mounted fans (lets users build airboats/hovercraft!)
+        // Subtle aerodynamic Newton recoil for dynamic bolt-mounted fans (scales smoothly up to high fanPower!)
         if (!b.isStatic) {
           const recoilSign = suck ? 1 : -1;
-          const recoilAccel = Math.min(520, effPower * 0.28) / Math.max(1.2, b.mass * 0.38);
+          const recoilAccel = Math.min(1100, effPower * 0.28) / Math.max(1.2, b.mass * 0.38);
           const dv = (recoilAccel * dt120) / 60;
           Body.setVelocity(b, {
             x: b.velocity.x + dx * recoilSign * dv,
@@ -356,7 +360,7 @@ export class WindSystem {
         if (gSpd > 2) {
           const diam = (sb.radius || 48) * 2;
           const acc = (effCoeff * diam * gSpd * gSpd) / mass;
-          const dvPx = Math.min(200, Math.min(gSpd * 0.35, acc * dt));
+          const dvPx = Math.min(360, Math.min(gSpd * 0.35, acc * dt));
           Body.setVelocity(b, {
             x: b.velocity.x + ((grvx / gSpd) * dvPx) / 60,
             y: b.velocity.y + ((grvy / gSpd) * dvPx) / 60,
@@ -372,7 +376,7 @@ export class WindSystem {
         const rSpd = Math.sqrt(relSq);
         const diam = sb.radius * 2;
         const acc = (effCoeff * diam * rSpd * rSpd) / mass;
-        const dvPx = Math.min(240, Math.min(rSpd * 0.38, acc * dt));
+        const dvPx = Math.min(460, Math.min(rSpd * 0.38, acc * dt));
         Body.setVelocity(b, {
           x: b.velocity.x + ((rvx / rSpd) * dvPx) / 60,
           y: b.velocity.y + ((rvy / rSpd) * dvPx) / 60,
@@ -398,8 +402,8 @@ export class WindSystem {
         const accU = (effCoeff * h * slimFactorU * Math.abs(vU) * vU) / mass;
         const accV = (effCoeff * w * slimFactorV * Math.abs(vV) * vV) / mass;
 
-        const maxDvU = Math.min(250, Math.abs(vU) * 0.4);
-        const maxDvV = Math.min(250, Math.abs(vV) * 0.4);
+        const maxDvU = Math.min(480, Math.abs(vU) * 0.4);
+        const maxDvV = Math.min(480, Math.abs(vV) * 0.4);
         const dvU = Math.max(-maxDvU, Math.min(maxDvU, accU * dt));
         const dvV = Math.max(-maxDvV, Math.min(maxDvV, accV * dt));
 
@@ -511,7 +515,7 @@ export class WindSystem {
       const spawnInFan = fans.length > 0 && (!hasAmbient || Math.random() < 0.52);
       if (spawnInFan) {
         const f = fans[Math.floor(Math.random() * fans.length)];
-        const spawnRear = Math.random() < 0.32;
+        const spawnRear = f.openBack && Math.random() < 0.32;
         let along;
         let spread;
         if (spawnRear) {

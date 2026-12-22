@@ -1171,8 +1171,8 @@ export class SandboxRenderer {
   _drawGear(ctx, body, isSelected, isHoveredErase) {
     const sb = body.sb;
     const parts = body.parts.slice(1);
-    const motor = sb.motorRadPerSec || 0;
-    const fill = motor === 0 ? '#64748b' : motor > 0 ? '#f59e0b' : '#06b6d4';
+    // Keep gear body consistently metallic steel grey regardless of motor speed!
+    const fill = '#64748b';
 
     ctx.fillStyle = fill;
     ctx.strokeStyle = '#1e293b';
@@ -1208,7 +1208,7 @@ export class SandboxRenderer {
       ctx.stroke();
     }
 
-    ctx.fillStyle = motor === 0 ? '#94a3b8' : motor > 0 ? '#fef08a' : '#67e8f9';
+    ctx.fillStyle = '#94a3b8';
     ctx.beginPath();
     ctx.arc(0, 0, 6.5, 0, Math.PI * 2);
     ctx.fill();
@@ -2115,21 +2115,22 @@ export class SandboxRenderer {
     }
   }
 
-  _drawFan(ctx, sb, body) {
+  _drawFan(ctx, sb) {
     const { w, h, isFiring } = sb;
     const isSuck = sb.fanMode === 'suck';
-    const isPassThrough = Boolean(body?.isSensor);
+    const isOpenBack = Boolean(sb.fanOpenBack);
     const accent = isSuck ? '#c084fc' : '#38bdf8';
     const fxLevel = this.vfx?.fxLevel || 'normal';
 
-    // Full-range subtle dual-sided airflow cone gradients (100% of fanRange front + 50% rear intake/exhaust, width synced to duct!)
+    // Full-range subtle airflow cone gradients (100% of fanRange front; rear 50% ONLY when fanOpenBack is ON!)
     if (isFiring && fxLevel !== 'minimal') {
       const range = sb.fanRange || 380;
       const backRange = range * 0.5;
       const halfW = h * 0.5;
-      const frontA0 = fxLevel === 'low' ? 0.042 : 0.082;
-      const frontAMid = fxLevel === 'low' ? 0.018 : 0.034;
-      const backA0 = fxLevel === 'low' ? 0.028 : 0.056;
+      const pwrBoost = Math.min(1.45, 0.85 + (sb.fanPower || 900) / 3600);
+      const frontA0 = (fxLevel === 'low' ? 0.042 : 0.082) * pwrBoost;
+      const frontAMid = (fxLevel === 'low' ? 0.018 : 0.034) * pwrBoost;
+      const backA0 = (fxLevel === 'low' ? 0.028 : 0.056) * pwrBoost;
 
       ctx.save();
       // Front side (+x, exact 100% fanRange reach)
@@ -2137,8 +2138,8 @@ export class SandboxRenderer {
       const fEnd = w / 2 + range;
       const fGrad = ctx.createLinearGradient(fStart, 0, fEnd, 0);
       const fRgb = isSuck ? '192, 132, 252' : '56, 189, 248';
-      fGrad.addColorStop(0, `rgba(${fRgb}, ${frontA0})`);
-      fGrad.addColorStop(0.55, `rgba(${fRgb}, ${frontAMid})`);
+      fGrad.addColorStop(0, `rgba(${fRgb}, ${frontA0.toFixed(3)})`);
+      fGrad.addColorStop(0.55, `rgba(${fRgb}, ${frontAMid.toFixed(3)})`);
       fGrad.addColorStop(1, `rgba(${fRgb}, 0)`);
       ctx.fillStyle = fGrad;
       ctx.beginPath();
@@ -2149,44 +2150,50 @@ export class SandboxRenderer {
       ctx.closePath();
       ctx.fill();
 
-      // Rear side (-x, 50% fanRange: subtle purple intake suction for blow fan, subtle cyan exhaust for suck fan)
-      const bStart = -w / 2;
-      const bEnd = -w / 2 - backRange;
-      const bGrad = ctx.createLinearGradient(bStart, 0, bEnd, 0);
-      const bRgb = isSuck ? '56, 189, 248' : '168, 85, 247';
-      bGrad.addColorStop(0, `rgba(${bRgb}, ${backA0})`);
-      bGrad.addColorStop(0.6, `rgba(${bRgb}, ${backA0 * 0.36})`);
-      bGrad.addColorStop(1, `rgba(${bRgb}, 0)`);
-      ctx.fillStyle = bGrad;
-      ctx.beginPath();
-      ctx.moveTo(bStart, -halfW * 0.98);
-      ctx.lineTo(bEnd, -halfW * 1.24);
-      ctx.lineTo(bEnd, halfW * 1.24);
-      ctx.lineTo(bStart, halfW * 0.98);
-      ctx.closePath();
-      ctx.fill();
+      // Rear side (-x, 50% fanRange): drawn ONLY when open-back hollow duct is ON!
+      if (isOpenBack) {
+        const bStart = -w / 2;
+        const bEnd = -w / 2 - backRange;
+        const bGrad = ctx.createLinearGradient(bStart, 0, bEnd, 0);
+        const bRgb = isSuck ? '56, 189, 248' : '168, 85, 247';
+        bGrad.addColorStop(0, `rgba(${bRgb}, ${backA0.toFixed(3)})`);
+        bGrad.addColorStop(0.6, `rgba(${bRgb}, ${(backA0 * 0.36).toFixed(3)})`);
+        bGrad.addColorStop(1, `rgba(${bRgb}, 0)`);
+        ctx.fillStyle = bGrad;
+        ctx.beginPath();
+        ctx.moveTo(bStart, -halfW * 0.98);
+        ctx.lineTo(bEnd, -halfW * 1.24);
+        ctx.lineTo(bEnd, halfW * 1.24);
+        ctx.lineTo(bStart, halfW * 0.98);
+        ctx.closePath();
+        ctx.fill();
+      }
       ctx.restore();
     }
 
-    if (isPassThrough) {
-      // Open pass-through wind duct: translucent chamber + armored top/bottom shroud rails
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.34)';
-      ctx.fillRect(-w / 2 + 1, -h / 2 + 5, w - 2, h - 10);
+    if (isOpenBack) {
+      // Open-back hollow 2-rail duct: physical collision ONLY on top & bottom 8px armored rails!
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.3)';
+      ctx.fillRect(-w / 2 + 1, -h / 2 + 8, w - 2, h - 16);
 
       // Subtle open-aperture dashed boundary lines (front + rear)
-      ctx.strokeStyle = isFiring ? (isSuck ? 'rgba(192, 132, 252, 0.38)' : 'rgba(56, 189, 248, 0.38)') : 'rgba(148, 163, 184, 0.28)';
+      ctx.strokeStyle = isFiring
+        ? isSuck
+          ? 'rgba(192, 132, 252, 0.38)'
+          : 'rgba(56, 189, 248, 0.38)'
+        : 'rgba(148, 163, 184, 0.28)';
       ctx.lineWidth = 1.2;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.moveTo(-w / 2, -h / 2 + 6);
-      ctx.lineTo(-w / 2, h / 2 - 6);
-      ctx.moveTo(w / 2, -h / 2 + 6);
-      ctx.lineTo(w / 2, h / 2 - 6);
+      ctx.moveTo(-w / 2, -h / 2 + 8);
+      ctx.lineTo(-w / 2, h / 2 - 8);
+      ctx.moveTo(w / 2, -h / 2 + 8);
+      ctx.lineTo(w / 2, h / 2 - 8);
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Top & bottom duct shroud walls
-      const railH = 6.5;
+      // Top & bottom solid armored duct shroud walls (exact 8px collider rails!)
+      const railH = 8;
       this._roundRect(ctx, -w / 2, -h / 2, w, railH, 2.5);
       ctx.fillStyle = '#0f172a';
       ctx.fill();
@@ -2201,7 +2208,7 @@ export class SandboxRenderer {
       ctx.lineWidth = 1.7;
       ctx.stroke();
     } else {
-      // Solid enclosed fan housing
+      // Solid enclosed fan housing (front-only airflow, closed back wall)
       this._roundRect(ctx, -w / 2, -h / 2, w, h, 5);
       ctx.fillStyle = '#0f172a';
       ctx.fill();
@@ -2214,17 +2221,17 @@ export class SandboxRenderer {
       ctx.fillRect(-w / 2 + 4, -h / 2 + 5, w - 10, h - 10);
     }
 
-    // Animated spinning impeller blades (translucent when pass-through so passing objects remain crisp!)
+    // Animated spinning impeller blades (translucent when hollow open-back so passing objects remain crisp!)
     const phase = sb.bladePhase || 0;
     const bladeCount = h >= 120 ? 4 : 3;
     ctx.save();
-    if (isPassThrough) ctx.globalAlpha = 0.65;
+    if (isOpenBack) ctx.globalAlpha = 0.62;
     ctx.strokeStyle = isFiring ? (isSuck ? '#e9d5ff' : '#bae6fd') : '#94a3b8';
     ctx.lineWidth = 2.8;
     ctx.lineCap = 'round';
     for (let i = 0; i < bladeCount; i++) {
       const a = phase + (i * Math.PI * 2) / bladeCount;
-      const by = Math.sin(a) * (h * 0.37);
+      const by = Math.sin(a) * (h * 0.35);
       const tilt = Math.cos(a) * 5;
       ctx.beginPath();
       ctx.moveTo(-4, by - tilt);
@@ -2236,11 +2243,11 @@ export class SandboxRenderer {
     // Center motor hub
     ctx.fillStyle = isFiring ? accent : '#475569';
     ctx.beginPath();
-    ctx.arc(0, 0, isPassThrough ? 3.5 : 4.2, 0, Math.PI * 2);
+    ctx.arc(0, 0, isOpenBack ? 3.5 : 4.2, 0, Math.PI * 2);
     ctx.fill();
 
-    // Front protective vent grille bars (solid mode only)
-    if (!isPassThrough) {
+    // Front protective vent grille bars (solid enclosed mode only)
+    if (!isOpenBack) {
       ctx.strokeStyle = '#64748b';
       ctx.lineWidth = 1.3;
       for (let y = -h * 0.36; y <= h * 0.36 + 1; y += 9) {
@@ -2251,13 +2258,13 @@ export class SandboxRenderer {
       }
     }
 
-    // Direction chevron on top shroud rail (or back side for solid)
+    // Direction chevron on top shroud rail (open-back) or back wall (closed)
     const dir = isSuck ? -1 : 1;
     ctx.strokeStyle = isFiring ? accent : '#94a3b8';
     ctx.lineWidth = 1.5;
-    const chevX = isPassThrough ? 0 : -w / 2 + 6;
-    const chevY = isPassThrough ? -h / 2 + 3.2 : 0;
-    const chevSz = isPassThrough ? 2.4 : 4;
+    const chevX = isOpenBack ? 0 : -w / 2 + 6;
+    const chevY = isOpenBack ? -h / 2 + 4 : 0;
+    const chevSz = isOpenBack ? 2.4 : 4;
     ctx.beginPath();
     ctx.moveTo(chevX - dir * 2, chevY - chevSz);
     ctx.lineTo(chevX + dir * 2.5, chevY);
@@ -3052,8 +3059,8 @@ export class SandboxRenderer {
         ctx.setLineDash([]);
 
         if (tool === 'fan') {
-          // Fan duct & synced full-range front + rear airflow cone outline
-          const fw = uiState.fanWidth || 84;
+          // Fan duct & synced full-range front (+ optional rear) airflow cone outline
+          const fw = uiState.fanWidth || 88;
           const halfFw = fw * 0.5;
           const fr = uiState.fanRange || 380;
           ctx.save();
@@ -3067,14 +3074,16 @@ export class SandboxRenderer {
           ctx.lineTo(17, halfFw);
           ctx.closePath();
           ctx.fill();
-          ctx.fillStyle = isFanSuck ? 'rgba(56, 189, 248, 0.08)' : 'rgba(168, 85, 247, 0.08)';
-          ctx.beginPath();
-          ctx.moveTo(-17, -halfFw);
-          ctx.lineTo(-17 - fr * 0.5, -halfFw * 1.24);
-          ctx.lineTo(-17 - fr * 0.5, halfFw * 1.24);
-          ctx.lineTo(-17, halfFw);
-          ctx.closePath();
-          ctx.fill();
+          if (uiState.fanOpenBack) {
+            ctx.fillStyle = isFanSuck ? 'rgba(56, 189, 248, 0.08)' : 'rgba(168, 85, 247, 0.08)';
+            ctx.beginPath();
+            ctx.moveTo(-17, -halfFw);
+            ctx.lineTo(-17 - fr * 0.5, -halfFw * 1.24);
+            ctx.lineTo(-17 - fr * 0.5, halfFw * 1.24);
+            ctx.lineTo(-17, halfFw);
+            ctx.closePath();
+            ctx.fill();
+          }
           ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
           ctx.strokeStyle = isFanSuck ? '#c084fc' : '#38bdf8';
           ctx.lineWidth = 2;

@@ -143,7 +143,8 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null, electr
       fanMode: 'suck',
       fanPower: 1080,
       fanRange: 340,
-      fanWidth: 110,
+      fanWidth: 112,
+      fanOpenBack: true,
       isStatic: true,
     });
     const lightCube1 = createWoodBox(rx + 40, floorY - 220, 28, 28);

@@ -288,13 +288,13 @@ export class ElectricSystem {
       if (sbA.kind === 'switch' && sbA.switchMode === 'toggle' && (sbA.toggleCooldown || 0) <= 0) {
         sbA.switchOn = !sbA.switchOn;
         sbA.toggleCooldown = 0.35;
-        this.sound?.playClick();
+        this.sound?.playClick(bodyA.position.x, bodyA.position.y);
         this.vfx?.spawnRing(bodyA.position.x, bodyA.position.y, sbA.switchOn ? '#22c55e' : '#94a3b8', 20);
       }
       if (sbB.kind === 'switch' && sbB.switchMode === 'toggle' && (sbB.toggleCooldown || 0) <= 0) {
         sbB.switchOn = !sbB.switchOn;
         sbB.toggleCooldown = 0.35;
-        this.sound?.playClick();
+        this.sound?.playClick(bodyB.position.x, bodyB.position.y);
         this.vfx?.spawnRing(bodyB.position.x, bodyB.position.y, sbB.switchOn ? '#22c55e' : '#94a3b8', 20);
       }
     }
@@ -315,7 +315,7 @@ export class ElectricSystem {
       };
       const vDiff = Math.abs((sbA.voltage || 0) - (sbB.voltage || 0));
       this.vfx?.spawnElectricSpark(pt.x, pt.y, Math.min(1.2, vDiff / 26));
-      this.sound?.playElectricZap(Math.min(0.9, vDiff / 36));
+      this.sound?.playElectricZap(Math.min(0.9, vDiff / 36), pt.x, pt.y);
     }
   }
 
@@ -337,7 +337,7 @@ export class ElectricSystem {
         justPressed?.has(sb.keyActivate)
       ) {
         sb.switchOn = !sb.switchOn;
-        this.sound?.playClick();
+        this.sound?.playClick(b.position.x, b.position.y);
         this.vfx?.spawnRing(
           b.position.x,
           b.position.y,
@@ -374,8 +374,8 @@ export class ElectricSystem {
         const mx = (ep.a.x + ep.b.x) * 0.5;
         const my = (ep.a.y + ep.b.y) * 0.5;
         this.vfx?.spawnElectricSpark(mx, my, 1.0);
-        this.sound?.playSnap();
-        if (w.voltage >= 6) this.sound?.playElectricZap(0.8);
+        this.sound?.playSnap(mx, my);
+        if (w.voltage >= 6) this.sound?.playElectricZap(0.8, mx, my);
         w._removed = true;
         this.wires.splice(i, 1);
       }
@@ -473,7 +473,7 @@ export class ElectricSystem {
         const wasOn = Boolean(b.sb.switchOn);
         const nowOn = pressurePressed.has(b.sb.id);
         b.sb.switchOn = nowOn;
-        if (nowOn && !wasOn) this.sound?.playClick();
+        if (nowOn && !wasOn) this.sound?.playClick(b.position.x, b.position.y);
       }
     }
 
@@ -721,7 +721,7 @@ export class ElectricSystem {
         if (cell.v >= 9 && !sparkEmitted && Math.random() < Math.min(0.32, 0.04 * vNorm)) {
           const sample = waterPts[idxs[Math.floor(Math.random() * idxs.length)]];
           this.vfx?.spawnElectricSpark(sample.x, sample.y, Math.min(1.2, vNorm * 0.55));
-          this.sound?.playElectricZap(Math.min(0.85, vNorm * 0.45));
+          this.sound?.playElectricZap(Math.min(0.85, vNorm * 0.45), sample.x, sample.y);
           sparkEmitted = true;
         }
       }
@@ -785,7 +785,7 @@ export class ElectricSystem {
           if (sb.relayTimer >= delay) {
             sb.relayTimer -= delay;
             sb.relayOutputOn = !sb.relayOutputOn;
-            this.sound?.playClick();
+            this.sound?.playClick(b.position.x, b.position.y);
           }
           sb.relayOutputV = sb.relayOutputOn ? inV : 0;
         } else {
@@ -794,7 +794,7 @@ export class ElectricSystem {
             sb.relayTimer = Math.min(delay, (sb.relayTimer || 0) + dt);
             if (sb.relayTimer >= delay) {
               sb.relayOutputOn = true;
-              this.sound?.playClick();
+              this.sound?.playClick(b.position.x, b.position.y);
               this.vfx?.spawnRing(b.position.x, b.position.y, '#a855f7', 22);
             }
           }
@@ -969,7 +969,7 @@ export class ElectricSystem {
       // A. Electric Detonation of TNT / Bombs / Mines!
       if (sb.explosive && !sb._ignited && v >= 6.0) {
         this.vfx?.spawnElectricSpark(b.position.x, b.position.y, 1.1);
-        this.sound?.playElectricZap(0.9);
+        this.sound?.playElectricZap(0.9, b.position.x, b.position.y);
         sim?.igniteExplosive(b, 0.04);
         continue;
       }
@@ -1009,7 +1009,7 @@ export class ElectricSystem {
             b.position.y + (Math.random() - 0.5) * (sb.h || 24),
             0.65
           );
-          this.sound?.playElectricZap(0.45);
+          this.sound?.playElectricZap(0.45, b.position.x, b.position.y);
         }
       }
 

@@ -165,7 +165,7 @@ const SERIALIZABLE_SB_KEYS = [
   'fanPower',
   'fanRange',
   'fanWidth',
-  'fanPassThrough',
+  'fanOpenBack',
   'fanActive',
 ];
 
@@ -490,7 +490,7 @@ function buildBodyFromSnapshot(world, snap) {
         fanPower: sb.fanPower,
         fanRange: sb.fanRange,
         fanWidth: sb.fanWidth ?? sb.h,
-        fanPassThrough: sb.fanPassThrough !== false,
+        fanOpenBack: Boolean(sb.fanOpenBack),
         fanActive: sb.fanActive,
         electricControlled: sb.electricControlled,
         keyActivate: sb.keyActivate,

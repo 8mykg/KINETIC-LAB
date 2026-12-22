@@ -122,7 +122,7 @@ export class SandboxSimulation {
     if (impactSpeed > 2.2) {
       const intensity = Math.min(1, (impactSpeed - 1.5) / 14);
       const mat = bodyA.isStatic ? bodyB.sb.material : bodyA.sb.material;
-      this.sound.playImpact(mat, intensity);
+      this.sound.playImpact(mat, intensity, contact.x, contact.y);
 
       if (normalSpeed > 6.2) {
         const sparkColor =
@@ -204,7 +204,7 @@ export class SandboxSimulation {
       const hotVsIce = (tA > 130 && sbB.kind === 'ice') || (tB > 130 && sbA.kind === 'ice');
       if (hotVsIce && Math.random() < 0.14) {
         this.vfx.spawnSteam(pt.x, pt.y, Math.min(1.5, Math.max(tA, tB) / 500));
-        this.sound.playSizzle(Math.min(1.0, Math.max(tA, tB) / 650));
+        this.sound.playSizzle(Math.min(1.0, Math.max(tA, tB) / 650), pt.x, pt.y);
       }
     }
 
@@ -235,7 +235,7 @@ export class SandboxSimulation {
       y: target.velocity.y * 0.25 + ny * strength,
     });
     bouncer.sb.pulse = 1.0;
-    this.sound.playBounce();
+    this.sound.playBounce(contact.x, contact.y);
     this.vfx.spawnRing(contact.x, contact.y, '#34d399', 48);
     this.vfx.spawnImpactSparks(contact.x, contact.y, 0.8, '#6ee7b7', 10);
   }
@@ -336,7 +336,7 @@ export class SandboxSimulation {
     const w = body.sb.w || body.bounds.max.x - body.bounds.min.x;
     const h = body.sb.h || body.bounds.max.y - body.bounds.min.y;
     this.vfx.spawnShatter(pos.x, pos.y, w, h, body.sb.material, body.sb.color);
-    this.sound.playShatter(body.sb.material);
+    this.sound.playShatter(body.sb.material, pos.x, pos.y);
     this.stats.shattered++;
     this.removeBodySafely(body);
   }
@@ -512,7 +512,7 @@ export class SandboxSimulation {
         const midX = (pA.x + pB.x) * 0.5;
         const midY = (pA.y + pB.y) * 0.5;
         this.removeConstraintSafely(c);
-        this.sound.playSnap();
+        this.sound.playSnap(midX, midY);
         this.vfx.spawnImpactSparks(midX, midY, 0.8, '#fde047', 9);
         this.vfx.spawnRing(midX, midY, '#fbbf24', 24);
       }
@@ -646,7 +646,7 @@ export class SandboxSimulation {
           if (Math.random() < 0.7) {
             this.vfx.spawnThrusterExhaust(nozX, nozY, dirX, dirY, thrustMag / 900);
           }
-          this.sound.playThrusterTick(thrustMag / 900);
+          this.sound.playThrusterTick(thrustMag / 900, nozX, nozY);
           // Jet wash gently pushes nearby water behind the nozzle & heats close objects
           if (this.water && this.water.count > 0) {
             this._applyJetWashToWater(nozX, nozY, -dirX, -dirY, thrustMag);
@@ -681,7 +681,7 @@ export class SandboxSimulation {
           const sec = Math.ceil(sb.fuseTimer);
           if (sec !== sb.lastBeepSecond) {
             sb.lastBeepSecond = sec;
-            this.sound.playFuseBeep(sb.fuseTimer < 1.1);
+            this.sound.playFuseBeep(sb.fuseTimer < 1.1, body.position.x, body.position.y);
           }
         }
 
@@ -907,7 +907,7 @@ export class SandboxSimulation {
       }
       sb.pulse = 1;
       this.vfx.spawnRing(sx, sy, '#818cf8', 28);
-      this.sound.playSpawn();
+      this.sound.playSpawn(sx, sy);
     }
   }
 
@@ -1106,7 +1106,7 @@ export class SandboxSimulation {
         this.vfx.spawnLaserSparks(hitPoint.x, hitPoint.y);
       }
       if (!hitBody.sb.isBoundary) {
-        this.sound.playLaserTick();
+        this.sound.playLaserTick(hitPoint.x, hitPoint.y);
       }
       // Intense focused laser heating right at hitPoint (can heat metal past 1280°C to melt!)
       if (!hitBody.sb.isBoundary && hitBody.sb.tGrid) {
@@ -1281,7 +1281,7 @@ export class SandboxSimulation {
           if (Math.random() < 0.28 / Math.sqrt(len)) {
             const pt = thermalCellToWorld(body, i % nx, Math.floor(i / nx));
             this.vfx.spawnFire(pt.x, pt.y - 4, 0.85 + (sb.burnFuel ?? 1) * 0.35);
-            if (Math.random() < 0.22) this.sound.playFireTick(false);
+            if (Math.random() < 0.22) this.sound.playFireTick(false, pt.x, pt.y);
           }
         }
       }
@@ -1298,7 +1298,7 @@ export class SandboxSimulation {
           const h = sb.h || 42;
           this.vfx.spawnShatter(pos.x, pos.y, w, h, 'wood', '#1f2937');
           this.vfx.spawnFire(pos.x, pos.y, 1.3);
-          this.sound.playShatter('wood');
+          this.sound.playShatter('wood', pos.x, pos.y);
           this.stats.shattered++;
           this.removeBodySafely(body);
           return;
@@ -1518,7 +1518,7 @@ export class SandboxSimulation {
       if (isCooling && sb.burning && sb.maxTemp < 175) {
         sb.burning = false;
         this.vfx.spawnSteam(b.position.x, b.position.y, 1.0);
-        this.sound.playSizzle(0.75);
+        this.sound.playSizzle(0.75, b.position.x, b.position.y);
       }
     }
   }
@@ -1536,7 +1536,7 @@ export class SandboxSimulation {
     if (Math.random() < 0.65) {
       this.vfx.spawnThermalJet(nozX, nozY, dirX, dirY, sb.thermalMode, power);
     }
-    this.sound.playFireTick(isCooler);
+    this.sound.playFireTick(isCooler, nozX, nozY);
 
     // Smoothly warm up / cool down emitter casing itself (relaxes back to 20°C when OFF!)
     const targetCasing = isCooler ? -90 : 340 + 180 * power;
@@ -1640,7 +1640,7 @@ export class SandboxSimulation {
           );
           this.water.evacuateParticlesFromBody(cube, 2.0, floorY);
           this.vfx.spawnRing(cube.position.x, cube.position.y, '#67e8f9', 22);
-          this.sound.playAttach();
+          this.sound.playIceFreeze(cube.position.x, cube.position.y);
           sb._freezeCooldown = 0.28;
         }
       }

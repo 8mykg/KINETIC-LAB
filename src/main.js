@@ -50,6 +50,7 @@ import {
   createPiston,
   createLamp,
   createFan,
+  rebuildFanGeometry,
   resizeFanWidth,
   addCustomNoCollidePair,
   removeCustomNoCollidePair,
@@ -91,22 +92,24 @@ const TOOLS = [
   { id: 'water', cat: 'materials', name: '水', hint: 'ドラッグで水を注ぐ（容器に溜まり、木箱は浮き、歯車を水車のように回す）' },
   { id: 'ice', cat: 'materials', name: '氷ブロック', hint: 'ドラッグで自由サイズ作図（超低摩擦・水に浮く・温めると水に融解）' },
 
-  // Explosives & Destruction
+  // Explosives (pure ordnance)
   { id: 'tnt', cat: 'explosives', name: 'TNT', hint: 'クリックで配置・ドラッグで視点移動 / 衝撃・爆風・レーザーで連鎖起爆' },
   { id: 'bomb', cat: 'explosives', name: '時限爆弾', hint: 'クリックで配置・ドラッグで視点移動 / 事前バーでタイマー＆威力設定可' },
   { id: 'mine', cat: 'explosives', name: '感圧地雷', hint: 'クリックで配置・ドラッグで視点移動 / 接触を検知して即起爆' },
-  { id: 'laser', cat: 'explosives', name: 'レーザー砲', hint: 'ドラッグで照射角度を指定（物体上からドラッグで自動ボルト取付・Shiftで15°）' },
-  { id: 'thermal', cat: 'explosives', name: '熱源 / 冷却', hint: 'ドラッグで噴射方向を指定（バーナー加熱/金属融解・冷却消火/氷結・物体上ドラッグでボルト取付）' },
-  { id: 'blackhole', cat: 'explosives', name: '重力特異点', hint: 'クリックで配置・ドラッグで視点移動 / 吸引または反発する重力場' },
 
-  // Gizmos
-  { id: 'gear', cat: 'gizmos', name: '歯車', hint: 'ドラッグで歯サイズ一定のまま歯数・半径を変更（軸ピン/発電機付/ボルト/固定なし切替・物体上から自動取付）' },
+  // Energy & Fields (beams, thermal jets, gravity wells, void drains)
+  { id: 'laser', cat: 'energy', name: 'レーザー砲', hint: 'ドラッグで照射角度を指定（物体上からドラッグで自動ボルト取付・Shiftで15°）' },
+  { id: 'thermal', cat: 'energy', name: '熱源 / 冷却', hint: 'ドラッグで噴射方向を指定（バーナー加熱/金属融解・冷却消火/氷結・物体上ドラッグでボルト取付）' },
+  { id: 'blackhole', cat: 'energy', name: '重力特異点', hint: 'クリックで配置・ドラッグで視点移動 / 吸引または反発する重力場' },
+  { id: 'void', cat: 'energy', name: '消滅ブロック', hint: 'ドラッグで長さ・角度を指定 / 触れた水や物体を消去（排水口・処理機）' },
+
+  // Gizmos (mechanical contraptions)
+  { id: 'gear', cat: 'gizmos', name: '歯車', hint: 'ドラッグで歯サイズ一定のまま歯数・半径を変更（初期フリー軸・軸ピン/発電機付/ボルト/固定なし切替・物体上から自動取付）' },
   { id: 'belt', cat: 'gizmos', name: '駆動ベルト', hint: '2つの歯車や丸プーリー間をドラッグしてベルトを巻く（歯付き/歯なし切替可）' },
   { id: 'conveyor', cat: 'gizmos', name: 'コンベア', hint: 'ドラッグで長さ・角度を指定して搬送ベルトを設置' },
   { id: 'bouncer', cat: 'gizmos', name: 'バウンサー', hint: 'ドラッグで幅・角度を指定して高反発ジャンプ台を設置' },
   { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（物体上からドラッグで自動ボルト取付・発射キー設定可）' },
   { id: 'thruster', cat: 'gizmos', name: 'スラスター', hint: 'ドラッグで推進方向を指定（物体上からドラッグで自動ボルト取付・Shiftで15°固定）' },
-  { id: 'void', cat: 'gizmos', name: '消滅ブロック', hint: 'ドラッグで長さ・角度を指定 / 触れた水や物体を消去（排水口・処理機）' },
   { id: 'ragdoll', cat: 'gizmos', name: 'ラグドール', hint: 'クリックで配置・ドラッグで視点移動 / 複数関節の物理人形' },
   { id: 'car', cat: 'gizmos', name: '駆動車両', hint: 'クリックで配置・ドラッグで視点移動 / 前後輪モーター＆サス付き車両' },
 
@@ -231,13 +234,15 @@ class KineticLabApp {
     this.wind = new WindSystem(this.engine, this.vfx, this.water);
     this.sim = new SandboxSimulation(this.engine, this.vfx, this.sound, this.water, this.electric, this.wind);
     this.renderer = new SandboxRenderer(this.canvas, this.engine, this.sim, this.vfx);
-    this.vfx.setViewportProvider(() => ({
+    const viewportProvider = () => ({
       camX: this.renderer.camera.x,
       camY: this.renderer.camera.y,
       zoom: this.renderer.camera.zoom,
       viewW: this.canvas.clientWidth || window.innerWidth,
       viewH: this.canvas.clientHeight || window.innerHeight,
-    }));
+    });
+    this.vfx.setViewportProvider(viewportProvider);
+    this.sound.setViewportProvider(viewportProvider);
 
     this.paused = false;
     this.timeScale = 1.0;
@@ -302,7 +307,7 @@ class KineticLabApp {
       beltBreakable: true,
       beltStrength: 'normal', // 'weak' | 'normal' | 'strong'
       gearMountType: 'pin', // 'pin' | 'generator' | 'bolt' | 'none'
-      gearSpeed: 3.2,
+      gearSpeed: 0,
       gearTorque: 1.0,
       gearTeeth: 12,
       // Electricity & Circuits
@@ -326,7 +331,7 @@ class KineticLabApp {
       fanPower: 900,
       fanRange: 380,
       fanWidth: 88,
-      fanPassThrough: true,
+      fanOpenBack: false,
       fanKey: '',
       conveyorSpeed: 5.0,
       bouncerStrength: 18,
@@ -761,6 +766,35 @@ class KineticLabApp {
       this.setGravity(parseFloat(gravXSlider.value), this.engine.gravity.y);
     });
 
+    const bindStaticNumInput = (inputId, min, max, onVal) => {
+      const el = document.getElementById(inputId);
+      if (!el) return;
+      const apply = (clampNormalize) => {
+        const v = parseFloat(el.value);
+        if (!Number.isFinite(v)) {
+          if (clampNormalize) onVal(null);
+          return;
+        }
+        const c = Math.max(min, Math.min(max, v));
+        onVal(c);
+      };
+      el.addEventListener('input', () => apply(false));
+      el.addEventListener('change', () => apply(true));
+      el.addEventListener('blur', () => apply(true));
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === 'Escape') el.blur();
+      });
+    };
+
+    bindStaticNumInput('grav-y-input', -2.5, 3.0, (v) => {
+      if (v === null) this._syncGravityUI();
+      else this.setGravity(this.engine.gravity.x, v);
+    });
+    bindStaticNumInput('grav-x-input', -2.0, 2.0, (v) => {
+      if (v === null) this._syncGravityUI();
+      else this.setGravity(v, this.engine.gravity.y);
+    });
+
     window.addEventListener('pointerdown', (e) => {
       if (this.gravityPopoverOpen && !gravPopover.contains(e.target) && !btnGravity.contains(e.target)) {
         this.closeGravityPopover();
@@ -858,6 +892,22 @@ class KineticLabApp {
     });
     windDragSlider.addEventListener('input', () => {
       this.wind.airDragStrength = parseFloat(windDragSlider.value);
+      this._syncWindUI();
+    });
+    bindStaticNumInput('wind-speed-input', 0, 1200, (v) => {
+      if (v !== null) this.wind.speed = v;
+      this._syncWindUI();
+    });
+    bindStaticNumInput('wind-angle-input', -180, 180, (v) => {
+      if (v !== null) this.wind.angleDeg = v;
+      this._syncWindUI();
+    });
+    bindStaticNumInput('wind-turb-input', 0, 100, (v) => {
+      if (v !== null) this.wind.turbulence = v / 100;
+      this._syncWindUI();
+    });
+    bindStaticNumInput('wind-drag-input', 0.2, 2.5, (v) => {
+      if (v !== null) this.wind.airDragStrength = v;
       this._syncWindUI();
     });
     windLinesToggle.addEventListener('click', () => {
@@ -1435,17 +1485,10 @@ class KineticLabApp {
       input.max = max;
       input.step = step;
       input.value = value;
-      const valEl = document.createElement('span');
-      valEl.className = 'sub-val';
-      valEl.textContent = fmt(value);
-      input.addEventListener('input', () => {
-        const v = parseFloat(input.value);
-        valEl.textContent = fmt(v);
-        onChange(v);
-      });
+      const { wrap } = this._bindRangeWithNumberInput(input, min, max, step, value, fmt, onChange, 'sub');
       grp.appendChild(lbl);
       grp.appendChild(input);
-      grp.appendChild(valEl);
+      grp.appendChild(wrap);
       box.appendChild(grp);
       hasControls = true;
     };
@@ -2037,7 +2080,7 @@ class KineticLabApp {
         this.toolOpts.fanMode,
         (v) => (this.toolOpts.fanMode = v)
       );
-      addRange('風力', 250, 1600, 50, this.toolOpts.fanPower, (v) => `${Math.round(v)}`, (v) => {
+      addRange('風力', 150, 4000, 50, this.toolOpts.fanPower, (v) => `${Math.round(v)}`, (v) => {
         this.toolOpts.fanPower = v;
       });
       addRange('到達距離', 160, 620, 20, this.toolOpts.fanRange, (v) => `${Math.round(v)}px`, (v) => {
@@ -2046,8 +2089,8 @@ class KineticLabApp {
       addRange('ダクト幅', 48, 180, 8, this.toolOpts.fanWidth, (v) => `${Math.round(v)}px`, (v) => {
         this.toolOpts.fanWidth = v;
       });
-      addToggle('貫通ダクト', this.toolOpts.fanPassThrough, (v) => {
-        this.toolOpts.fanPassThrough = v;
+      addToggle('裏側貫通・吸引', this.toolOpts.fanOpenBack, (v) => {
+        this.toolOpts.fanOpenBack = v;
       });
       addKey('作動キー', this.toolOpts.fanKey, (v) => {
         this.toolOpts.fanKey = v;
@@ -2205,11 +2248,7 @@ class KineticLabApp {
       row.className = 'insp-row';
       const head = document.createElement('div');
       head.className = 'insp-label';
-      const valSpan = document.createElement('span');
-      valSpan.className = 'insp-num';
-      valSpan.textContent = fmt(value);
       head.innerHTML = `<span>${label}</span>`;
-      head.appendChild(valSpan);
       const input = document.createElement('input');
       input.type = 'range';
       input.className = 'insp-range';
@@ -2217,11 +2256,8 @@ class KineticLabApp {
       input.max = max;
       input.step = step;
       input.value = value;
-      input.addEventListener('input', () => {
-        const v = parseFloat(input.value);
-        valSpan.textContent = fmt(v);
-        onChange(v);
-      });
+      const { wrap } = this._bindRangeWithNumberInput(input, min, max, step, value, fmt, onChange);
+      head.appendChild(wrap);
       row.appendChild(head);
       row.appendChild(input);
       container.appendChild(row);
@@ -2502,11 +2538,7 @@ class KineticLabApp {
         row.className = 'insp-row';
         const head = document.createElement('div');
         head.className = 'insp-label';
-        const valSpan = document.createElement('span');
-        valSpan.className = 'insp-num';
-        valSpan.textContent = fmt(initVal);
         head.innerHTML = `<span>${label}</span>`;
-        head.appendChild(valSpan);
         const input = document.createElement('input');
         input.type = 'range';
         input.className = 'insp-range';
@@ -2514,11 +2546,8 @@ class KineticLabApp {
         input.max = max;
         input.step = step;
         input.value = initVal;
-        input.addEventListener('input', () => {
-          const v = parseFloat(input.value);
-          valSpan.textContent = fmt(v);
-          onChange(v);
-        });
+        const { wrap } = this._bindRangeWithNumberInput(input, min, max, step, initVal, fmt, onChange);
+        head.appendChild(wrap);
         row.appendChild(head);
         row.appendChild(input);
         container.appendChild(row);
@@ -2705,12 +2734,7 @@ class KineticLabApp {
       row.className = 'insp-row';
       const head = document.createElement('div');
       head.className = 'insp-label';
-      const valSpan = document.createElement('span');
-      valSpan.className = 'insp-num';
-      valSpan.textContent = fmt(value);
       head.innerHTML = `<span>${label}</span>`;
-      head.appendChild(valSpan);
-
       const input = document.createElement('input');
       input.type = 'range';
       input.className = 'insp-range';
@@ -2718,11 +2742,8 @@ class KineticLabApp {
       input.max = max;
       input.step = step;
       input.value = value;
-      input.addEventListener('input', () => {
-        const v = parseFloat(input.value);
-        valSpan.textContent = fmt(v);
-        onChange(v);
-      });
+      const { wrap } = this._bindRangeWithNumberInput(input, min, max, step, value, fmt, onChange);
+      head.appendChild(wrap);
       row.appendChild(head);
       row.appendChild(input);
       container.appendChild(row);
@@ -2798,19 +2819,14 @@ class KineticLabApp {
       }
     }
 
-    // Angle slider (synced cleanly with on-canvas Rotate Handle & constraint offsets!)
+    // Angle slider + direct numeric input (synced cleanly with on-canvas Rotate Handle & constraint offsets!)
     const normDeg = this._normalizeAngleDeg(body.angle);
     {
       const row = document.createElement('div');
       row.className = 'insp-row';
       const head = document.createElement('div');
       head.className = 'insp-label';
-      const valSpan = document.createElement('span');
-      valSpan.className = 'insp-num';
-      valSpan.dataset.angleReadout = '1';
-      valSpan.textContent = `${normDeg}°`;
       head.innerHTML = '<span>角度</span>';
-      head.appendChild(valSpan);
       const input = document.createElement('input');
       input.type = 'range';
       input.className = 'insp-range';
@@ -2819,9 +2835,7 @@ class KineticLabApp {
       input.max = 180;
       input.step = 1;
       input.value = normDeg;
-      input.addEventListener('input', () => {
-        const v = parseFloat(input.value);
-        valSpan.textContent = `${v}°`;
+      const applyDeg = (v) => {
         const targetRad = (v * Math.PI) / 180;
         if (pistonPairBase && this.selectedBodies.size === 2) {
           const delta = targetRad - body.angle;
@@ -2836,7 +2850,18 @@ class KineticLabApp {
         } else {
           setBodyAngleSafely(this.engine.world, body, targetRad);
         }
-      });
+      };
+      const { wrap, numInput } = this._bindRangeWithNumberInput(
+        input,
+        -180,
+        180,
+        1,
+        normDeg,
+        (v) => `${Math.round(v)}°`,
+        applyDeg
+      );
+      numInput.dataset.angleInput = '1';
+      head.appendChild(wrap);
       row.appendChild(head);
       row.appendChild(input);
       container.appendChild(row);
@@ -2965,27 +2990,20 @@ class KineticLabApp {
       container.appendChild(velWrap);
     }
 
-    // Live Temperature Editor for all physical bodies (heat metal to 1000°C+, melt at 1280°C, freeze wood!)
+    // Live Temperature Editor (slider + direct numeric input)
     if (!['blackhole', 'void', 'thermal'].includes(sb.kind)) {
       addSection('熱 / 温度');
       const tRow = document.createElement('div');
       tRow.className = 'insp-row';
       const tHead = document.createElement('div');
       tHead.className = 'insp-label';
-      const tVal = document.createElement('span');
-      tVal.className = 'insp-num';
-      tVal.dataset.tempReadout = '1';
-      const fmtTemp = () => {
+      const fmtTempNote = () => {
         const avg = Math.round(sb.temp ?? 20);
         const hi = Math.round(sb.maxTemp ?? avg);
         const lo = Math.round(sb.minTemp ?? avg);
-        const gradStr = hi - lo >= 35 ? ` (${lo}..${hi})` : '';
-        return `${avg}°C${gradStr}${sb.burning ? ' 燃焼' : ''}`;
+        const gradStr = hi - lo >= 35 ? `(${lo}..${hi})` : '';
+        return `${gradStr}${sb.burning ? ' 燃焼' : ''}`.trim();
       };
-      tVal.textContent = fmtTemp();
-      tHead.innerHTML = '<span>温度</span>';
-      tHead.appendChild(tVal);
-
       const tInput = document.createElement('input');
       tInput.type = 'range';
       tInput.className = 'insp-range';
@@ -2994,12 +3012,29 @@ class KineticLabApp {
       tInput.max = 1600;
       tInput.step = 10;
       tInput.value = Math.round(sb.temp ?? 20);
-      tInput.addEventListener('input', () => {
-        const v = parseFloat(tInput.value);
-        setBodyUniformTemp(body, v);
-        if (v < 130 && sb.burning) sb.burning = false;
-        tVal.textContent = fmtTemp();
-      });
+
+      const tNote = document.createElement('span');
+      tNote.className = 'insp-status-note';
+      tNote.dataset.tempNote = '1';
+      tNote.textContent = fmtTempNote();
+
+      const { wrap, numInput } = this._bindRangeWithNumberInput(
+        tInput,
+        -200,
+        1600,
+        10,
+        Math.round(sb.temp ?? 20),
+        (v) => `${Math.round(v)}°C`,
+        (v) => {
+          setBodyUniformTemp(body, v);
+          if (v < 130 && sb.burning) sb.burning = false;
+          tNote.textContent = fmtTempNote();
+        }
+      );
+      numInput.dataset.tempInput = '1';
+      wrap.appendChild(tNote);
+      tHead.innerHTML = '<span>温度</span>';
+      tHead.appendChild(wrap);
       tRow.appendChild(tHead);
       tRow.appendChild(tInput);
       container.appendChild(tRow);
@@ -3485,17 +3520,11 @@ class KineticLabApp {
         const stLbl =
           sb.chargeState === 'charging' ? '充電中' : sb.chargeState === 'discharging' ? '放電中' : '待機';
 
-        // Live battery level readout & slider
+        // Live battery level readout & slider + direct % input
         const cRow = document.createElement('div');
         cRow.className = 'insp-row';
         const cHead = document.createElement('div');
         cHead.className = 'insp-label';
-        const cVal = document.createElement('span');
-        cVal.className = 'insp-num';
-        cVal.dataset.chargeReadout = '1';
-        cVal.textContent = `${pct}% (${stLbl})`;
-        cHead.innerHTML = '<span>蓄電残量</span>';
-        cHead.appendChild(cVal);
         const cSlider = document.createElement('input');
         cSlider.type = 'range';
         cSlider.className = 'insp-range';
@@ -3504,11 +3533,25 @@ class KineticLabApp {
         cSlider.max = 100;
         cSlider.step = 1;
         cSlider.value = pct;
-        cSlider.addEventListener('input', () => {
-          const p = parseFloat(cSlider.value);
-          sb.charge = (p / 100) * Math.max(20, sb.chargeCapacity || 100);
-          cVal.textContent = `${Math.round(p)}%`;
-        });
+        const cState = document.createElement('span');
+        cState.className = 'insp-status-note';
+        cState.dataset.chargeStateNote = '1';
+        cState.textContent = `(${stLbl})`;
+        const { wrap, numInput } = this._bindRangeWithNumberInput(
+          cSlider,
+          0,
+          100,
+          1,
+          pct,
+          (v) => `${Math.round(v)}%`,
+          (p) => {
+            sb.charge = (p / 100) * Math.max(20, sb.chargeCapacity || 100);
+          }
+        );
+        numInput.dataset.chargeInput = '1';
+        wrap.appendChild(cState);
+        cHead.innerHTML = '<span>蓄電残量</span>';
+        cHead.appendChild(wrap);
         cRow.appendChild(cHead);
         cRow.appendChild(cSlider);
         container.appendChild(cRow);
@@ -3748,18 +3791,17 @@ class KineticLabApp {
       mRow.appendChild(mBtns);
       container.appendChild(mRow);
 
-      addRangeRow('風力', 150, 1800, 50, sb.fanPower ?? 850, (v) => `${Math.round(v)}`, (v) => {
+      addRangeRow('風力', 150, 4000, 50, sb.fanPower ?? 900, (v) => `${Math.round(v)}`, (v) => {
         sb.fanPower = v;
       });
       addRangeRow('到達距離', 120, 680, 20, sb.fanRange ?? 380, (v) => `${Math.round(v)}px`, (v) => {
         sb.fanRange = v;
       });
-      addRangeRow('ダクト幅 (送風幅)', 48, 180, 8, sb.h ?? sb.fanWidth ?? 84, (v) => `${Math.round(v)}px`, (v) => {
+      addRangeRow('ダクト幅 (送風幅)', 48, 180, 8, sb.h ?? sb.fanWidth ?? 88, (v) => `${Math.round(v)}px`, (v) => {
         resizeFanWidth(body, v);
       });
-      addToggleRow('貫通ダクト (すり抜け)', Boolean(body.isSensor), (next) => {
-        sb.fanPassThrough = next;
-        body.isSensor = next;
+      addToggleRow('裏側貫通＆吸引 (2本枠ダクト)', Boolean(sb.fanOpenBack), (next) => {
+        rebuildFanGeometry(body, null, next);
       });
       if (!sb.electricControlled && !sb.keyActivate) {
         addToggleRow('送風 ON/OFF', sb.fanActive !== false, (next) => {
@@ -3772,6 +3814,65 @@ class KineticLabApp {
         });
       }
     }
+  }
+
+  // Unified helper pairing any range slider with an inline direct numeric input + unit label
+  _bindRangeWithNumberInput(sliderEl, min, max, step, value, fmt, onChange, variant = '') {
+    const sample = String(fmt(0));
+    const unitMatch = sample.match(/[^0-9.\-+]+$/);
+    const unit = unitMatch ? unitMatch[0].trim() : '';
+    const stepStr = String(step);
+    const decimals = stepStr.includes('.') ? stepStr.split('.')[1].length : 0;
+    const fmtNum = (v) => (decimals > 0 ? Number(v).toFixed(decimals) : String(Math.round(v)));
+
+    const wrap = document.createElement('span');
+    wrap.className = 'range-num-wrap';
+    const numInput = document.createElement('input');
+    numInput.type = 'number';
+    numInput.className = `range-num-input${variant ? ` ${variant}` : ''}`;
+    numInput.min = min;
+    numInput.max = max;
+    numInput.step = step;
+    numInput.value = fmtNum(value);
+
+    sliderEl.addEventListener('input', () => {
+      const v = parseFloat(sliderEl.value);
+      numInput.value = fmtNum(v);
+      onChange(v);
+    });
+
+    numInput.addEventListener('pointerdown', (e) => e.stopPropagation());
+    numInput.addEventListener('input', () => {
+      const v = parseFloat(numInput.value);
+      if (!Number.isFinite(v)) return;
+      const clamped = Math.max(min, Math.min(max, v));
+      sliderEl.value = clamped;
+      onChange(clamped);
+    });
+    const commitNum = () => {
+      const v = parseFloat(numInput.value);
+      const clamped = Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : parseFloat(sliderEl.value);
+      sliderEl.value = clamped;
+      numInput.value = fmtNum(clamped);
+      onChange(clamped);
+    };
+    numInput.addEventListener('change', commitNum);
+    numInput.addEventListener('blur', commitNum);
+    numInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === 'Escape') {
+        commitNum();
+        numInput.blur();
+      }
+    });
+
+    wrap.appendChild(numInput);
+    if (unit) {
+      const uEl = document.createElement('span');
+      uEl.className = 'range-unit';
+      uEl.textContent = unit;
+      wrap.appendChild(uEl);
+    }
+    return { wrap, numInput };
   }
 
   _getWorldZBounds() {
@@ -3982,10 +4083,12 @@ class KineticLabApp {
 
     const ySlider = document.getElementById('grav-y-slider');
     const xSlider = document.getElementById('grav-x-slider');
+    const yInput = document.getElementById('grav-y-input');
+    const xInput = document.getElementById('grav-x-input');
     ySlider.value = gy;
     xSlider.value = gx;
-    document.getElementById('grav-y-val').textContent = `${gy.toFixed(2)} G`;
-    document.getElementById('grav-x-val').textContent = `${gx.toFixed(2)} G`;
+    if (yInput && document.activeElement !== yInput) yInput.value = gy.toFixed(2);
+    if (xInput && document.activeElement !== xInput) xInput.value = gx.toFixed(2);
 
     document.querySelectorAll('#grav-presets .preset-chip').forEach((chip) => {
       chip.classList.toggle('active', Boolean(matched && chip.dataset.gravId === matched.id));
@@ -4050,10 +4153,16 @@ class KineticLabApp {
     if (aEl) aEl.value = Math.round(w.angleDeg);
     if (tEl) tEl.value = w.turbulence;
     if (dEl) dEl.value = w.airDragStrength;
-    document.getElementById('wind-speed-val').textContent = `${Math.round(w.speed)}`;
-    document.getElementById('wind-angle-val').textContent = `${Math.round(w.angleDeg)}° ${arrow}`;
-    document.getElementById('wind-turb-val').textContent = `${Math.round(w.turbulence * 100)}%`;
-    document.getElementById('wind-drag-val').textContent = `${w.airDragStrength.toFixed(1)}x`;
+    const sIn = document.getElementById('wind-speed-input');
+    const aIn = document.getElementById('wind-angle-input');
+    const aUnit = document.getElementById('wind-angle-unit');
+    const tIn = document.getElementById('wind-turb-input');
+    const dIn = document.getElementById('wind-drag-input');
+    if (sIn && document.activeElement !== sIn) sIn.value = String(Math.round(w.speed));
+    if (aIn && document.activeElement !== aIn) aIn.value = String(Math.round(w.angleDeg));
+    if (aUnit) aUnit.textContent = `° ${arrow}`;
+    if (tIn && document.activeElement !== tIn) tIn.value = String(Math.round(w.turbulence * 100));
+    if (dIn && document.activeElement !== dIn) dIn.value = w.airDragStrength.toFixed(1);
     if (dBtn) {
       dBtn.classList.toggle('on', w.airDragEnabled);
       dBtn.textContent = w.airDragEnabled ? 'ON' : 'OFF';
@@ -4431,22 +4540,45 @@ class KineticLabApp {
       (b) => !b.sb?.isBoundary && (includeStatic || !b.isStatic)
     );
     const hits = Query.point(all, point);
-    if (!hits.length) return null;
-    // Pick visually topmost body according to zIndex (tie-break by body id)
-    let best = null;
+    if (hits.length) {
+      // Pick visually topmost body according to zIndex (tie-break by body id)
+      let best = null;
+      let bestZ = -Infinity;
+      let bestId = -Infinity;
+      for (let i = 0; i < hits.length; i++) {
+        const root = hits[i].sbParent || hits[i].parent || hits[i];
+        const z = root.sb?.zIndex || 0;
+        const id = root.sb?.id || 0;
+        if (z > bestZ || (z === bestZ && id >= bestId)) {
+          best = root;
+          bestZ = z;
+          bestId = id;
+        }
+      }
+      return best;
+    }
+
+    // Fallback: allow clicking the hollow open blade center of a 2-rail open-back fan when no solid body sits there
+    let bestFan = null;
     let bestZ = -Infinity;
-    let bestId = -Infinity;
-    for (let i = 0; i < hits.length; i++) {
-      const root = hits[i].sbParent || hits[i].parent || hits[i];
-      const z = root.sb?.zIndex || 0;
-      const id = root.sb?.id || 0;
-      if (z > bestZ || (z === bestZ && id >= bestId)) {
-        best = root;
-        bestZ = z;
-        bestId = id;
+    for (let i = 0; i < all.length; i++) {
+      const b = all[i];
+      if (b.sb?.kind !== 'fan' || !b.sb.fanOpenBack) continue;
+      const dx = point.x - b.position.x;
+      const dy = point.y - b.position.y;
+      const cos = Math.cos(-b.angle);
+      const sin = Math.sin(-b.angle);
+      const lx = dx * cos - dy * sin;
+      const ly = dx * sin + dy * cos;
+      if (Math.abs(lx) <= (b.sb.w || 34) * 0.5 && Math.abs(ly) <= (b.sb.h || 88) * 0.5) {
+        const z = b.sb.zIndex || 0;
+        if (z >= bestZ) {
+          bestZ = z;
+          bestFan = b;
+        }
       }
     }
-    return best;
+    return bestFan;
   }
 
   _releaseGrab() {
@@ -6009,7 +6141,7 @@ class KineticLabApp {
         fanPower: this.toolOpts.fanPower,
         fanRange: this.toolOpts.fanRange,
         fanWidth: this.toolOpts.fanWidth,
-        fanPassThrough: this.toolOpts.fanPassThrough,
+        fanOpenBack: this.toolOpts.fanOpenBack,
         keyActivate: this.toolOpts.fanKey,
         isStatic: !host,
       });
@@ -6319,6 +6451,7 @@ class KineticLabApp {
       fanMode: this.toolOpts.fanMode,
       fanWidth: this.toolOpts.fanWidth,
       fanRange: this.toolOpts.fanRange,
+      fanOpenBack: this.toolOpts.fanOpenBack,
       wirePinSnap,
       wireDragPinTag: Boolean(this.wireStartPort === 'pin' || wirePinSnap),
       noCollideUnlinkPreview: Boolean(
@@ -6397,11 +6530,11 @@ class KineticLabApp {
     const b = this.selectedBody;
     if (!b || b.sb?._removed) return;
     const angSlider = document.querySelector('#insp-body input[data-angle-slider="1"]');
-    const angReadout = document.querySelector('#insp-body span[data-angle-readout="1"]');
-    if (angSlider && document.activeElement !== angSlider) {
+    const angInput = document.querySelector('#insp-body input[data-angle-input="1"]');
+    if (angSlider && document.activeElement !== angSlider && document.activeElement !== angInput) {
       const deg = this._normalizeAngleDeg(b.angle);
       angSlider.value = deg;
-      if (angReadout) angReadout.textContent = `${deg}°`;
+      if (angInput) angInput.value = String(deg);
     }
     if (!b.isStatic && !b.isSensor) {
       const vxEl = document.querySelector('#insp-body input[data-vel-key="vx"]');
@@ -6411,17 +6544,23 @@ class KineticLabApp {
       if (vyEl && document.activeElement !== vyEl) vyEl.value = Math.round(b.velocity.y * FIXED_HZ);
       if (omEl && document.activeElement !== omEl) omEl.value = (b.angularVelocity * FIXED_HZ).toFixed(1);
     }
-    const tReadout = document.querySelector('#insp-body span[data-temp-readout="1"]');
+    const tInputEl = document.querySelector('#insp-body input[data-temp-input="1"]');
+    const tNoteEl = document.querySelector('#insp-body span[data-temp-note="1"]');
     const tSlider = document.querySelector('#insp-body input[data-temp-slider="1"]');
-    if (tReadout && b.sb?.temp !== undefined) {
+    if (b.sb?.temp !== undefined) {
       const avg = Math.round(b.sb.temp);
-      const hi = Math.round(b.sb.maxTemp ?? avg);
-      const lo = Math.round(b.sb.minTemp ?? avg);
-      const gradStr = hi - lo >= 35 ? ` (${lo}..${hi})` : '';
-      tReadout.textContent = `${avg}°C${gradStr}${b.sb.burning ? ' 燃焼' : ''}`;
-    }
-    if (tSlider && document.activeElement !== tSlider && b.sb?.temp !== undefined) {
-      tSlider.value = Math.round(b.sb.temp);
+      if (tInputEl && document.activeElement !== tInputEl && document.activeElement !== tSlider) {
+        tInputEl.value = String(avg);
+      }
+      if (tSlider && document.activeElement !== tSlider && document.activeElement !== tInputEl) {
+        tSlider.value = avg;
+      }
+      if (tNoteEl) {
+        const hi = Math.round(b.sb.maxTemp ?? avg);
+        const lo = Math.round(b.sb.minTemp ?? avg);
+        const gradStr = hi - lo >= 35 ? `(${lo}..${hi})` : '';
+        tNoteEl.textContent = `${gradStr}${b.sb.burning ? ' 燃焼' : ''}`.trim();
+      }
     }
     const vReadout = document.querySelector('#insp-body span[data-volt-readout="1"]');
     if (vReadout && b.sb) {
@@ -6431,15 +6570,21 @@ class KineticLabApp {
           : b.sb.voltage || 0;
       vReadout.textContent = `${curV.toFixed(1)}V${b.sb.conductive ? ' · 導体' : ''}`;
     }
-    const cReadout = document.querySelector('#insp-body span[data-charge-readout="1"]');
+    const cInputEl = document.querySelector('#insp-body input[data-charge-input="1"]');
+    const cStateEl = document.querySelector('#insp-body span[data-charge-state-note="1"]');
     const cSlider = document.querySelector('#insp-body input[data-charge-slider="1"]');
-    if (cReadout && b.sb?.powerMode === 'storage') {
+    if (b.sb?.powerMode === 'storage') {
       const cap = Math.max(20, b.sb.chargeCapacity || 100);
       const pct = Math.round(((b.sb.charge ?? 0) / cap) * 100);
       const stLbl =
         b.sb.chargeState === 'charging' ? '充電中' : b.sb.chargeState === 'discharging' ? '放電中' : '待機';
-      cReadout.textContent = `${pct}% (${stLbl})`;
-      if (cSlider && document.activeElement !== cSlider) cSlider.value = pct;
+      if (cStateEl) cStateEl.textContent = `(${stLbl})`;
+      if (cInputEl && document.activeElement !== cInputEl && document.activeElement !== cSlider) {
+        cInputEl.value = String(pct);
+      }
+      if (cSlider && document.activeElement !== cSlider && document.activeElement !== cInputEl) {
+        cSlider.value = pct;
+      }
     }
     const glReadout = document.querySelector('#insp-body span[data-genload-readout="1"]');
     if (glReadout && b.sb?.powerMode === 'generator') {

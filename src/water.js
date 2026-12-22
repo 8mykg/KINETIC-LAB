@@ -377,7 +377,7 @@ export class WaterSystem {
         // Real water boiling point: ONLY boils into steam once the drop itself reaches >= 100°C!
         if (p.temp >= 100) {
           this.vfx?.spawnSteam(p.x, p.y, 1.05);
-          this.sound?.playSizzle(0.65);
+          this.sound?.playSizzle(0.65, p.x, p.y);
           particles.splice(i, 1);
           continue;
         }
@@ -447,7 +447,7 @@ export class WaterSystem {
           );
           this.evacuateParticlesFromBody(ingot, 2.0, floorY);
           this.vfx?.spawnSteam(ingot.position.x, ingot.position.y, 0.55);
-          this.sound?.playAttach();
+          this.sound?.playMetalSolidify(ingot.position.x, ingot.position.y);
           this._solidifyCooldown = 0.14;
         }
       }
@@ -694,7 +694,7 @@ export class WaterSystem {
           }
           if (Math.random() < 0.35) {
             this.vfx?.spawnSteam(p.x, p.y, 0.9);
-            this.sound?.playSizzle(0.75);
+            this.sound?.playSizzle(0.75, p.x, p.y);
           }
         } else if (Math.abs(dT) > 0.4) {
           const kTouch = isMolten ? 0.55 : 0.32;
@@ -708,14 +708,14 @@ export class WaterSystem {
             const latentQ = 34; // Finite realistic latent heat per drop (1 drop barely cools a huge iron block!)
             addHeatAtWorld(body, p.x, p.y, -latentQ);
             this.vfx?.spawnSteam(p.x, p.y, 1.15);
-            this.sound?.playSizzle(0.72);
+            this.sound?.playSizzle(0.72, p.x, p.y);
             toRemove.add(i);
             continue;
           }
           // Sizzle when molten metal contacts ice!
           if (isMolten && sb.kind === 'ice' && Math.random() < 0.16) {
             this.vfx?.spawnSteam(p.x, p.y, 1.25);
-            this.sound?.playSizzle(0.85);
+            this.sound?.playSizzle(0.85, p.x, p.y);
           }
         }
 

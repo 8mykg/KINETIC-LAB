@@ -12,8 +12,47 @@ export class SoundEngine {
     this.lastSizzleTime = 0;
     this.lastFireTime = 0;
     this.lastZapTime = 0;
+    this.lastSolidifyTime = 0;
     this.activeVoices = 0;
     this.maxVoices = 24;
+    this.viewportProvider = null;
+  }
+
+  setViewportProvider(fn) {
+    this.viewportProvider = fn;
+  }
+
+  // Returns spatial proximity [0..1] based on viewport visibility, camera distance & zoom.
+  // When (x, y) is omitted (UI clicks, tool feedback), returns 1.0.
+  getSpatialProximity(x, y) {
+    if (x === undefined || y === undefined || !this.viewportProvider) return 1.0;
+    const { camX, camY, zoom, viewW, viewH } = this.viewportProvider();
+    const z = Math.max(0.18, zoom || 1);
+    const sx = (x - camX) * z + viewW * 0.5;
+    const sy = (y - camY) * z + viewH * 0.5;
+    const outX = Math.max(0, -sx, sx - viewW);
+    const outY = Math.max(0, -sy, sy - viewH);
+    const outDist = Math.hypot(outX, outY);
+
+    const edgeFactor = Math.max(0, 1 - outDist / 420);
+    if (edgeFactor <= 0) return 0;
+
+    const worldDist = Math.hypot(x - camX, y - camY);
+    const refDist = Math.max(460, 740 / Math.max(0.55, Math.min(1.4, z)));
+    const normD = worldDist / refDist;
+    const distFactor = 1 / (1 + 0.36 * normD * normD);
+    const zoomGain = Math.min(1.0, Math.pow(Math.max(0.22, z), 0.65));
+    return Math.min(1.0, edgeFactor * edgeFactor * distFactor * zoomGain);
+  }
+
+  // Returns output destination node (adds subtle distance low-pass muffling when far from camera)
+  _spatialOut(prox, now) {
+    if (prox >= 0.86) return this.masterGain;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(360 + prox * prox * 9200, now);
+    lp.connect(this.masterGain);
+    return lp;
   }
 
   unlock() {
@@ -70,14 +109,17 @@ export class SoundEngine {
     }, durationSec * 1000 + 30);
   }
 
-  playImpact(material = 'wood', intensity = 0.5) {
+  playImpact(material = 'wood', intensity = 0.5, x, y) {
     if (!this._canPlay()) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
     if (now - this.lastImpactTime < 0.025) return;
     this.lastImpactTime = now;
 
     const clamped = Math.min(1, Math.max(0.06, intensity));
-    const vol = clamped * 0.42;
+    const vol = clamped * 0.42 * prox;
+    const out = this._spatialOut(prox, now);
 
     if (material === 'metal' || material === 'gear') {
       this._trackVoice(0.22);
@@ -91,12 +133,12 @@ export class SoundEngine {
       osc2.frequency.setValueAtTime(baseFreq * 2.41, now);
       osc1.frequency.exponentialRampToValueAtTime(baseFreq * 0.85, now + 0.18);
 
-      gain.gain.setValueAtTime(vol * 0.7, now);
+      gain.gain.setValueAtTime(Math.max(0.002, vol * 0.7), now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
 
       osc1.connect(gain);
       osc2.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(out);
       osc1.start(now);
       osc2.start(now);
       osc1.stop(now + 0.21);
@@ -112,10 +154,10 @@ export class SoundEngine {
       const freq = 1400 + Math.random() * 900;
       osc.frequency.setValueAtTime(freq, now);
       osc.frequency.exponentialRampToValueAtTime(freq * 0.92, now + 0.12);
-      gain.gain.setValueAtTime(vol * 0.5, now);
+      gain.gain.setValueAtTime(Math.max(0.002, vol * 0.5), now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
       osc.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(out);
       osc.start(now);
       osc.stop(now + 0.14);
       return;
@@ -130,10 +172,10 @@ export class SoundEngine {
       osc.frequency.setValueAtTime(startF, now);
       osc.frequency.exponentialRampToValueAtTime(startF * 1.9, now + 0.07);
       osc.frequency.exponentialRampToValueAtTime(startF * 0.9, now + 0.14);
-      gain.gain.setValueAtTime(vol * 0.7, now);
+      gain.gain.setValueAtTime(Math.max(0.002, vol * 0.7), now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
       osc.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(out);
       osc.start(now);
       osc.stop(now + 0.16);
       return;
@@ -148,10 +190,10 @@ export class SoundEngine {
     osc.frequency.setValueAtTime(baseF * (0.9 + clamped * 0.4), now);
     osc.frequency.exponentialRampToValueAtTime(48, now + 0.09);
 
-    gain.gain.setValueAtTime(vol, now);
+    gain.gain.setValueAtTime(Math.max(0.002, vol), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(out);
     osc.start(now);
     osc.stop(now + 0.11);
   }
@@ -198,9 +240,12 @@ export class SoundEngine {
     noise.stop(now + dur);
   }
 
-  playShatter(material = 'glass') {
+  playShatter(material = 'glass', x, y) {
     if (!this._canPlay() || !this.noiseBuffer) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
+    const out = this._spatialOut(prox, now);
     this._trackVoice(0.32);
 
     if (material === 'glass') {
@@ -211,11 +256,11 @@ export class SoundEngine {
       hp.type = 'highpass';
       hp.frequency.setValueAtTime(2800, now);
       const nGain = this.ctx.createGain();
-      nGain.gain.setValueAtTime(0.36, now);
+      nGain.gain.setValueAtTime(Math.max(0.002, 0.36 * prox), now);
       nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
       noise.connect(hp);
       hp.connect(nGain);
-      nGain.connect(this.masterGain);
+      nGain.connect(out);
       noise.start(now);
       noise.stop(now + 0.23);
 
@@ -225,10 +270,10 @@ export class SoundEngine {
         const t = now + i * 0.025;
         osc.type = 'sine';
         osc.frequency.setValueAtTime(2200 + Math.random() * 2400, t);
-        g.gain.setValueAtTime(0.14, t);
+        g.gain.setValueAtTime(Math.max(0.002, 0.14 * prox), t);
         g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
         osc.connect(g);
-        g.connect(this.masterGain);
+        g.connect(out);
         osc.start(t);
         osc.stop(t + 0.15);
       }
@@ -243,55 +288,64 @@ export class SoundEngine {
     bp.frequency.setValueAtTime(750 + Math.random() * 300, now);
     bp.Q.value = 1.6;
     const nGain = this.ctx.createGain();
-    nGain.gain.setValueAtTime(0.45, now);
+    nGain.gain.setValueAtTime(Math.max(0.002, 0.45 * prox), now);
     nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
     noise.connect(bp);
     bp.connect(nGain);
-    nGain.connect(this.masterGain);
+    nGain.connect(out);
     noise.start(now);
     noise.stop(now + 0.17);
   }
 
-  playBounce() {
+  playBounce(x, y) {
     if (!this._canPlay()) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
+    const out = this._spatialOut(prox, now);
     this._trackVoice(0.24);
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(190, now);
     osc.frequency.exponentialRampToValueAtTime(520, now + 0.14);
-    gain.gain.setValueAtTime(0.35, now);
+    gain.gain.setValueAtTime(Math.max(0.002, 0.35 * prox), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(out);
     osc.start(now);
     osc.stop(now + 0.23);
   }
 
-  playLaserTick() {
+  playLaserTick(x, y) {
     if (!this._canPlay()) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
     if (now - this.lastLaserTime < 0.085) return;
     this.lastLaserTime = now;
+    const out = this._spatialOut(prox, now);
     this._trackVoice(0.08);
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(840 + Math.random() * 320, now);
-    gain.gain.setValueAtTime(0.07, now);
+    gain.gain.setValueAtTime(Math.max(0.002, 0.07 * prox), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(out);
     osc.start(now);
     osc.stop(now + 0.075);
   }
 
-  playThrusterTick(power = 1.0) {
+  playThrusterTick(power = 1.0, x, y) {
     if (!this._canPlay() || !this.noiseBuffer) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
     if (now - this.lastThrusterTime < 0.065) return;
     this.lastThrusterTime = now;
+    const out = this._spatialOut(prox, now);
     this._trackVoice(0.11);
 
     const noise = this.ctx.createBufferSource();
@@ -302,71 +356,181 @@ export class SoundEngine {
     bp.Q.value = 0.8;
 
     const gain = this.ctx.createGain();
-    const vol = Math.min(0.22, 0.12 * Math.max(0.4, power));
-    gain.gain.setValueAtTime(0.01, now);
+    const vol = Math.max(0.002, Math.min(0.22, 0.12 * Math.max(0.4, power)) * prox);
+    gain.gain.setValueAtTime(0.001, now);
     gain.gain.linearRampToValueAtTime(vol, now + 0.02);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
 
     noise.connect(bp);
     bp.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(out);
     noise.start(now);
     noise.stop(now + 0.105);
   }
 
-  playSpawn() {
+  playSpawn(x, y) {
     if (!this._canPlay()) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
+    const out = this._spatialOut(prox, now);
     this._trackVoice(0.1);
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(320, now);
     osc.frequency.exponentialRampToValueAtTime(560, now + 0.065);
-    gain.gain.setValueAtTime(0.18, now);
+    gain.gain.setValueAtTime(Math.max(0.002, 0.18 * prox), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(out);
     osc.start(now);
     osc.stop(now + 0.09);
   }
 
-  playAttach() {
+  playAttach(x, y) {
     if (!this._canPlay()) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
+    const out = this._spatialOut(prox, now);
     this._trackVoice(0.12);
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(720, now);
     osc.frequency.exponentialRampToValueAtTime(1180, now + 0.07);
-    gain.gain.setValueAtTime(0.22, now);
+    gain.gain.setValueAtTime(Math.max(0.002, 0.22 * prox), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(out);
     osc.start(now);
     osc.stop(now + 0.11);
   }
 
-  playFuseBeep(urgent = false) {
-    if (!this._canPlay()) return;
+  // Heavy forged-iron solidification sound: thermal quench hiss + metallic cast ingot thud/clank!
+  playMetalSolidify(x, y) {
+    if (!this._canPlay() || !this.noiseBuffer) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
+    if (now - this.lastSolidifyTime < 0.09) return;
+    this.lastSolidifyTime = now;
+    const out = this._spatialOut(prox, now);
+    this._trackVoice(0.32);
+
+    // 1. Hot metal quench hiss (cooling steam / crusting crackle)
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2200 + Math.random() * 500, now);
+    bp.frequency.exponentialRampToValueAtTime(620, now + 0.22);
+    bp.Q.value = 1.1;
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(Math.max(0.002, 0.17 * prox), now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.25);
+
+    // 2. Heavy cast-iron metallic clank + low ingot thud (inharmonic partials)
+    const base = 185 + Math.random() * 45;
+    const partials = [
+      [base, 'triangle', 0.18, 0.22],
+      [base * 1.78, 'triangle', 0.11, 0.19],
+      [base * 3.16, 'sine', 0.07, 0.15],
+    ];
+    for (const [freq, type, amp, dur] of partials) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now + 0.015);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.88, now + 0.015 + dur);
+      g.gain.setValueAtTime(Math.max(0.002, amp * prox), now + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.015 + dur);
+      osc.connect(g);
+      g.connect(out);
+      osc.start(now + 0.015);
+      osc.stop(now + 0.025 + dur);
+    }
+
+    const thud = this.ctx.createOscillator();
+    const tGain = this.ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(112, now + 0.01);
+    thud.frequency.exponentialRampToValueAtTime(48, now + 0.14);
+    tGain.gain.setValueAtTime(Math.max(0.002, 0.24 * prox), now + 0.01);
+    tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    thud.connect(tGain);
+    tGain.connect(out);
+    thud.start(now + 0.01);
+    thud.stop(now + 0.16);
+  }
+
+  // Crisp crystalline crackle when supercooled water freezes into solid ice
+  playIceFreeze(x, y) {
+    if (!this._canPlay() || !this.noiseBuffer) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
+    const now = this.ctx.currentTime;
+    const out = this._spatialOut(prox, now);
+    this._trackVoice(0.18);
+
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(3600, now);
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(Math.max(0.002, 0.16 * prox), now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    noise.connect(hp);
+    hp.connect(nGain);
+    nGain.connect(out);
+    noise.start(now);
+    noise.stop(now + 0.11);
+
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1950 + Math.random() * 450, now);
+    osc.frequency.exponentialRampToValueAtTime(1320, now + 0.12);
+    g.gain.setValueAtTime(Math.max(0.002, 0.11 * prox), now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(g);
+    g.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  playFuseBeep(urgent = false, x, y) {
+    if (!this._canPlay()) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
+    const now = this.ctx.currentTime;
+    const out = this._spatialOut(prox, now);
     this._trackVoice(0.08);
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'square';
     osc.frequency.setValueAtTime(urgent ? 1320 : 880, now);
-    gain.gain.setValueAtTime(0.1, now);
+    gain.gain.setValueAtTime(Math.max(0.002, 0.1 * prox), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(out);
     osc.start(now);
     osc.stop(now + 0.065);
   }
 
-  playSnap() {
+  playSnap(x, y) {
     if (!this._canPlay() || !this.noiseBuffer) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
+    const out = this._spatialOut(prox, now);
     this._trackVoice(0.14);
 
     // Crisp whip-snap noise burst + quick pitch drop
@@ -377,11 +541,11 @@ export class SoundEngine {
     bp.frequency.setValueAtTime(1850, now);
     bp.Q.value = 2.0;
     const nGain = this.ctx.createGain();
-    nGain.gain.setValueAtTime(0.38, now);
+    nGain.gain.setValueAtTime(Math.max(0.002, 0.38 * prox), now);
     nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
     noise.connect(bp);
     bp.connect(nGain);
-    nGain.connect(this.masterGain);
+    nGain.connect(out);
     noise.start(now);
     noise.stop(now + 0.1);
 
@@ -390,19 +554,22 @@ export class SoundEngine {
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(520, now);
     osc.frequency.exponentialRampToValueAtTime(140, now + 0.08);
-    oGain.gain.setValueAtTime(0.24, now);
+    oGain.gain.setValueAtTime(Math.max(0.002, 0.24 * prox), now);
     oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
     osc.connect(oGain);
-    oGain.connect(this.masterGain);
+    oGain.connect(out);
     osc.start(now);
     osc.stop(now + 0.1);
   }
 
-  playSizzle(intensity = 0.6) {
+  playSizzle(intensity = 0.6, x, y) {
     if (!this._canPlay() || !this.noiseBuffer) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
     if (now - this.lastSizzleTime < 0.08) return;
     this.lastSizzleTime = now;
+    const out = this._spatialOut(prox, now);
     this._trackVoice(0.16);
 
     const noise = this.ctx.createBufferSource();
@@ -411,21 +578,24 @@ export class SoundEngine {
     hp.type = 'highpass';
     hp.frequency.setValueAtTime(2600 + Math.random() * 1400, now);
     const gain = this.ctx.createGain();
-    const vol = Math.min(0.24, 0.08 + intensity * 0.14);
+    const vol = Math.max(0.002, Math.min(0.24, 0.08 + intensity * 0.14) * prox);
     gain.gain.setValueAtTime(vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
     noise.connect(hp);
     hp.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(out);
     noise.start(now);
     noise.stop(now + 0.15);
   }
 
-  playFireTick(isCooler = false) {
+  playFireTick(isCooler = false, x, y) {
     if (!this._canPlay() || !this.noiseBuffer) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
     if (now - this.lastFireTime < 0.075) return;
     this.lastFireTime = now;
+    const out = this._spatialOut(prox, now);
     this._trackVoice(0.11);
 
     const noise = this.ctx.createBufferSource();
@@ -435,20 +605,23 @@ export class SoundEngine {
     bp.frequency.setValueAtTime(isCooler ? 2200 + Math.random() * 700 : 380 + Math.random() * 260, now);
     bp.Q.value = isCooler ? 1.8 : 0.9;
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(isCooler ? 0.09 : 0.12, now);
+    gain.gain.setValueAtTime(Math.max(0.002, (isCooler ? 0.09 : 0.12) * prox), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
     noise.connect(bp);
     bp.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(out);
     noise.start(now);
     noise.stop(now + 0.1);
   }
 
-  playElectricZap(intensity = 0.7) {
+  playElectricZap(intensity = 0.7, x, y) {
     if (!this._canPlay() || !this.noiseBuffer) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
     if (now - this.lastZapTime < 0.085) return;
     this.lastZapTime = now;
+    const out = this._spatialOut(prox, now);
     this._trackVoice(0.11);
 
     // High-voltage crackle + brief 120Hz/sawtooth electric buzz
@@ -459,12 +632,12 @@ export class SoundEngine {
     hp.frequency.setValueAtTime(3400 + Math.random() * 1800, now);
     hp.Q.value = 1.4;
     const nGain = this.ctx.createGain();
-    const vol = Math.min(0.24, 0.08 + intensity * 0.14);
+    const vol = Math.max(0.002, Math.min(0.24, 0.08 + intensity * 0.14) * prox);
     nGain.gain.setValueAtTime(vol, now);
     nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
     noise.connect(hp);
     hp.connect(nGain);
-    nGain.connect(this.masterGain);
+    nGain.connect(out);
     noise.start(now);
     noise.stop(now + 0.09);
 
@@ -472,27 +645,30 @@ export class SoundEngine {
     const oGain = this.ctx.createGain();
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(115 + Math.random() * 65, now);
-    oGain.gain.setValueAtTime(vol * 0.45, now);
+    oGain.gain.setValueAtTime(Math.max(0.002, vol * 0.45), now);
     oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
     osc.connect(oGain);
-    oGain.connect(this.masterGain);
+    oGain.connect(out);
     osc.start(now);
     osc.stop(now + 0.08);
   }
 
-  playClick() {
+  playClick(x, y) {
     if (!this._canPlay()) return;
+    const prox = this.getSpatialProximity(x, y);
+    if (prox <= 0.04) return;
     const now = this.ctx.currentTime;
+    const out = this._spatialOut(prox, now);
     this._trackVoice(0.05);
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(640, now);
     osc.frequency.exponentialRampToValueAtTime(420, now + 0.035);
-    gain.gain.setValueAtTime(0.1, now);
+    gain.gain.setValueAtTime(Math.max(0.002, 0.1 * prox), now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(out);
     osc.start(now);
     osc.stop(now + 0.045);
   }

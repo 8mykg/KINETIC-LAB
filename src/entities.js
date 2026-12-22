@@ -1234,7 +1234,7 @@ export function computeGearGeometry(targetRadius = 48, explicitTeeth = null) {
 }
 
 // Compound gear body + center axle pin, built-in generator, rigid bolt, OR completely unpinned free wheel!
-export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSec = 3.2, opts = {}) {
+export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSec = 0, opts = {}) {
   const geom = computeGearGeometry(radius, teeth);
   const mountType =
     opts.mountType === 'bolt'
@@ -1284,7 +1284,7 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
     keyForward: opts.keyForward || '',
     keyReverse: opts.keyReverse || '',
     keyBrake: opts.keyBrake || '',
-    color: effectiveMotor === 0 ? '#64748b' : effectiveMotor > 0 ? '#f59e0b' : '#06b6d4',
+    color: '#64748b',
     accent: '#f8fafc',
   });
 
@@ -1791,20 +1791,44 @@ export function createLamp(x, y, angle = 0, opts = {}) {
   });
 }
 
-// Electric / Standalone Fan (Blows or Sucks air, pass-through duct with rear intake, bolt-mountable!)
+// Helper to build fan body parts:
+// - fanOpenBack === false: single solid rectangular housing (front-only airflow)
+// - fanOpenBack === true:  2-rail hollow compound duct (ONLY top & bottom 8px shroud walls collide; open hollow center!)
+function _buildFanParts(cx, cy, w, ductW, openBack) {
+  const partOpts = { density: 0.0024, friction: 0.45, restitution: 0.12 };
+  if (!openBack) {
+    return [Bodies.rectangle(cx, cy, w, ductW, partOpts)];
+  }
+  const railH = 8;
+  const offY = Math.max(8, ductW * 0.5 - railH * 0.5);
+  const topRail = Bodies.rectangle(cx, cy - offY, w, railH, partOpts);
+  const botRail = Bodies.rectangle(cx, cy + offY, w, railH, partOpts);
+  return [topRail, botRail];
+}
+
+// Electric / Standalone Fan (Blows or Sucks air, optional 2-rail hollow open-back duct with rear intake, bolt-mountable!)
 export function createFan(x, y, angle = 0, opts = {}) {
   const fanMode = opts.fanMode === 'suck' ? 'suck' : 'blow';
   const w = opts.w ?? 34;
   const ductW = Math.max(48, Math.min(180, Math.round(opts.fanWidth ?? opts.h ?? 88)));
-  const fanPassThrough = opts.fanPassThrough !== false;
-  const body = Bodies.rectangle(x, y, w, ductW, {
-    angle,
-    density: 0.0024,
-    friction: 0.45,
-    restitution: 0.12,
-    isStatic: opts.isStatic ?? true,
-    isSensor: fanPassThrough,
-  });
+  const fanOpenBack = Boolean(opts.fanOpenBack);
+  const rawParts = _buildFanParts(0, 0, w, ductW, fanOpenBack);
+  const body = fanOpenBack
+    ? Body.create({
+        parts: rawParts,
+        density: 0.0024,
+        friction: 0.45,
+        restitution: 0.12,
+        isStatic: false,
+      })
+    : rawParts[0];
+
+  Body.setPosition(body, { x, y });
+  if (angle) Body.setAngle(body, angle);
+  if (opts.isStatic ?? true) {
+    setBodyStaticSafe(body, true);
+  }
+
   return tagBody(body, {
     kind: 'fan',
     label: fanMode === 'suck' ? '吸引ファン' : '送風機 (ファン)',
@@ -1812,10 +1836,10 @@ export function createFan(x, y, angle = 0, opts = {}) {
     w,
     h: ductW,
     fanMode, // 'blow' | 'suck'
-    fanPower: Math.max(150, Math.min(1800, opts.fanPower ?? 850)),
+    fanPower: Math.max(150, Math.min(4000, opts.fanPower ?? 900)),
     fanRange: Math.max(120, Math.min(680, opts.fanRange ?? 380)),
     fanWidth: ductW,
-    fanPassThrough,
+    fanOpenBack,
     fanActive: opts.fanActive !== false,
     electricControlled: Boolean(opts.electricControlled),
     keyActivate: opts.keyActivate || '',
@@ -1827,31 +1851,70 @@ export function createFan(x, y, angle = 0, opts = {}) {
   });
 }
 
-// Safely resize an existing fan duct height (sb.h) in sync with sb.fanWidth without skewing rotated vertices!
-export function resizeFanWidth(body, newWidth) {
+// Rebuild a fan's physical geometry cleanly when resizing duct width OR toggling 2-rail hollow open-back duct!
+export function rebuildFanGeometry(body, newWidth = null, newOpenBack = null) {
   if (!body?.sb || body.sb.kind !== 'fan' || body.sb._removed) return;
-  const targetH = Math.max(48, Math.min(180, Math.round(newWidth)));
-  const oldH = Math.max(12, body.sb.h || body.sb.fanWidth || 84);
-  if (Math.abs(targetH - oldH) >= 0.5) {
-    const savedAngle = body.angle;
-    const savedStatic = body.isStatic;
-    const savedSensor = body.isSensor;
-    const savedPos = { x: body.position.x, y: body.position.y };
-    if (savedStatic) setBodyStaticSafe(body, false);
-    Body.setAngle(body, 0);
-    Body.scale(body, 1, targetH / oldH);
-    Body.setAngle(body, savedAngle);
-    Body.setPosition(body, savedPos);
-    if (savedStatic) {
-      setBodyStaticSafe(body, true);
-    } else {
-      Body.setVelocity(body, { x: 0, y: 0 });
-      Body.setAngularVelocity(body, 0);
+  const sb = body.sb;
+  const w = sb.w || 34;
+  const targetH = Math.max(48, Math.min(180, Math.round(newWidth ?? sb.h ?? sb.fanWidth ?? 88)));
+  const openBack = newOpenBack !== null ? Boolean(newOpenBack) : Boolean(sb.fanOpenBack);
+
+  const savedAngle = body.angle;
+  const savedStatic = body.isStatic;
+  const savedPos = { x: body.position.x, y: body.position.y };
+  const savedVel = { x: body.velocity.x, y: body.velocity.y };
+  const savedOmega = body.angularVelocity;
+  const savedCF = {
+    group: body.collisionFilter.group,
+    category: body.collisionFilter.category,
+    mask: body.collisionFilter.mask,
+    sbBodyId: body.collisionFilter.sbBodyId,
+    sbIgnore: body.collisionFilter.sbIgnore,
+    sbLayerMask: body.collisionFilter.sbLayerMask,
+  };
+
+  if (savedStatic) setBodyStaticSafe(body, false);
+  // Build & attach parts strictly at origin (0, 0, angle=0) so Matter.Body.setParts never double-offsets body.bounds!
+  Body.setPosition(body, { x: 0, y: 0 });
+  Body.setAngle(body, 0);
+
+  const rawParts = _buildFanParts(0, 0, w, targetH, openBack);
+  Body.setParts(body, rawParts);
+  body.isSensor = false;
+  Body.setPosition(body, savedPos);
+  Body.setAngle(body, savedAngle);
+
+  // Re-sync collision filter & sbParent on root + every child part
+  Object.assign(body.collisionFilter, savedCF);
+  if (body.parts && body.parts.length > 1) {
+    for (let i = 1; i < body.parts.length; i++) {
+      const p = body.parts[i];
+      p.sbParent = body;
+      p.collisionFilter.group = savedCF.group;
+      p.collisionFilter.category = savedCF.category;
+      p.collisionFilter.mask = savedCF.mask;
+      p.collisionFilter.sbBodyId = savedCF.sbBodyId;
+      p.collisionFilter.sbIgnore = savedCF.sbIgnore;
+      p.collisionFilter.sbLayerMask = savedCF.sbLayerMask;
     }
-    body.isSensor = savedSensor;
   }
-  body.sb.h = targetH;
-  body.sb.fanWidth = targetH;
+
+  // Clear stale _original snapshot from before rebuild so setBodyStaticSafe uses the fresh geometry
+  body._original = null;
+  if (savedStatic) {
+    setBodyStaticSafe(body, true);
+  } else {
+    Body.setVelocity(body, savedVel);
+    Body.setAngularVelocity(body, savedOmega);
+  }
+
+  sb.h = targetH;
+  sb.fanWidth = targetH;
+  sb.fanOpenBack = openBack;
+}
+
+export function resizeFanWidth(body, newWidth) {
+  rebuildFanGeometry(body, newWidth, null);
 }
 
 export function createBlackHole(x, y, radius = 26, mode = 'attract', strength = 850, opts = {}) {
@@ -2671,7 +2734,7 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
         fanPower: sb.fanPower,
         fanRange: sb.fanRange,
         fanWidth: sb.fanWidth ?? sb.h,
-        fanPassThrough: sb.fanPassThrough !== false,
+        fanOpenBack: Boolean(sb.fanOpenBack),
         fanActive: sb.fanActive,
         electricControlled: sb.electricControlled,
         keyActivate: sb.keyActivate,

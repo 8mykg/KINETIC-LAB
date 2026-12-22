@@ -631,6 +631,70 @@ body.json-dragover::after {
   border-color: var(--accent);
 }
 
+/* Inline direct numeric input paired with every range slider (Inspector / Popovers / Sub-options) */
+.range-num-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.range-num-input {
+  width: 56px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 5px;
+  padding: 2px 5px;
+  text-align: right;
+  outline: none;
+  appearance: textfield;
+  -moz-appearance: textfield;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.range-num-input::-webkit-inner-spin-button,
+.range-num-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.range-num-input:hover {
+  border-color: rgba(148, 163, 184, 0.52);
+}
+
+.range-num-input:focus {
+  border-color: var(--accent);
+  background: rgba(15, 23, 42, 0.98);
+  color: #f8fafc;
+}
+
+.range-num-input.sub {
+  width: 48px;
+  font-size: 10.5px;
+  padding: 1.5px 4px;
+}
+
+.range-unit {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.insp-status-note {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: var(--accent);
+  margin-left: 3px;
+  white-space: nowrap;
+}
+
 /* Keybind Recorder Controls */
 .keybind-wrap {
   display: inline-flex;
