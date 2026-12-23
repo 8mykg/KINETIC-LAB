@@ -302,16 +302,17 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null, electr
 
   if (presetId === 'rc_arena') {
     // 1. Key-controlled Armed RC Car (Left/Right drive, Down brake, Up rocket boost, X cannon!)
-    const car = createCar(world, cx - 220, floorY - 52, 1, 16, {
+    const car = createCar(world, cx - 220, floorY - 70, 1, 16, {
+      scale: 1.5,
       keyForward: 'ArrowRight',
       keyReverse: 'ArrowLeft',
       keyBrake: 'ArrowDown',
     });
     const chassis = car.bodies[0];
     // Rear rocket booster welded onto chassis!
-    const booster = createThruster(world, cx - 282, floorY - 64, 0, {
+    const booster = createThruster(world, cx - 306, floorY - 84, 0, {
       hostBody: chassis,
-      thrust: 700,
+      thrust: 900,
       alwaysOn: false,
       keyActivate: 'ArrowUp',
     });
@@ -321,7 +322,7 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null, electr
     for (const cb of car.bodies) cb.sb.groupName = '武装RCカー';
 
     // Top-mounted steel-ball cannon welded onto chassis!
-    const cannon = createSpawner(cx - 210, floorY - 98, 'metalBall', 0.4, -0.18, {
+    const cannon = createSpawner(cx - 210, floorY - 124, 'metalBall', 0.4, -0.18, {
       isStatic: false,
       launchSpeed: 760,
       keyActivate: 'KeyX',
@@ -330,7 +331,7 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null, electr
     cannon.sb.groupId = chassis.sb.groupId;
     cannon.sb.groupName = '武装RCカー';
     Composite.add(world, cannon);
-    createBoltConstraint(world, chassis, { x: cx - 210, y: floorY - 76 }, cannon, { x: cx - 210, y: floorY - 76 });
+    createBoltConstraint(world, chassis, { x: cx - 210, y: floorY - 96 }, cannon, { x: cx - 210, y: floorY - 96 });
 
     // 2. Vertical Launch Rocket on the left (W key liftoff!)
     const rocketBody = createWoodBox(cx - 460, floorY - 92, 44, 110);
@@ -474,7 +475,7 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null, electr
 
   if (presetId === 'ragdoll_park') {
     Composite.add(world, createWall(cx - 140, floorY - 58, 220, 22, -0.26));
-    createCar(world, cx - 390, floorY - 50, 1);
+    createCar(world, cx - 390, floorY - 70, 1);
 
     Composite.add(world, createBouncer(cx + 80, floorY - 36, 130, 22, -0.15));
     Composite.add(world, createBouncer(cx + 350, floorY - 160, 120, 22, -1.1));

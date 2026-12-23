@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
-  <link rel="stylesheet" href="./style.css?v=28" />
+  <link rel="stylesheet" href="./style.css?v=29" />
 </head>
 <body>
   <canvas id="sandbox-canvas"></canvas>
@@ -41,10 +41,13 @@
         <span id="wind-label">無風</span>
       </button>
 
-      <button id="btn-snap" class="ctrl-btn" title="グリッドスナップ ON/OFF (G)">
-        <span id="snap-icon" class="icon-slot"></span>
-        <span>スナップ</span>
-      </button>
+      <div class="snap-control">
+        <button id="btn-snap" class="ctrl-btn" title="グリッドスナップ ON/OFF (G)">
+          <span id="snap-icon" class="icon-slot"></span>
+          <span>スナップ</span>
+        </button>
+        <button id="btn-snap-size" class="snap-size-badge" type="button" title="スナップのグリッド間隔を変更" aria-expanded="false">25px</button>
+      </div>
 
       <button id="btn-thermo" class="ctrl-btn" title="サーモグラフィ温度表示 ON/OFF (T)">
         <span id="thermo-icon" class="icon-slot"></span>
@@ -177,6 +180,28 @@
     </div>
   </div>
 
+  <!-- Grid Snap Size Popover -->
+  <div id="snap-popover" class="popover glass-panel hidden" role="dialog" aria-label="グリッドスナップ設定">
+    <div class="popover-header">
+      <span class="popover-title">グリッドスナップ設定</span>
+      <button id="snap-reset" class="popover-link" type="button">25px に戻す</button>
+    </div>
+    <div id="snap-presets" class="preset-grid"></div>
+    <div class="popover-sliders">
+      <div class="insp-row">
+        <div class="insp-label">
+          <span>グリッド間隔</span>
+          <span class="range-num-wrap"><input id="snap-size-input" class="range-num-input" type="number" min="5" max="100" step="5" value="25" /><span class="range-unit">px</span></span>
+        </div>
+        <input id="snap-size-slider" class="insp-range" type="range" min="5" max="100" step="5" value="25" />
+      </div>
+      <div class="insp-row-inline">
+        <span class="insp-label">スナップ有効 (G)</span>
+        <button id="snap-enable-toggle" class="insp-toggle" type="button">OFF</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Algodoo-style Object Inspector Panel (Right Side, shown when a body is selected) -->
   <aside id="inspector" class="inspector glass-panel hidden">
     <div class="inspector-header">
@@ -241,20 +266,20 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/audio.js": "./src/audio.js?v=28",
-      "./src/electric.js": "./src/electric.js?v=28",
-      "./src/entities.js": "./src/entities.js?v=28",
-      "./src/icons.js": "./src/icons.js?v=28",
-      "./src/presets.js": "./src/presets.js?v=28",
-      "./src/renderer.js": "./src/renderer.js?v=28",
-      "./src/serializer.js": "./src/serializer.js?v=28",
-      "./src/simulation.js": "./src/simulation.js?v=28",
-      "./src/vfx.js": "./src/vfx.js?v=28",
-      "./src/water.js": "./src/water.js?v=28",
-      "./src/wind.js": "./src/wind.js?v=28"
+      "./src/audio.js": "./src/audio.js?v=29",
+      "./src/electric.js": "./src/electric.js?v=29",
+      "./src/entities.js": "./src/entities.js?v=29",
+      "./src/icons.js": "./src/icons.js?v=29",
+      "./src/presets.js": "./src/presets.js?v=29",
+      "./src/renderer.js": "./src/renderer.js?v=29",
+      "./src/serializer.js": "./src/serializer.js?v=29",
+      "./src/simulation.js": "./src/simulation.js?v=29",
+      "./src/vfx.js": "./src/vfx.js?v=29",
+      "./src/water.js": "./src/water.js?v=29",
+      "./src/wind.js": "./src/wind.js?v=29"
     }
   }
   </script>
-  <script type="module" src="./src/main.js?v=28"></script>
+  <script type="module" src="./src/main.js?v=29"></script>
 </body>
 </html>

@@ -115,7 +115,7 @@ const TOOLS = [
   { id: 'car', cat: 'gizmos', name: '駆動車両', hint: 'クリックで配置・ドラッグで視点移動 / 前後輪モーター＆サス付き車両' },
 
   // Electricity & Circuits
-  { id: 'wire', cat: 'electric', name: '導線', hint: '2物体間をドラッグで接続（軸ピン端子で非発熱給電・発電機ど真ん中スナップ・右クリックで切断）' },
+  { id: 'wire', cat: 'electric', name: '導線', hint: '2物体間をドラッグで接続（軸ピン端子で給電・発電機ど真ん中スナップ・右クリックで切断）' },
   { id: 'battery', cat: 'electric', name: '電源 / 発電機', hint: '定電圧電源 (6〜72V・30V以上でアーク放電) / 蓄電池 (充放電) / 回転発電機（歯車・車輪上で中心スナップ自動取付）' },
   { id: 'switch', cat: 'electric', name: 'スイッチ', hint: '感圧プレート / トグル (衝撃+キー) / キー専用スイッチ（物体上クリックでボルト取付）' },
   { id: 'relay', cat: 'electric', name: '遅延リレー', hint: 'クリックで配置・ドラッグで視点移動（左IN→右OUT・オン遅延やクロックパルス生成）' },
@@ -184,7 +184,9 @@ const PAN_ON_DRAG_TOOLS = new Set([
 
 const ARENA_W = 1400;
 const ARENA_H = 820;
-const GRID_STEP = 25;
+const DEFAULT_GRID_STEP = 25;
+const SNAP_STEP_STORAGE_KEY = 'kinetic_lab_grid_step_v1';
+const SNAP_PRESETS = [10, 20, 25, 40, 50, 100];
 
 function formatKeyCode(code) {
   if (!code) return '未設定';
@@ -250,7 +252,17 @@ class KineticLabApp {
     this.accumulator = 0;
     this.gravityPopoverOpen = false;
     this.windPopoverOpen = false;
+    this.snapPopoverOpen = false;
     this.snapEnabled = false;
+    this.gridStep = (() => {
+      try {
+        const saved = parseInt(localStorage.getItem(SNAP_STEP_STORAGE_KEY) || '', 10);
+        if (Number.isFinite(saved) && saved >= 5 && saved <= 100) return saved;
+      } catch {
+        // Ignore storage errors
+      }
+      return DEFAULT_GRID_STEP;
+    })();
     this.thermography = false;
     this.currentPreset = 'empty'; // Start with a clean empty workspace!
     this.activeCategory = 'interact';
@@ -299,6 +311,8 @@ class KineticLabApp {
       pinMotorMode: 'off', // 'off' | 'electric' | 'always'
       pinMotorSpeed: 4.5,
       pinMotorTorque: 1.0,
+      pinSeparateBrake: false,
+      pinBrakeTorque: 1.0,
       boltBreakable: false,
       boltBreakStrength: 1.6,
       ropeStyle: 'chain', // 'chain' (draping multi-link) | 'wire' (straight tension line)
@@ -310,6 +324,8 @@ class KineticLabApp {
       gearMountType: 'pin', // 'pin' | 'generator' | 'bolt' | 'none'
       gearSpeed: 0,
       gearTorque: 1.0,
+      gearSeparateBrake: false,
+      gearBrakeTorque: 1.0,
       gearTeeth: 12,
       // Electricity & Circuits
       batteryMode: 'battery', // 'battery' | 'storage' | 'generator'
@@ -350,7 +366,8 @@ class KineticLabApp {
       thrusterKey: 'ArrowUp',
       carDir: 1,
       carSpeed: 14,
-      carDriveMode: 'auto', // 'auto' | 'arrows'
+      carScale: 1.5,
+      carDriveMode: 'auto', // 'auto' | 'arrows' | 'none'
     };
 
     this.favorites = this._loadFavorites();
@@ -429,11 +446,17 @@ class KineticLabApp {
 
   _snapPt(pt) {
     if (!this.snapEnabled) return { x: pt.x, y: pt.y };
+    const step = this.gridStep || DEFAULT_GRID_STEP;
     const originY = this._getGridOriginY();
     return {
-      x: Math.round(pt.x / GRID_STEP) * GRID_STEP,
-      y: originY - Math.round((originY - pt.y) / GRID_STEP) * GRID_STEP,
+      x: Math.round(pt.x / step) * step,
+      y: originY - Math.round((originY - pt.y) / step) * step,
     };
+  }
+
+  _snapSizeToGrid(basePx) {
+    const step = this.gridStep || DEFAULT_GRID_STEP;
+    return Math.max(step, Math.round(basePx / step) * step);
   }
 
   // Edge-aligned snap for axis-aligned rectangles (even odd multiples like 75x50!),
@@ -929,12 +952,74 @@ class KineticLabApp {
 
     this._syncWindUI();
 
-    // Snap toggle
+    // Snap toggle + Snap Grid Size popover
     const btnSnap = document.getElementById('btn-snap');
+    const btnSnapSize = document.getElementById('btn-snap-size');
+    const snapPopover = document.getElementById('snap-popover');
+    const snapPresetsEl = document.getElementById('snap-presets');
+    const snapSizeSlider = document.getElementById('snap-size-slider');
+    const snapEnableToggle = document.getElementById('snap-enable-toggle');
+
+    for (const px of SNAP_PRESETS) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'preset-chip';
+      chip.dataset.snapPx = String(px);
+      chip.innerHTML = `<span class="preset-chip-name">${px}px</span>`;
+      chip.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.setGridStep(px, true);
+      });
+      snapPresetsEl.appendChild(chip);
+    }
+
     btnSnap.addEventListener('click', () => {
       this.sound.unlock();
       this.toggleSnap();
     });
+
+    btnSnapSize.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound.unlock();
+      this.sound.playClick();
+      this.toggleSnapPopover();
+    });
+
+    snapPopover.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    document.getElementById('snap-reset').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.setGridStep(DEFAULT_GRID_STEP, false);
+    });
+
+    snapSizeSlider.addEventListener('input', () => {
+      this.setGridStep(parseInt(snapSizeSlider.value, 10), false);
+    });
+
+    bindStaticNumInput('snap-size-input', 5, 100, (v) => {
+      if (v === null) this._syncSnapUI();
+      else this.setGridStep(Math.round(v), false);
+    });
+
+    snapEnableToggle.addEventListener('click', () => {
+      this.sound.unlock();
+      this.toggleSnap();
+    });
+
+    window.addEventListener('pointerdown', (e) => {
+      if (
+        this.snapPopoverOpen &&
+        !snapPopover.contains(e.target) &&
+        !btnSnapSize.contains(e.target) &&
+        !btnSnap.contains(e.target)
+      ) {
+        this.closeSnapPopover();
+      }
+    });
+
+    this._syncSnapUI();
 
     // Thermography view toggle
     const btnThermo = document.getElementById('btn-thermo');
@@ -1712,11 +1797,20 @@ class KineticLabApp {
           '',
           [
             { val: -12.0, label: '逆転' },
+            { val: 0, label: '0 (停止)' },
             { val: 12.0, label: '正転' },
           ],
           this.toolOpts.pinMotorSpeed,
           (v) => (this.toolOpts.pinMotorSpeed = v)
         );
+      }
+      addToggle('ブレーキ個別強度', this.toolOpts.pinSeparateBrake, (v) => {
+        this.toolOpts.pinSeparateBrake = v;
+      });
+      if (this.toolOpts.pinSeparateBrake) {
+        addRange('ブレーキ力', 0.1, 5.0, 0.1, this.toolOpts.pinBrakeTorque, (v) => `${v.toFixed(1)}x`, (v) => {
+          this.toolOpts.pinBrakeTorque = v;
+        });
       }
       addToggle('負荷で壊れる', this.toolOpts.pinBreakable, (v) => {
         this.toolOpts.pinBreakable = v;
@@ -1828,6 +1922,14 @@ class KineticLabApp {
           this.toolOpts.gearSpeed,
           (v) => (this.toolOpts.gearSpeed = v)
         );
+        addToggle('ブレーキ個別強度', this.toolOpts.gearSeparateBrake, (v) => {
+          this.toolOpts.gearSeparateBrake = v;
+        });
+        if (this.toolOpts.gearSeparateBrake) {
+          addRange('ブレーキ力', 0.1, 5.0, 0.1, this.toolOpts.gearBrakeTorque, (v) => `${v.toFixed(1)}x`, (v) => {
+            this.toolOpts.gearBrakeTorque = v;
+          });
+        }
       } else if (this.toolOpts.gearMountType === 'generator') {
         addRange('発電抵抗', 0.0, 3.0, 0.1, this.toolOpts.genLoadResist, (v) => `${v.toFixed(1)}x`, (v) => {
           this.toolOpts.genLoadResist = v;
@@ -1924,10 +2026,14 @@ class KineticLabApp {
         [
           { val: 'auto', label: '自動走行' },
           { val: 'arrows', label: '矢印キー (←→↓)' },
+          { val: 'none', label: '走行しない' },
         ],
         this.toolOpts.carDriveMode,
         (v) => (this.toolOpts.carDriveMode = v)
       );
+      addRange('サイズ', 0.8, 2.5, 0.1, this.toolOpts.carScale, (v) => `${v.toFixed(1)}x`, (v) => {
+        this.toolOpts.carScale = v;
+      });
       if (this.toolOpts.carDriveMode === 'auto') {
         addChips(
           '向き',
@@ -1939,9 +2045,11 @@ class KineticLabApp {
           (v) => (this.toolOpts.carDir = v)
         );
       }
-      addRange('速度', 4, 60, 1, this.toolOpts.carSpeed, (v) => `${v}`, (v) => {
-        this.toolOpts.carSpeed = v;
-      });
+      if (this.toolOpts.carDriveMode !== 'none') {
+        addRange('速度', 4, 60, 1, this.toolOpts.carSpeed, (v) => `${v}`, (v) => {
+          this.toolOpts.carSpeed = v;
+        });
+      }
     } else if (t === 'blackhole') {
       addChips(
         'モード',
@@ -2332,17 +2440,50 @@ class KineticLabApp {
         (c.bodyB && !c.bodyB.isStatic && c.bodyB) || (c.bodyA && !c.bodyA.isStatic && c.bodyA) || null;
       const hostBody = targetBody === c.bodyB ? c.bodyA : c.bodyB;
       if (targetBody?.sb) {
-        addRangeRow(
-          '軸モーター速度',
-          -60,
-          60,
-          0.5,
-          targetBody.sb.motorRadPerSec || 0,
-          (v) => `${v.toFixed(1)} rad/s`,
-          (v) => {
-            targetBody.sb.motorRadPerSec = v;
-          }
-        );
+        // Axle motor speed with one-click 0-reset button!
+        {
+          const row = document.createElement('div');
+          row.className = 'insp-row';
+          const head = document.createElement('div');
+          head.className = 'insp-label';
+          head.innerHTML = '<span>軸モーター速度</span>';
+          const input = document.createElement('input');
+          input.type = 'range';
+          input.className = 'insp-range';
+          input.min = -60;
+          input.max = 60;
+          input.step = 0.5;
+          input.value = targetBody.sb.motorRadPerSec || 0;
+          const { wrap, numInput } = this._bindRangeWithNumberInput(
+            input,
+            -60,
+            60,
+            0.5,
+            targetBody.sb.motorRadPerSec || 0,
+            (v) => `${v.toFixed(1)} rad/s`,
+            (v) => {
+              targetBody.sb.motorRadPerSec = v;
+            }
+          );
+          const zBtn = document.createElement('button');
+          zBtn.type = 'button';
+          zBtn.className = 'insp-zero-btn';
+          zBtn.dataset.motorZeroBtn = '1';
+          zBtn.textContent = '0';
+          zBtn.title = 'モーター速度を一発で 0 に戻す';
+          zBtn.addEventListener('click', () => {
+            this.sound.unlock();
+            this.sound.playClick();
+            targetBody.sb.motorRadPerSec = 0;
+            input.value = '0';
+            numInput.value = '0.0';
+          });
+          wrap.appendChild(zBtn);
+          head.appendChild(wrap);
+          row.appendChild(head);
+          row.appendChild(input);
+          container.appendChild(row);
+        }
         addRangeRow(
           'モータートルク',
           0.1,
@@ -2354,6 +2495,25 @@ class KineticLabApp {
             targetBody.sb.motorTorque = v;
           }
         );
+        addToggleRow('ブレーキ強度を個別設定', Boolean(targetBody.sb.separateBrakeTorque), (next) => {
+          targetBody.sb.separateBrakeTorque = next;
+          if (next && targetBody.sb.brakeTorque === undefined) {
+            targetBody.sb.brakeTorque = targetBody.sb.motorTorque ?? 1.0;
+          }
+        });
+        if (targetBody.sb.separateBrakeTorque) {
+          addRangeRow(
+            'ブレーキ強度',
+            0.1,
+            5.0,
+            0.1,
+            targetBody.sb.brakeTorque ?? 1.0,
+            (v) => `${v.toFixed(1)}x`,
+            (v) => {
+              targetBody.sb.brakeTorque = v;
+            }
+          );
+        }
         addToggleRow('通電時のみ作動 (電気モーター)', Boolean(targetBody.sb.electricControlled), (next) => {
           targetBody.sb.electricControlled = next;
           if (next && Math.abs(targetBody.sb.motorRadPerSec || 0) < 0.05) {
@@ -2370,7 +2530,7 @@ class KineticLabApp {
           targetBody.sb.voltage || 0,
           hostBody?.sb?.voltage || 0
         );
-        const pinTag = (targetBody.sb.axleVoltage || 0) >= 3 ? ' · 軸ピン給電(非発熱)' : axleV >= 3 ? ' · 通電中' : '';
+        const pinTag = (targetBody.sb.axleVoltage || 0) >= 3 ? ' · 軸ピン給電' : axleV >= 3 ? ' · 通電中' : '';
         pvVal.textContent = `${axleV.toFixed(1)}V${pinTag}`;
         pvRow.innerHTML = '<span class="insp-label">軸印加電圧</span>';
         pvRow.appendChild(pvVal);
@@ -2434,7 +2594,7 @@ class KineticLabApp {
     container.innerHTML = '';
 
     const fmtPort = (p) =>
-      p === 'pin' ? ' [軸ピン · 非発熱]' : p && p !== 'any' ? ` [${p.toUpperCase()}]` : '';
+      p === 'pin' ? ' [軸ピン]' : p && p !== 'any' ? ` [${p.toUpperCase()}]` : '';
     const aLbl = `${w.bodyA?.sb?.label || '物体'} (#${w.bodyA?.sb?.id ?? '?'})${fmtPort(w.portA)}`;
     const bLbl = `${w.bodyB?.sb?.label || '物体'} (#${w.bodyB?.sb?.id ?? '?'})${fmtPort(w.portB)}`;
 
@@ -3113,17 +3273,50 @@ class KineticLabApp {
     }
 
     if (sb.kind === 'wheel' || hasAxlePin) {
-      addRangeRow(
-        '軸モーター速度',
-        -60,
-        60,
-        0.5,
-        sb.motorRadPerSec || 0,
-        (v) => `${v.toFixed(1)} rad/s`,
-        (v) => {
-          sb.motorRadPerSec = v;
-        }
-      );
+      // Axle motor speed with one-click 0-reset button!
+      {
+        const row = document.createElement('div');
+        row.className = 'insp-row';
+        const head = document.createElement('div');
+        head.className = 'insp-label';
+        head.innerHTML = '<span>軸モーター速度</span>';
+        const input = document.createElement('input');
+        input.type = 'range';
+        input.className = 'insp-range';
+        input.min = -60;
+        input.max = 60;
+        input.step = 0.5;
+        input.value = sb.motorRadPerSec || 0;
+        const { wrap, numInput } = this._bindRangeWithNumberInput(
+          input,
+          -60,
+          60,
+          0.5,
+          sb.motorRadPerSec || 0,
+          (v) => `${v.toFixed(1)} rad/s`,
+          (v) => {
+            sb.motorRadPerSec = v;
+          }
+        );
+        const zBtn = document.createElement('button');
+        zBtn.type = 'button';
+        zBtn.className = 'insp-zero-btn';
+        zBtn.dataset.motorZeroBtn = '1';
+        zBtn.textContent = '0';
+        zBtn.title = 'モーター速度を一発で 0 に戻す';
+        zBtn.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          sb.motorRadPerSec = 0;
+          input.value = '0';
+          numInput.value = '0.0';
+        });
+        wrap.appendChild(zBtn);
+        head.appendChild(wrap);
+        row.appendChild(head);
+        row.appendChild(input);
+        container.appendChild(row);
+      }
       addRangeRow(
         'モータートルク',
         0.1,
@@ -3135,6 +3328,25 @@ class KineticLabApp {
           sb.motorTorque = v;
         }
       );
+      addToggleRow('ブレーキ強度を個別設定', Boolean(sb.separateBrakeTorque), (next) => {
+        sb.separateBrakeTorque = next;
+        if (next && sb.brakeTorque === undefined) {
+          sb.brakeTorque = sb.motorTorque ?? 1.0;
+        }
+      });
+      if (sb.separateBrakeTorque) {
+        addRangeRow(
+          'ブレーキ強度',
+          0.1,
+          5.0,
+          0.1,
+          sb.brakeTorque ?? 1.0,
+          (v) => `${v.toFixed(1)}x`,
+          (v) => {
+            sb.brakeTorque = v;
+          }
+        );
+      }
       addToggleRow('軸ブレーキ', Boolean(sb.motorBrake), (next) => {
         sb.motorBrake = next;
       });
@@ -4047,6 +4259,7 @@ class KineticLabApp {
       this.closeGravityPopover();
     } else {
       this.closeWindPopover();
+      this.closeSnapPopover();
       const btn = document.getElementById('btn-gravity');
       const pop = document.getElementById('gravity-popover');
       const rect = btn.getBoundingClientRect();
@@ -4124,6 +4337,7 @@ class KineticLabApp {
       this.closeWindPopover();
     } else {
       this.closeGravityPopover();
+      this.closeSnapPopover();
       const btn = document.getElementById('btn-wind');
       const pop = document.getElementById('wind-popover');
       const rect = btn.getBoundingClientRect();
@@ -4202,9 +4416,74 @@ class KineticLabApp {
 
   toggleSnap() {
     this.snapEnabled = !this.snapEnabled;
-    document.getElementById('btn-snap').classList.toggle('active', this.snapEnabled);
+    this._syncSnapUI();
     this.sound.playClick();
-    this.showToast(this.snapEnabled ? `グリッドスナップ: ON (${GRID_STEP}px)` : 'グリッドスナップ: OFF');
+    this.showToast(this.snapEnabled ? `グリッドスナップ: ON (${this.gridStep}px)` : 'グリッドスナップ: OFF');
+  }
+
+  toggleSnapPopover() {
+    if (this.snapPopoverOpen) {
+      this.closeSnapPopover();
+    } else {
+      this.closeGravityPopover();
+      this.closeWindPopover();
+      const btn = document.getElementById('btn-snap-size');
+      const pop = document.getElementById('snap-popover');
+      const rect = btn.getBoundingClientRect();
+      const left = Math.min(window.innerWidth - 276, Math.max(12, rect.left - 120));
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(rect.bottom + 8)}px`;
+      pop.classList.remove('hidden');
+      btn.classList.add('active');
+      btn.setAttribute('aria-expanded', 'true');
+      this.snapPopoverOpen = true;
+      this._syncSnapUI();
+    }
+  }
+
+  closeSnapPopover() {
+    if (!this.snapPopoverOpen) return;
+    document.getElementById('snap-popover').classList.add('hidden');
+    const btn = document.getElementById('btn-snap-size');
+    btn.classList.remove('active');
+    btn.setAttribute('aria-expanded', 'false');
+    this.snapPopoverOpen = false;
+  }
+
+  setGridStep(px, autoEnable = false) {
+    const clamped = Math.max(5, Math.min(100, Math.round(Number(px) || DEFAULT_GRID_STEP)));
+    this.gridStep = clamped;
+    if (autoEnable && !this.snapEnabled) {
+      this.snapEnabled = true;
+    }
+    try {
+      localStorage.setItem(SNAP_STEP_STORAGE_KEY, String(clamped));
+    } catch {
+      // Ignore storage errors
+    }
+    this._syncSnapUI();
+  }
+
+  _syncSnapUI() {
+    const btn = document.getElementById('btn-snap');
+    const sizeBtn = document.getElementById('btn-snap-size');
+    const slider = document.getElementById('snap-size-slider');
+    const numIn = document.getElementById('snap-size-input');
+    const togBtn = document.getElementById('snap-enable-toggle');
+    if (btn) btn.classList.toggle('active', this.snapEnabled);
+    if (sizeBtn) {
+      sizeBtn.textContent = `${this.gridStep}px`;
+      sizeBtn.classList.toggle('active', this.snapPopoverOpen || this.snapEnabled);
+    }
+    if (slider) slider.value = String(this.gridStep);
+    if (numIn && document.activeElement !== numIn) numIn.value = String(this.gridStep);
+    if (togBtn) {
+      togBtn.classList.toggle('on', this.snapEnabled);
+      togBtn.textContent = this.snapEnabled ? 'ON' : 'OFF';
+    }
+    document.querySelectorAll('#snap-presets .preset-chip').forEach((chip) => {
+      chip.classList.toggle('active', parseInt(chip.dataset.snapPx || '', 10) === this.gridStep);
+    });
   }
 
   toggleThermography() {
@@ -4750,6 +5029,8 @@ class KineticLabApp {
         }
       } else if (e.key === 'Escape') {
         this.closeGravityPopover();
+        this.closeWindPopover();
+        this.closeSnapPopover();
         this.selectBody(null);
       } else if (e.key === 'r' || e.key === 'R') {
         this.sound.unlock();
@@ -5453,7 +5734,12 @@ class KineticLabApp {
           breakStretch: this.toolOpts.pinBreakStrength,
         };
         const applyPinMotor = (target) => {
-          if (!target?.sb || target.isStatic || this.toolOpts.pinMotorMode === 'off') return false;
+          if (!target?.sb || target.isStatic) return false;
+          if (this.toolOpts.pinSeparateBrake) {
+            target.sb.separateBrakeTorque = true;
+            target.sb.brakeTorque = this.toolOpts.pinBrakeTorque;
+          }
+          if (this.toolOpts.pinMotorMode === 'off') return false;
           target.sb.motorRadPerSec = this.toolOpts.pinMotorSpeed;
           target.sb.motorTorque = this.toolOpts.pinMotorTorque;
           target.sb.electricControlled = this.toolOpts.pinMotorMode === 'electric';
@@ -5762,7 +6048,7 @@ class KineticLabApp {
           (endBody.sb?.kind === 'battery' && endBody.sb.powerMode === 'generator');
         this.vfx.spawnRing(endPt.x, endPt.y, isGenCentered ? '#38bdf8' : '#facc15', isPinWired ? 26 : 22);
         const autoNote = isPinWired
-          ? '（軸ピン非発熱給電 ON）'
+          ? '（軸ピン給電 ON）'
           : isGenCentered
           ? '（発電機中心スナップ）'
           : endBody.sb.electricControlled || startBody.sb.electricControlled
@@ -5865,27 +6151,28 @@ class KineticLabApp {
         restitution: this.toolOpts.materialRestitution,
       };
       const snap = this.snapEnabled;
+      const step = this.gridStep || DEFAULT_GRID_STEP;
       let w, h;
       if (isDrag) {
-        w = snap ? Math.max(GRID_STEP, Math.abs(dx)) : Math.abs(dx);
-        h = snap ? Math.max(GRID_STEP, Math.abs(dy)) : Math.abs(dy);
+        w = snap ? Math.max(step, Math.abs(dx)) : Math.abs(dx);
+        h = snap ? Math.max(step, Math.abs(dy)) : Math.abs(dy);
       } else if (tool === 'wood') {
-        w = snap ? 50 : 52;
-        h = snap ? 50 : 52;
+        w = snap ? this._snapSizeToGrid(52) : 52;
+        h = snap ? this._snapSizeToGrid(52) : 52;
       } else if (tool === 'ice') {
-        w = snap ? 50 : 64;
-        h = snap ? 50 : 52;
+        w = snap ? this._snapSizeToGrid(56) : 64;
+        h = snap ? this._snapSizeToGrid(50) : 52;
       } else if (tool === 'metal') {
-        w = snap ? 75 : 64;
-        h = snap ? 50 : 44;
+        w = snap ? this._snapSizeToGrid(75) : 64;
+        h = snap ? this._snapSizeToGrid(50) : 44;
       } else {
-        w = this.toolOpts.glassOrient === 'horizontal' ? (snap ? 100 : 110) : (snap ? 25 : 20);
-        h = this.toolOpts.glassOrient === 'horizontal' ? (snap ? 25 : 20) : (snap ? 100 : 100);
+        w = this.toolOpts.glassOrient === 'horizontal' ? (snap ? this._snapSizeToGrid(100) : 110) : (snap ? this._snapSizeToGrid(25) : 20);
+        h = this.toolOpts.glassOrient === 'horizontal' ? (snap ? this._snapSizeToGrid(25) : 20) : (snap ? this._snapSizeToGrid(100) : 100);
       }
       let cx = isDrag ? (start.x + pt.x) / 2 : start.x;
       let cy = isDrag ? (start.y + pt.y) / 2 : start.y;
       if (snap && !isDrag) {
-        // Align single-click box bottom-left edge directly onto the visible 25px grid!
+        // Align single-click box bottom-left edge directly onto the active visible grid!
         const bl = this._snapPt({ x: start.x - w * 0.5, y: start.y + h * 0.5 });
         cx = bl.x + w * 0.5;
         cy = bl.y - h * 0.5;
@@ -5948,6 +6235,8 @@ class KineticLabApp {
           hostBody: host,
           mountType,
           motorTorque: this.toolOpts.gearTorque,
+          separateBrakeTorque: this.toolOpts.gearSeparateBrake,
+          brakeTorque: this.toolOpts.gearBrakeTorque,
           genLoadResist: this.toolOpts.genLoadResist,
         };
         const res = isDrag
@@ -5999,8 +6288,8 @@ class KineticLabApp {
     if (tool === 'wall') {
       this.pushUndoCheckpoint();
       const snap = this.snapEnabled;
-      const len = dist > 18 ? dist : 150;
-      const h = snap ? 25 : 22;
+      const len = dist > 18 ? dist : snap ? this._snapSizeToGrid(150) : 150;
+      const h = snap ? this._snapSizeToGrid(24) : 22;
       let cx = dist > 18 ? (start.x + pt.x) / 2 : start.x;
       let cy = dist > 18 ? (start.y + pt.y) / 2 : start.y;
       if (snap && dist <= 18) {
@@ -6016,8 +6305,8 @@ class KineticLabApp {
     if (tool === 'conveyor') {
       this.pushUndoCheckpoint();
       const snap = this.snapEnabled;
-      const len = dist > 24 ? dist : snap ? 200 : 220;
-      const h = snap ? 25 : 24;
+      const len = dist > 24 ? dist : snap ? this._snapSizeToGrid(200) : 220;
+      const h = snap ? this._snapSizeToGrid(24) : 24;
       let cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
       let cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
       if (snap && dist <= 24) {
@@ -6036,8 +6325,8 @@ class KineticLabApp {
     if (tool === 'bouncer') {
       this.pushUndoCheckpoint();
       const snap = this.snapEnabled;
-      const len = dist > 24 ? dist : snap ? 125 : 120;
-      const h = snap ? 25 : 22;
+      const len = dist > 24 ? dist : snap ? this._snapSizeToGrid(125) : 120;
+      const h = snap ? this._snapSizeToGrid(24) : 22;
       let cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
       let cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
       if (snap && dist <= 24) {
@@ -6057,8 +6346,8 @@ class KineticLabApp {
     if (tool === 'void') {
       this.pushUndoCheckpoint();
       const snap = this.snapEnabled;
-      const len = dist > 24 ? dist : snap ? 125 : 130;
-      const h = snap ? 25 : 24;
+      const len = dist > 24 ? dist : snap ? this._snapSizeToGrid(125) : 130;
+      const h = snap ? this._snapSizeToGrid(24) : 24;
       let cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
       let cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
       if (snap && dist <= 24) {
@@ -6239,7 +6528,7 @@ class KineticLabApp {
         Composite.add(world, createDomino(pt.x, pt.y));
         break;
       case 'tnt': {
-        const tntSz = this.snapEnabled && this.toolOpts.tntSize === 48 ? 50 : this.toolOpts.tntSize;
+        const tntSz = this.snapEnabled && this.toolOpts.tntSize === 48 ? this._snapSizeToGrid(48) : this.toolOpts.tntSize;
         let tx = pt.x;
         let ty = pt.y;
         if (this.snapEnabled) {
@@ -6292,10 +6581,19 @@ class KineticLabApp {
           pt.x,
           pt.y,
           this.toolOpts.carDir,
-          this.toolOpts.carSpeed,
+          this.toolOpts.carDriveMode === 'none' ? 0 : this.toolOpts.carSpeed,
           this.toolOpts.carDriveMode === 'arrows'
-            ? { keyForward: 'ArrowRight', keyReverse: 'ArrowLeft', keyBrake: 'ArrowDown' }
-            : {}
+            ? {
+                scale: this.toolOpts.carScale,
+                driveMode: 'arrows',
+                keyForward: 'ArrowRight',
+                keyReverse: 'ArrowLeft',
+                keyBrake: 'ArrowDown',
+              }
+            : {
+                scale: this.toolOpts.carScale,
+                driveMode: this.toolOpts.carDriveMode,
+              }
         );
         this._renderControlsHUD();
         break;
@@ -6504,6 +6802,7 @@ class KineticLabApp {
       mouseWorld: this.mouseWorld,
       snappedWorld: this._snapPt(this.mouseWorld),
       snapEnabled: this.snapEnabled,
+      gridStep: this.gridStep,
       thermography: this.thermography,
       thermalMode: this.toolOpts.thermalMode,
       fanMode: this.toolOpts.fanMode,
@@ -6581,7 +6880,7 @@ class KineticLabApp {
           driven?.sb?.voltage || 0,
           host?.sb?.voltage || 0
         );
-        const pinTag = (driven?.sb?.axleVoltage || 0) >= 3 ? ' · 軸ピン給電(非発熱)' : axleV >= 3 ? ' · 通電中' : '';
+        const pinTag = (driven?.sb?.axleVoltage || 0) >= 3 ? ' · 軸ピン給電' : axleV >= 3 ? ' · 通電中' : '';
         pv.textContent = `${axleV.toFixed(1)}V${pinTag}`;
       }
       return;

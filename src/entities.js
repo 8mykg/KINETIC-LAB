@@ -263,7 +263,8 @@ function initThermalField(body) {
     Math.max(0.0016, ((perim / Math.max(160, area)) * 0.13) / Math.max(0.35, baseDens * 280 * cp))
   );
 
-  // Per-body 2D local temperature grid (e.g., 200x24 iron bar -> 8x1 cells; 120x80 block -> 5x3 cells!)
+  // Per-body 2D local temperature grid (~24px physical pitch up to 18x18 = 432x432px)
+  // so large iron slabs & heavy spheres heat locally right where torched instead of diluting across huge cells!
   const skipGrid =
     sb.isBoundary ||
     kind === 'ground' ||
@@ -272,8 +273,8 @@ function initThermalField(body) {
     kind === 'ropeLink' ||
     kind === 'beltLink';
 
-  const tNx = skipGrid ? 1 : Math.max(1, Math.min(8, Math.round(w / 24)));
-  const tNy = skipGrid ? 1 : Math.max(1, Math.min(8, Math.round(h / 24)));
+  const tNx = skipGrid ? 1 : Math.max(1, Math.min(18, Math.round(w / 24)));
+  const tNy = skipGrid ? 1 : Math.max(1, Math.min(18, Math.round(h / 24)));
   const count = tNx * tNy;
   const tGrid = new Float32Array(count);
   tGrid.fill(initT);
@@ -281,6 +282,8 @@ function initThermalField(body) {
   sb.baseDensity = baseDens;
   sb.thermalMass = thermalMass;
   sb.tCellThermalMass = thermalMass / count;
+  sb.tCellW = w / tNx;
+  sb.tCellH = h / tNy;
   sb.surfaceCoolRate = surfaceCoolRate;
   sb.tNx = tNx;
   sb.tNy = tNy;
@@ -1280,6 +1283,8 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
     teeth: geom.teeth,
     motorRadPerSec: effectiveMotor,
     motorTorque: Math.max(0.1, Math.min(5.0, opts.motorTorque ?? 1.0)),
+    separateBrakeTorque: Boolean(opts.separateBrakeTorque),
+    brakeTorque: Math.max(0.1, Math.min(5.0, opts.brakeTorque ?? 1.0)),
     electricControlled: Boolean(opts.electricControlled),
     keyForward: opts.keyForward || '',
     keyReverse: opts.keyReverse || '',
@@ -2096,21 +2101,32 @@ export function createRagdoll(world, x, y, scale = 1.0) {
 }
 
 export function createCar(world, x, y, direction = 1, motorSpeed = 14, opts = {}) {
+  const scale = Math.max(0.7, Math.min(2.5, Number(opts.scale) || 1.5));
+  const nonDriving = opts.driveMode === 'none';
+  const cw = Math.round(96 * scale);
+  const ch = Math.round(26 * scale);
+  const wheelR = Math.round(18 * scale);
+  const axleX = Math.round(32 * scale);
+  const chassisOffY = Math.round(10 * scale);
+  const wheelOffY = Math.round(10 * scale);
+  const suspY = Math.round(12 * scale);
+  const chamferR = Math.max(5, Math.round(8 * scale));
+
   const group = Body.nextGroup(true);
-  const chassis = tagBody(Bodies.rectangle(x, y - 10, 96, 26, {
+  const chassis = tagBody(Bodies.rectangle(x, y - chassisOffY, cw, ch, {
     collisionFilter: { group },
     density: 0.0022,
     friction: 0.4,
     restitution: 0.15,
-    chamfer: { radius: 8 },
+    chamfer: { radius: chamferR },
   }), {
     kind: 'carBody',
-    label: '車両シャーシ',
+    label: nonDriving ? '車両シャーシ (非走行)' : '車両シャーシ',
     material: 'metal',
-    w: 96,
-    h: 26,
-    color: '#f97316',
-    accent: '#ffedd5',
+    w: cw,
+    h: ch,
+    color: nonDriving ? '#64748b' : '#f97316',
+    accent: nonDriving ? '#e2e8f0' : '#ffedd5',
   });
 
   const wheelOpts = {
@@ -2119,16 +2135,20 @@ export function createCar(world, x, y, direction = 1, motorSpeed = 14, opts = {}
     friction: 0.95,
     restitution: 0.25,
   };
-  const keyForward = opts.keyForward || '';
-  const keyReverse = opts.keyReverse || '';
-  const keyBrake = opts.keyBrake || '';
-  const driveSpeed = keyForward || keyReverse ? Math.abs(motorSpeed) : motorSpeed * direction;
+  const keyForward = nonDriving ? '' : opts.keyForward || '';
+  const keyReverse = nonDriving ? '' : opts.keyReverse || '';
+  const keyBrake = nonDriving ? '' : opts.keyBrake || '';
+  const driveSpeed = nonDriving
+    ? 0
+    : keyForward || keyReverse
+    ? Math.abs(motorSpeed)
+    : motorSpeed * direction;
 
-  const wheelL = tagBody(Bodies.circle(x - 32, y + 10, 18, wheelOpts, circleSides(18)), {
+  const wheelL = tagBody(Bodies.circle(x - axleX, y + wheelOffY, wheelR, wheelOpts, circleSides(wheelR)), {
     kind: 'wheel',
-    label: '駆動輪',
+    label: nonDriving ? 'フリー車輪' : '駆動輪',
     material: 'rubber',
-    radius: 18,
+    radius: wheelR,
     motorRadPerSec: driveSpeed,
     keyForward,
     keyReverse,
@@ -2136,11 +2156,11 @@ export function createCar(world, x, y, direction = 1, motorSpeed = 14, opts = {}
     color: '#1e293b',
     accent: '#94a3b8',
   });
-  const wheelR = tagBody(Bodies.circle(x + 32, y + 10, 18, wheelOpts, circleSides(18)), {
+  const wheelRBody = tagBody(Bodies.circle(x + axleX, y + wheelOffY, wheelR, wheelOpts, circleSides(wheelR)), {
     kind: 'wheel',
-    label: '駆動輪',
+    label: nonDriving ? 'フリー車輪' : '駆動輪',
     material: 'rubber',
-    radius: 18,
+    radius: wheelR,
     motorRadPerSec: driveSpeed,
     keyForward,
     keyReverse,
@@ -2151,7 +2171,7 @@ export function createCar(world, x, y, direction = 1, motorSpeed = 14, opts = {}
 
   const axelL = Constraint.create({
     bodyA: chassis,
-    pointA: { x: -32, y: 12 },
+    pointA: { x: -axleX, y: suspY },
     bodyB: wheelL,
     pointB: { x: 0, y: 0 },
     stiffness: 0.35,
@@ -2162,8 +2182,8 @@ export function createCar(world, x, y, direction = 1, motorSpeed = 14, opts = {}
 
   const axelR = Constraint.create({
     bodyA: chassis,
-    pointA: { x: 32, y: 12 },
-    bodyB: wheelR,
+    pointA: { x: axleX, y: suspY },
+    bodyB: wheelRBody,
     pointB: { x: 0, y: 0 },
     stiffness: 0.35,
     damping: 0.15,
@@ -2171,11 +2191,12 @@ export function createCar(world, x, y, direction = 1, motorSpeed = 14, opts = {}
   });
   axelR.sb = { kind: 'suspension' };
 
-  const carBodies = [chassis, wheelL, wheelR];
+  const carBodies = [chassis, wheelL, wheelRBody];
   const gid = genGroupId();
+  const gName = nonDriving ? '車両 (非走行)' : '駆動車両';
   for (const b of carBodies) {
     b.sb.groupId = gid;
-    b.sb.groupName = '駆動車両';
+    b.sb.groupName = gName;
   }
   Composite.add(world, [...carBodies, axelL, axelR]);
   return { bodies: carBodies, constraints: [axelL, axelR] };
@@ -2734,6 +2755,9 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
       break;
     case 'gear':
       return createGear(world, x, y, sb.radius, sb.teeth, sb.motorRadPerSec, {
+        motorTorque: sb.motorTorque,
+        separateBrakeTorque: sb.separateBrakeTorque,
+        brakeTorque: sb.brakeTorque,
         keyForward: sb.keyForward,
         keyReverse: sb.keyReverse,
         keyBrake: sb.keyBrake,

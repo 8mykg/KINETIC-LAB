@@ -598,11 +598,20 @@ export class SandboxSimulation {
           };
 
           if (sb.motorBrake || keyBraking) {
-            const brakeGain = Math.min(0.94, 0.28 * Math.max(0.5, torque));
-            Body.setAngularVelocity(
-              body,
-              body.angularVelocity + (hostOmega - body.angularVelocity) * brakeGain
-            );
+            if (sb.separateBrakeTorque) {
+              const bTorque = Math.max(0.1, Math.min(5.0, sb.brakeTorque ?? 1.0));
+              const brakeGain = Math.min(0.98, 0.03 + 0.25 * bTorque);
+              const maxBrakeDelta = (0.065 * bTorque) / inertiaLoad;
+              const rawDelta = (hostOmega - body.angularVelocity) * brakeGain;
+              const clamped = Math.max(-maxBrakeDelta, Math.min(maxBrakeDelta, rawDelta));
+              Body.setAngularVelocity(body, body.angularVelocity + clamped);
+            } else {
+              const brakeGain = Math.min(0.94, 0.28 * Math.max(0.5, torque));
+              Body.setAngularVelocity(
+                body,
+                body.angularVelocity + (hostOmega - body.angularVelocity) * brakeGain
+              );
+            }
           } else if (elecScale > 0 && (sb.keyForward || sb.keyReverse)) {
             const fwd = sb.keyForward && this.activeKeys.has(sb.keyForward);
             const rev = sb.keyReverse && this.activeKeys.has(sb.keyReverse);
@@ -1132,7 +1141,10 @@ export class SandboxSimulation {
       }
       // Intense focused laser heating right at hitPoint (can heat metal past 1280°C to melt!)
       if (!hitBody.sb.isBoundary && hitBody.sb.tGrid) {
-        addHeatAtWorld(hitBody, hitPoint.x, hitPoint.y, 1650 * dt, -220, 1620);
+        const cw = hitBody.sb.tCellW || 24;
+        const ch = hitBody.sb.tCellH || 24;
+        const megaSpotScale = Math.min(2.8, Math.max(1.0, Math.sqrt((cw * ch) / 576)));
+        addHeatAtWorld(hitBody, hitPoint.x, hitPoint.y, 1650 * megaSpotScale * dt, -220, 1620);
       }
       if (hitBody.sb.explosive) {
         this.igniteExplosive(hitBody, 0.06);
@@ -1159,21 +1171,33 @@ export class SandboxSimulation {
 
     if (len > 1) {
       const buf = sb.tBuf;
-      const alpha = Math.min(
-        0.22,
-        ((sb.conductivity || 0.2) * 4.2 * dt) / Math.max(0.5, sb.specificHeat || 1.0)
-      );
+      // Physical anisotropic 2D Fourier heat diffusion scaled by (24px / cellW)^2 & (24px / cellH)^2
+      // with strict 2D explicit CFL stability clamp (alphaX + alphaY <= 0.42 < 0.50).
+      // Keeps physical thermal diffusion speed (px^2/s) invariant regardless of block dimensions!
+      const cellW = sb.tCellW || Math.max(12, (sb.w || (sb.radius ? sb.radius * 2 : 40)) / nx);
+      const cellH = sb.tCellH || Math.max(12, (sb.h || (sb.radius ? sb.radius * 2 : 40)) / ny);
+      const baseAlpha = ((sb.conductivity || 0.2) * 3.8 * dt) / Math.max(0.5, sb.specificHeat || 1.0);
+      const rx = 24 / Math.max(14, cellW);
+      const ry = 24 / Math.max(14, cellH);
+      const rawAx = Math.min(0.22, baseAlpha * Math.min(1.8, rx * rx));
+      const rawAy = Math.min(0.22, baseAlpha * Math.min(1.8, ry * ry));
+      const sumA = rawAx + rawAy;
+      const cfl = sumA > 0.42 ? 0.42 / sumA : 1.0;
+      const alphaX = rawAx * cfl;
+      const alphaY = rawAy * cfl;
+
       for (let y = 0; y < ny; y++) {
         const row = y * nx;
         for (let x = 0; x < nx; x++) {
           const i = row + x;
           const c = g[i];
-          let diff = 0;
-          if (x > 0) diff += g[i - 1] - c;
-          if (x < nx - 1) diff += g[i + 1] - c;
-          if (y > 0) diff += g[i - nx] - c;
-          if (y < ny - 1) diff += g[i + nx] - c;
-          buf[i] = c + diff * alpha;
+          let diffX = 0;
+          let diffY = 0;
+          if (x > 0) diffX += g[i - 1] - c;
+          if (x < nx - 1) diffX += g[i + 1] - c;
+          if (y > 0) diffY += g[i - nx] - c;
+          if (y < ny - 1) diffY += g[i + nx] - c;
+          buf[i] = c + diffX * alphaX + diffY * alphaY;
         }
       }
       g.set(buf);
@@ -1512,6 +1536,11 @@ export class SandboxSimulation {
       const ny = sb.tNy || 1;
       const g = sb.tGrid;
       const cellMass = sb.tCellThermalMass || sb.thermalMass || 2.5;
+      const cellW = sb.tCellW || Math.max(12, (sb.w || (sb.radius ? sb.radius * 2 : 40)) / nx);
+      const cellH = sb.tCellH || Math.max(12, (sb.h || (sb.radius ? sb.radius * 2 : 40)) / ny);
+      const cellPad = Math.min(28, Math.max(14, Math.max(cellW, cellH) * 0.45));
+      // Physical flame footprint coupling: coarser cells on giant slabs intercept proportionally more flame area
+      const areaCouple = Math.min(3.6, Math.max(0.75, (cellW * cellH) / 576));
 
       for (let cy = 0; cy < ny; cy++) {
         for (let cx = 0; cx < nx; cx++) {
@@ -1520,18 +1549,17 @@ export class SandboxSimulation {
           const dx = pt.x - originX;
           const dy = pt.y - originY;
           const along = dx * dirX + dy * dirY;
-          if (along < -14 || along > range + 14) continue;
+          if (along < -cellPad || along > range + cellPad) continue;
           const perp = Math.abs(dx * -dirY + dy * dirX);
-          const allowedHalf = coneHalf * (0.4 + 0.6 * Math.max(0, along) / range) + 14;
+          const allowedHalf = coneHalf * (0.4 + 0.6 * Math.max(0, along) / range) + cellPad;
           if (perp > allowedHalf) continue;
 
           const falloff = Math.max(0.18, 1 - Math.max(0, along) / (range + 16));
           const cur = g[idx];
+          const dT = (heatPowerJPerSec * areaCouple * falloff) / Math.max(0.8, cellMass);
           if (isCooling) {
-            const dT = (heatPowerJPerSec * falloff) / Math.max(0.8, cellMass);
             g[idx] = Math.max(clampLimit, cur - dT);
           } else {
-            const dT = (heatPowerJPerSec * falloff) / Math.max(0.8, cellMass);
             g[idx] = Math.min(clampLimit, cur + dT);
           }
         }

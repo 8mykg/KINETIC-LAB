@@ -89,6 +89,8 @@ const SERIALIZABLE_SB_KEYS = [
   'blastImpulse',
   'motorRadPerSec',
   'motorTorque',
+  'separateBrakeTorque',
+  'brakeTorque',
   'motorBrake',
   'conveyorSpeed',
   'beltOffset',

@@ -118,7 +118,7 @@ export class SandboxRenderer {
     ctx.scale(this.camera.zoom, this.camera.zoom);
     ctx.translate(-this.camera.x, -this.camera.y);
 
-    this._drawGrid(ctx, width, height, uiState?.snapEnabled);
+    this._drawGrid(ctx, width, height, uiState?.snapEnabled, uiState?.gridStep);
     this._drawGroundBackdrop(ctx, width, height);
     this.vfx.drawBackdrop(ctx);
 
@@ -202,7 +202,7 @@ export class SandboxRenderer {
     ctx.restore();
   }
 
-  _drawGrid(ctx, viewW, viewH, snapEnabled) {
+  _drawGrid(ctx, viewW, viewH, snapEnabled, gridStep = 25) {
     const z = this.camera.zoom;
     const left = this.camera.x - viewW / (2 * z) - 100;
     const right = this.camera.x + viewW / (2 * z) + 100;
@@ -215,25 +215,31 @@ export class SandboxRenderer {
     const gridBottom = Math.min(bottom, floorY);
     if (gridBottom < top) return;
 
-    const minor = snapEnabled ? 25 : 50;
-    const major = 200;
+    const step = Math.max(5, Math.min(100, Number(gridStep) || 25));
+    const minor = snapEnabled ? step : 50;
+    const major = snapEnabled ? (step <= 15 ? step * 5 : step * 4) : 200;
+
+    // Avoid overdrawing sub-pixel lines when zoomed far out on a fine 5px/10px grid
+    const showMinor = minor * z >= 4.5;
+    if (showMinor) {
+      ctx.lineWidth = 1 / z;
+      ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.095)' : 'rgba(148, 163, 184, 0.055)';
+      ctx.beginPath();
+      for (let x = Math.floor(left / minor) * minor; x <= right; x += minor) {
+        ctx.moveTo(x, top);
+        ctx.lineTo(x, gridBottom);
+      }
+      const kMinMinor = Math.max(0, Math.floor((floorY - gridBottom) / minor));
+      const kMaxMinor = Math.ceil((floorY - top) / minor);
+      for (let k = kMinMinor; k <= kMaxMinor; k++) {
+        const y = floorY - k * minor;
+        ctx.moveTo(left, y);
+        ctx.lineTo(right, y);
+      }
+      ctx.stroke();
+    }
 
     ctx.lineWidth = 1 / z;
-    ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.095)' : 'rgba(148, 163, 184, 0.055)';
-    ctx.beginPath();
-    for (let x = Math.floor(left / minor) * minor; x <= right; x += minor) {
-      ctx.moveTo(x, top);
-      ctx.lineTo(x, gridBottom);
-    }
-    const kMinMinor = Math.max(0, Math.floor((floorY - gridBottom) / minor));
-    const kMaxMinor = Math.ceil((floorY - top) / minor);
-    for (let k = kMinMinor; k <= kMaxMinor; k++) {
-      const y = floorY - k * minor;
-      ctx.moveTo(left, y);
-      ctx.lineTo(right, y);
-    }
-    ctx.stroke();
-
     ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.19)' : 'rgba(148, 163, 184, 0.135)';
     ctx.beginPath();
     for (let x = Math.floor(left / major) * major; x <= right; x += major) {
@@ -671,19 +677,21 @@ export class SandboxRenderer {
       ctx.save();
       traceShape(0);
       ctx.clip();
-      if (!g || g.length === 1) {
+      if (!g || g.length === 1 || (sb.maxTemp ?? 20) - (sb.minTemp ?? 20) < 6) {
         ctx.fillStyle = tempToThermoColor(sb.temp ?? 20, 0.86);
         ctx.fillRect(-w / 2 - 1, -h / 2 - 1, w + 2, h + 2);
       } else {
-        // Fill base with average temp, then blend smooth per-cell thermal patches for a continuous gradient!
-        ctx.fillStyle = tempToThermoColor(sb.temp ?? 20, 0.85);
+        // Fill base with cooler side temp, then blend smooth radial thermal patches ONLY on differing cells!
+        const baseT = sb.minTemp ?? sb.temp ?? 20;
+        ctx.fillStyle = tempToThermoColor(baseT, 0.85);
         ctx.fillRect(-w / 2 - 1, -h / 2 - 1, w + 2, h + 2);
-        const rad = Math.max(cw, ch) * 0.92;
+        const rad = Math.max(cw, ch) * 0.96;
         for (let cy = 0; cy < ny; cy++) {
           const py = -h / 2 + (cy + 0.5) * ch;
           for (let cx = 0; cx < nx; cx++) {
-            const px = -w / 2 + (cx + 0.5) * cw;
             const t = g[cy * nx + cx];
+            if (Math.abs(t - baseT) < 6) continue;
+            const px = -w / 2 + (cx + 0.5) * cw;
             const grad = ctx.createRadialGradient(px, py, rad * 0.12, px, py, rad);
             grad.addColorStop(0, tempToThermoColor(t, 0.92));
             grad.addColorStop(1, tempToThermoColor(t, 0));
@@ -1591,33 +1599,40 @@ export class SandboxRenderer {
 
   _drawCarBody(ctx, sb) {
     const { w, h } = sb;
-    ctx.fillStyle = '#ea580c';
+    const isNeutral = sb.color === '#64748b';
+    const cabH = Math.max(12, h * 0.54);
+    const winPad = Math.max(2.5, h * 0.12);
+    const cornerR = Math.max(6, Math.round(h * 0.3));
+    const headW = Math.max(5, Math.round(w * 0.055));
+    const headH = Math.max(6, Math.round(h * 0.27));
+
+    ctx.fillStyle = isNeutral ? '#475569' : '#ea580c';
     ctx.beginPath();
     ctx.moveTo(-w * 0.25, -h / 2);
-    ctx.lineTo(-w * 0.12, -h / 2 - 14);
-    ctx.lineTo(w * 0.2, -h / 2 - 14);
+    ctx.lineTo(-w * 0.12, -h / 2 - cabH);
+    ctx.lineTo(w * 0.2, -h / 2 - cabH);
     ctx.lineTo(w * 0.34, -h / 2);
     ctx.closePath();
     ctx.fill();
 
     ctx.fillStyle = '#bae6fd';
     ctx.beginPath();
-    ctx.moveTo(0, -h / 2 - 11);
-    ctx.lineTo(w * 0.17, -h / 2 - 11);
+    ctx.moveTo(0, -h / 2 - cabH + winPad);
+    ctx.lineTo(w * 0.17, -h / 2 - cabH + winPad);
     ctx.lineTo(w * 0.28, -h / 2 - 1);
     ctx.lineTo(0, -h / 2 - 1);
     ctx.closePath();
     ctx.fill();
 
-    this._roundRect(ctx, -w / 2, -h / 2, w, h, 8);
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, cornerR);
     ctx.fillStyle = sb.color;
     ctx.fill();
-    ctx.strokeStyle = '#ffedd5';
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = sb.accent || '#ffedd5';
+    ctx.lineWidth = 1.6;
     ctx.stroke();
 
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(w / 2 - 5, -h / 2 + 4, 5, 7);
+    ctx.fillStyle = isNeutral ? '#cbd5e1' : '#fef08a';
+    ctx.fillRect(w / 2 - headW, -h / 2 + Math.max(3, h * 0.15), headW, headH);
   }
 
   _drawWheel(ctx, sb) {
@@ -2818,7 +2833,7 @@ export class SandboxRenderer {
       ctx.moveTo(gs.pt.x, gs.pt.y - 9);
       ctx.lineTo(gs.pt.x, gs.pt.y + 9);
       ctx.stroke();
-      this._drawDimensionTag(ctx, gs.pt.x, gs.pt.y - 16, '発電機ど真ん中にスナップ');
+      this._drawDimensionTag(ctx, gs.pt.x, gs.pt.y - 16, '発電機の真ん中にスナップ');
       ctx.restore();
     }
 
@@ -2837,7 +2852,7 @@ export class SandboxRenderer {
       ctx.beginPath();
       ctx.arc(ps.pt.x, ps.pt.y, 9, 0, Math.PI * 2);
       ctx.fill();
-      this._drawDimensionTag(ctx, ps.pt.x, ps.pt.y - 14, '軸ピン端子にスナップ (非発熱給電)');
+      this._drawDimensionTag(ctx, ps.pt.x, ps.pt.y - 14, '軸ピン端子にスナップ (給電)');
       ctx.restore();
     }
 
@@ -2931,7 +2946,7 @@ export class SandboxRenderer {
         ctx.arc(start.x, start.y, 4.5, 0, Math.PI * 2);
         ctx.arc(end.x, end.y, 4.5, 0, Math.PI * 2);
         ctx.fill();
-        const pinTag = uiState.wireDragPinTag ? ' · 軸ピン非発熱給電' : '';
+        const pinTag = uiState.wireDragPinTag ? ' · 軸ピン給電' : '';
         this._drawDimensionTag(ctx, mx, my - 6, `導線接続 L=${Math.round(dist)}${pinTag}`);
       } else if (tool === 'noCollide') {
         const isUnlink = Boolean(uiState.noCollideUnlinkPreview);
