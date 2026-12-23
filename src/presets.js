@@ -229,7 +229,7 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null, electr
     if (water) {
       for (let row = 0; row < 3; row++) {
         for (let col = 0; col < 7; col++) {
-          water.spawnDrop(tx - 42 + col * 14 + (row % 2) * 5, floorY - 18 - row * 14, 0, 0, 7);
+          water.spawnDrop(tx - 42 + col * 14 + (row % 2) * 5, floorY - 18 - row * 14, 0, 0, 6);
         }
       }
     }
@@ -293,7 +293,7 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null, electr
     if (water) {
       for (let row = 0; row < 4; row++) {
         for (let col = 0; col < 10; col++) {
-          water.spawnDrop(rx - 68 + col * 15 + (row % 2) * 6, floorY - 18 - row * 14, 0, 0, 7);
+          water.spawnDrop(rx - 68 + col * 15 + (row % 2) * 6, floorY - 18 - row * 14, 0, 0, 6);
         }
       }
     }

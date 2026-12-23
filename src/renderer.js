@@ -163,9 +163,10 @@ export class SandboxRenderer {
       this._drawConstraint(ctx, c, uiState);
     }
 
-    // Electrical conductive wires (draped glowing Bezier cables with animated current pulses!)
+    // Electrical conductive wires & live high-voltage plasma arc discharges!
     if (this.sim.electric) {
       this._drawElectricWires(ctx, this.sim.electric, uiState);
+      this._drawElectricArcs(ctx, this.sim.electric);
     }
 
     // Individual pair no-collide links: completely INVISIBLE during normal play,
@@ -1328,66 +1329,75 @@ export class SandboxRenderer {
 
   _drawThruster(ctx, sb) {
     const { w, h, isFiring } = sb;
+    const tScale = sb.thrusterScale || 1.0;
 
-    // Flickering multi-layer jet exhaust cone when firing!
+    // Flickering multi-layer jet exhaust cone when firing (scales cleanly with thruster size!)
     if (isFiring) {
       const flicker = 0.85 + Math.sin(this.time * 68) * 0.18 + Math.random() * 0.16;
-      const flameLen = (24 + (sb.thrust || 900) * 0.024) * flicker;
+      const flameLen = (24 + (sb.thrust || 900) * 0.024) * Math.max(0.65, tScale * 0.85) * flicker;
+      const nozOff = w / 2 + 4 * tScale;
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
 
       // Outer orange-red plume
-      const grad = ctx.createLinearGradient(-w / 2 - 4, 0, -w / 2 - 4 - flameLen, 0);
+      const grad = ctx.createLinearGradient(-nozOff, 0, -nozOff - flameLen, 0);
       grad.addColorStop(0, 'rgba(255, 245, 200, 0.95)');
       grad.addColorStop(0.35, 'rgba(251, 146, 60, 0.85)');
       grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.moveTo(-w / 2 - 4, -h * 0.36);
-      ctx.lineTo(-w / 2 - 4 - flameLen, 0);
-      ctx.lineTo(-w / 2 - 4, h * 0.36);
+      ctx.moveTo(-nozOff, -h * 0.38);
+      ctx.lineTo(-nozOff - flameLen, 0);
+      ctx.lineTo(-nozOff, h * 0.38);
       ctx.closePath();
       ctx.fill();
 
       // Inner white-hot shock diamond core
       ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
       ctx.beginPath();
-      ctx.moveTo(-w / 2 - 4, -h * 0.18);
-      ctx.lineTo(-w / 2 - 4 - flameLen * 0.48, 0);
-      ctx.lineTo(-w / 2 - 4, h * 0.18);
+      ctx.moveTo(-nozOff, -h * 0.18);
+      ctx.lineTo(-nozOff - flameLen * 0.48, 0);
+      ctx.lineTo(-nozOff, h * 0.18);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
     }
 
     // Rear bell nozzle (exhaust side = -x)
+    const bellOut = 6 * tScale;
+    const bellIn = 4 * tScale;
     ctx.fillStyle = '#1e293b';
     ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = Math.max(1.2, 1.5 * Math.min(1.5, tScale));
     ctx.beginPath();
-    ctx.moveTo(-w / 2 + 4, -h * 0.3);
-    ctx.lineTo(-w / 2 - 6, -h * 0.48);
-    ctx.lineTo(-w / 2 - 6, h * 0.48);
-    ctx.lineTo(-w / 2 + 4, h * 0.3);
+    ctx.moveTo(-w / 2 + bellIn, -h * 0.3);
+    ctx.lineTo(-w / 2 - bellOut, -h * 0.48);
+    ctx.lineTo(-w / 2 - bellOut, h * 0.48);
+    ctx.lineTo(-w / 2 + bellIn, h * 0.3);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
     // Main thruster casing
-    this._roundRect(ctx, -w / 2 + 3, -h / 2, w - 3, h, 5);
+    this._roundRect(ctx, -w / 2 + 3 * tScale, -h / 2, w - 3 * tScale, h, Math.max(3, 5 * tScale));
     const bodyGrad = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
     bodyGrad.addColorStop(0, '#64748b');
     bodyGrad.addColorStop(0.5, '#334155');
     bodyGrad.addColorStop(1, '#1e293b');
     ctx.fillStyle = bodyGrad;
     ctx.fill();
-    ctx.strokeStyle = isFiring ? '#fb923c' : '#94a3b8';
+    ctx.strokeStyle = isFiring ? '#fb923c' : sb.selfHeat ? '#f97316' : '#94a3b8';
     ctx.lineWidth = 1.6;
     ctx.stroke();
 
-    // Accent heat band
-    ctx.fillStyle = isFiring ? '#f97316' : '#ea580c';
-    ctx.fillRect(-w / 2 + 8, -h / 2 + 2, 7, h - 4);
+    // Accent heat band (glows brighter when selfHeat is enabled!)
+    ctx.fillStyle = sb.selfHeat ? (isFiring ? '#fde047' : '#fb923c') : isFiring ? '#f97316' : '#ea580c';
+    ctx.fillRect(-w / 2 + 8 * tScale, -h / 2 + 2, Math.max(4, 7 * tScale), h - 4);
+    if (sb.selfHeat) {
+      // Subtle glowing thermal core strip indicating active self-heating chamber
+      ctx.fillStyle = isFiring ? 'rgba(255, 237, 213, 0.85)' : 'rgba(251, 146, 60, 0.45)';
+      ctx.fillRect(-w * 0.05, -h * 0.16, w * 0.32, h * 0.32);
+    }
 
     // Forward thrust chevron arrow (+x)
     ctx.strokeStyle = '#f8fafc';
@@ -2340,6 +2350,105 @@ export class SandboxRenderer {
     ctx.restore();
   }
 
+  // Live continuous high-voltage plasma arc discharges across air gaps (Tesla coils / spark gaps / arc welding!)
+  _drawElectricArcs(ctx, electric) {
+    const arcs = electric?.activeArcs;
+    if (!arcs || arcs.length === 0) return;
+    const fx = this.vfx?.fxLevel || 'normal';
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < arcs.length; i++) {
+      const a = arcs[i];
+      const dx = a.x2 - a.x1;
+      const dy = a.y2 - a.y1;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 2) continue;
+      const nx = -dy / dist;
+      const ny = dx / dist;
+      const segs = Math.max(4, Math.min(12, Math.round(dist / 13)));
+      const jitter = Math.min(15, Math.max(3, dist * 0.14));
+      const pts = [{ x: a.x1, y: a.y1 }];
+      for (let s = 1; s < segs; s++) {
+        const t = s / segs;
+        const env = Math.sin(t * Math.PI);
+        const off = (Math.random() - 0.5) * 2 * jitter * env;
+        pts.push({
+          x: a.x1 + dx * t + nx * off,
+          y: a.y1 + dy * t + ny * off,
+        });
+      }
+      pts.push({ x: a.x2, y: a.y2 });
+
+      const hiV = a.voltage >= 48;
+      const outerCol = hiV ? '#a855f7' : '#38bdf8';
+      const midCol = hiV ? '#7dd3fc' : '#bae6fd';
+
+      // Outer luminous plasma halo
+      if (fx !== 'minimal') {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = outerCol;
+        ctx.globalAlpha = fx === 'low' ? 0.34 : 0.56;
+        ctx.lineWidth = (hiV ? 8.5 : 6.2) * (fx === 'low' ? 0.75 : 1);
+        if (fx === 'normal') {
+          ctx.shadowColor = outerCol;
+          ctx.shadowBlur = hiV ? 16 : 11;
+        }
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+        ctx.stroke();
+
+        // Electrode strike plasma hotspots
+        for (const ep of [pts[0], pts[pts.length - 1]]) {
+          const r = hiV ? 11 : 7.5;
+          const grad = ctx.createRadialGradient(ep.x, ep.y, 1, ep.x, ep.y, r);
+          grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+          grad.addColorStop(0.45, hiV ? 'rgba(192, 132, 252, 0.7)' : 'rgba(56, 189, 248, 0.7)');
+          grad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(ep.x, ep.y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Main jagged cyan bolt + white-hot core
+      ctx.strokeStyle = midCol;
+      ctx.lineWidth = hiV ? 3.0 : 2.3;
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = hiV ? 1.45 : 1.1;
+      ctx.stroke();
+
+      // Secondary flickering micro-branch on high-voltage arcs (>= 48V, normal fx)
+      if (hiV && fx === 'normal' && pts.length >= 4 && Math.random() < 0.7) {
+        const bi = 1 + Math.floor(Math.random() * (pts.length - 2));
+        const bp = pts[bi];
+        const bAng = Math.atan2(dy, dx) + (Math.random() > 0.5 ? 1 : -1) * (0.45 + Math.random() * 0.5);
+        const bLen = Math.min(26, dist * 0.3);
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.78)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(bp.x, bp.y);
+        ctx.lineTo(bp.x + Math.cos(bAng) * bLen * 0.55, bp.y + Math.sin(bAng) * bLen * 0.55);
+        ctx.lineTo(
+          bp.x + Math.cos(bAng + (Math.random() - 0.5) * 0.5) * bLen,
+          bp.y + Math.sin(bAng + (Math.random() - 0.5) * 0.5) * bLen
+        );
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
   _drawNoCollideLinks(ctx, bodies, uiState) {
     const showAll = uiState?.tool === 'noCollide';
     const sel = uiState?.selectedBodies;
@@ -2683,6 +2792,33 @@ export class SandboxRenderer {
       ctx.moveTo(s.x, s.y - 6);
       ctx.lineTo(s.x, s.y + 6);
       ctx.stroke();
+      ctx.restore();
+    }
+
+    // Generator center terminal snap guide when hovering a Generator with the Wire tool!
+    if (uiState.wireGenSnap) {
+      const gs = uiState.wireGenSnap;
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(gs.pt.x, gs.pt.y, 14, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
+      ctx.beginPath();
+      ctx.arc(gs.pt.x, gs.pt.y, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(gs.pt.x - 9, gs.pt.y);
+      ctx.lineTo(gs.pt.x + 9, gs.pt.y);
+      ctx.moveTo(gs.pt.x, gs.pt.y - 9);
+      ctx.lineTo(gs.pt.x, gs.pt.y + 9);
+      ctx.stroke();
+      this._drawDimensionTag(ctx, gs.pt.x, gs.pt.y - 16, '発電機ど真ん中にスナップ');
       ctx.restore();
     }
 
@@ -3089,6 +3225,21 @@ export class SandboxRenderer {
           ctx.lineWidth = 2;
           ctx.fillRect(-17, -halfFw, 34, fw);
           ctx.strokeRect(-17, -halfFw, 34, fw);
+          ctx.restore();
+        }
+
+        if (tool === 'thruster') {
+          const ts = uiState.thrusterScale || 1.0;
+          const tw = 42 * ts;
+          const th = 24 * ts;
+          ctx.save();
+          ctx.translate(start.x, start.y);
+          ctx.rotate(angle);
+          ctx.fillStyle = 'rgba(51, 65, 85, 0.72)';
+          ctx.strokeStyle = '#fb923c';
+          ctx.lineWidth = 1.8;
+          ctx.fillRect(-tw / 2, -th / 2, tw, th);
+          ctx.strokeRect(-tw / 2, -th / 2, tw, th);
           ctx.restore();
         }
 

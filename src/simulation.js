@@ -621,7 +621,7 @@ export class SandboxSimulation {
         }
       }
 
-      // Rocket Thruster propulsion!
+      // Rocket Thruster propulsion & optional self-heating!
       if (sb.kind === 'thruster') {
         const elecPower = (sb.voltage || 0) >= 3.0;
         const firing = sb.electricControlled
@@ -630,28 +630,50 @@ export class SandboxSimulation {
           ? this.activeKeys.has(sb.keyActivate)
           : Boolean(sb.alwaysOn);
         sb.isFiring = firing;
-        if (firing && !body.isStatic) {
+        if (firing) {
           const dirX = Math.cos(body.angle);
           const dirY = Math.sin(body.angle);
           const thrustMag = sb.thrust ?? 900;
-          // Apply physical force at thruster center -> accelerates attached bodies AND applies realistic torque!
-          const forceScale = thrustMag * 0.000015;
-          Body.applyForce(body, body.position, {
-            x: dirX * forceScale,
-            y: dirY * forceScale,
-          });
-          // Visual exhaust flame & jet sound
-          const nozX = body.position.x - dirX * (sb.w * 0.5 + 4);
-          const nozY = body.position.y - dirY * (sb.w * 0.5 + 4);
+          const tScale = sb.thrusterScale || 1.0;
+          if (!body.isStatic) {
+            // Apply physical force at thruster center -> accelerates attached bodies AND applies realistic torque!
+            const forceScale = thrustMag * 0.000015;
+            Body.applyForce(body, body.position, {
+              x: dirX * forceScale,
+              y: dirY * forceScale,
+            });
+          }
+          // Visual exhaust flame & jet sound (scaled proportionally with thruster size!)
+          const nozX = body.position.x - dirX * (sb.w * 0.5 + 4 * tScale);
+          const nozY = body.position.y - dirY * (sb.w * 0.5 + 4 * tScale);
           if (Math.random() < 0.7) {
-            this.vfx.spawnThrusterExhaust(nozX, nozY, dirX, dirY, thrustMag / 900);
+            this.vfx.spawnThrusterExhaust(nozX, nozY, dirX, dirY, (thrustMag / 900) * Math.sqrt(tScale));
           }
           this.sound.playThrusterTick(thrustMag / 900, nozX, nozY);
+          // Optional rocket-chamber self-heating (heats thruster body itself -> glows red, heats bolted parts & water!)
+          if (sb.selfHeat && sb.tGrid) {
+            const heatRatio = Math.max(0.35, thrustMag / 1000);
+            const chamberCap = Math.min(1380, 420 + heatRatio * 390);
+            const heatJ = 720 * heatRatio * Math.max(0.7, tScale) * dt;
+            addHeatAtWorld(body, body.position.x, body.position.y, heatJ, -220, chamberCap);
+          }
           // Jet wash gently pushes nearby water behind the nozzle & heats close objects
           if (this.water && this.water.count > 0) {
             this._applyJetWashToWater(nozX, nozY, -dirX, -dirY, thrustMag);
           }
-          this._applyConeThermal(body, bodies, nozX, nozY, -dirX, -dirY, 110, 34, 240 * dt, 650, false);
+          this._applyConeThermal(
+            body,
+            bodies,
+            nozX,
+            nozY,
+            -dirX,
+            -dirY,
+            110 * Math.max(0.75, tScale),
+            34 * Math.max(0.75, tScale),
+            240 * dt,
+            650,
+            false
+          );
         }
       }
 

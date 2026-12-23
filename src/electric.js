@@ -73,7 +73,61 @@ function snapWireLocalPort(body, localPt) {
     const isIn = localPt.x <= 0;
     return { local: { x: isIn ? -hw + 5 : hw - 5, y: 0 }, port: isIn ? 'in' : 'out' };
   }
+  if (body?.sb?.kind === 'battery' && body.sb.powerMode === 'generator') {
+    // Always anchor wire dead-center on spinning generators so leads never whip around!
+    return { local: { x: 0, y: 0 }, port: 'any' };
+  }
   return { local: localPt, port: 'any' };
+}
+
+// Exact closest point on a rigid body's outer surface to world point refPt (for true edge-to-edge arc gaps)
+function closestPointOnBody(body, refPt) {
+  const sb = body.sb;
+  if (sb?.radius && sb.kind !== 'gear') {
+    const dx = refPt.x - body.position.x;
+    const dy = refPt.y - body.position.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= sb.radius || d < 1e-5) return { x: refPt.x, y: refPt.y };
+    const s = sb.radius / d;
+    return { x: body.position.x + dx * s, y: body.position.y + dy * s };
+  }
+  const parts = body.parts && body.parts.length > 1 ? body.parts.slice(1) : [body];
+  let bestX = body.position.x;
+  let bestY = body.position.y;
+  let bestDSq = Infinity;
+  for (let pi = 0; pi < parts.length; pi++) {
+    const verts = parts[pi].vertices;
+    const len = verts.length;
+    for (let i = 0; i < len; i++) {
+      const v1 = verts[i];
+      const v2 = verts[(i + 1) % len];
+      const ex = v2.x - v1.x;
+      const ey = v2.y - v1.y;
+      const eLenSq = ex * ex + ey * ey;
+      const t =
+        eLenSq > 1e-6
+          ? Math.max(0, Math.min(1, ((refPt.x - v1.x) * ex + (refPt.y - v1.y) * ey) / eLenSq))
+          : 0;
+      const px = v1.x + ex * t;
+      const py = v1.y + ey * t;
+      const dSq = (refPt.x - px) * (refPt.x - px) + (refPt.y - py) * (refPt.y - py);
+      if (dSq < bestDSq) {
+        bestDSq = dSq;
+        bestX = px;
+        bestY = py;
+      }
+    }
+  }
+  return { x: bestX, y: bestY };
+}
+
+function distPointToSeg(px, py, x1, y1, x2, y2) {
+  const vx = x2 - x1;
+  const vy = y2 - y1;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq < 1e-6) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * vx + (py - y1) * vy) / lenSq));
+  return Math.hypot(px - (x1 + vx * t), py - (y1 + vy * t));
 }
 
 export class ElectricSystem {
@@ -84,6 +138,7 @@ export class ElectricSystem {
     this.sound = sound;
     this.water = water;
     this.wires = [];
+    this.activeArcs = [];
     this._stepToggle = 0;
 
     // Reusable per-step containers to minimize GC pressure
@@ -103,6 +158,7 @@ export class ElectricSystem {
 
   clear() {
     this.wires.length = 0;
+    this.activeArcs.length = 0;
     this._stepToggle = 0;
     this._adj.clear();
     this._extVoltMap.clear();
@@ -756,6 +812,10 @@ export class ElectricSystem {
       }
     }
 
+    // 6.5 High-Voltage Air-Gap Arc Discharges (>= 30V conductors strike across open air gaps to lower-potential conductors or water!)
+    //     Runs on pre-arc voltMap so steady-state breakdown never flickers, then bridges arc voltage, heats/welds electrodes & ignites objects in path!
+    this._stepArcDischarges(bodyById, voltMap, seedVoltage, propagate, bodies, waterPts, dt);
+
     // 7. Update Relay Timers & Outputs (using this step's resolved IN-port voltage!)
     const relayInV = this._relayInV;
     relayInV.clear();
@@ -1053,6 +1113,190 @@ export class ElectricSystem {
           : sbB.voltage || 0;
       w.voltage = Math.max(vA, vB);
       w.active = w.voltage >= 2.5;
+    }
+  }
+
+  _stepArcDischarges(bodyById, voltMap, seedVoltage, propagate, allBodies, waterPts, dt) {
+    this.activeArcs.length = 0;
+    const emitters = [];
+    for (const b of bodyById.values()) {
+      const sb = b.sb;
+      if (!sb.conductive) continue;
+      // Only exposed metallic conductors (and >=48V high-voltage power packs / bare heater coils) emit open-air arcs;
+      // insulated housings (switches, relays, LEDs, fans, <48V batteries) don't randomly short-circuit sideways!
+      const v = voltMap.get(sb.id) || 0;
+      if (v < 30.0) continue;
+      const isBareElectrode =
+        sb.kind === 'metal' ||
+        sb.kind === 'metalBall' ||
+        sb.kind === 'gear' ||
+        sb.kind === 'electromagnet' ||
+        sb.kind === 'piston' ||
+        sb.kind === 'pistonHead' ||
+        sb.kind === 'carBody' ||
+        sb.kind === 'thruster' ||
+        (sb.kind === 'lamp' && sb.lampMode === 'heater') ||
+        (sb.kind === 'battery' && v >= 48.0);
+      if (isBareElectrode) emitters.push({ body: b, v });
+    }
+    if (emitters.length === 0) return;
+
+    // Build quick lookup of directly wired body pairs so wired endpoints never false-arc
+    const wiredPairs = new Set();
+    for (let i = 0; i < this.wires.length; i++) {
+      const w = this.wires[i];
+      const idA = w.bodyA?.sb?.id;
+      const idB = w.bodyB?.sb?.id;
+      if (idA && idB) {
+        wiredPairs.add(idA < idB ? `${idA}:${idB}` : `${idB}:${idA}`);
+      }
+    }
+
+    // Snapshot pre-arc voltages so arc bridging in the same step doesn't silence adjacent electrodes
+    const preVolt = new Map(voltMap);
+    const struckPairs = new Set();
+    let bridgedAny = false;
+    const MAX_ARCS = 10;
+
+    for (let ei = 0; ei < emitters.length && this.activeArcs.length < MAX_ARCS; ei++) {
+      const { body: a, v: vA } = emitters[ei];
+      const idA = a.sb.id;
+      const maxGap = Math.min(185, 32 + (vA - 30) * 3.6);
+      const bndA = a.bounds;
+
+      let bestTarget = null;
+      let bestGap = maxGap;
+      let bestPtA = null;
+      let bestPtB = null;
+
+      for (const b of bodyById.values()) {
+        if (b === a) continue;
+        const sbB = b.sb;
+        if (!sbB.conductive && !sbB.explosive) continue;
+        if (sbB.kind === 'switch' || sbB.kind === 'relay') continue;
+        const vB = preVolt.get(sbB.id) || 0;
+        if (vA - vB < 24.0) continue;
+
+        const pairKey = idA < sbB.id ? `${idA}:${sbB.id}` : `${sbB.id}:${idA}`;
+        if (wiredPairs.has(pairKey) || struckPairs.has(pairKey)) continue;
+        if (a.collisionFilter?.sbIgnore?.has(sbB.id)) continue;
+
+        // Fast AABB rejection before exact closest-edge calculation
+        const bndB = b.bounds;
+        const dxBox = Math.max(0, bndA.min.x - bndB.max.x, bndB.min.x - bndA.max.x);
+        const dyBox = Math.max(0, bndA.min.y - bndB.max.y, bndB.min.y - bndA.max.y);
+        if (dxBox * dxBox + dyBox * dyBox > bestGap * bestGap) continue;
+
+        // 2-pass closest surface point refinement -> exact facing edge-to-edge gap!
+        let ptB = closestPointOnBody(b, a.position);
+        const ptA = closestPointOnBody(a, ptB);
+        ptB = closestPointOnBody(b, ptA);
+        const gap = Math.hypot(ptB.x - ptA.x, ptB.y - ptA.y);
+        if (gap >= 2.0 && gap <= bestGap) {
+          bestGap = gap;
+          bestTarget = b;
+          bestPtA = ptA;
+          bestPtB = ptB;
+        }
+      }
+
+      if (bestTarget) {
+        const idB = bestTarget.sb.id;
+        struckPairs.add(idA < idB ? `${idA}:${idB}` : `${idB}:${idA}`);
+        const intensity = Math.min(1.6, 0.55 + (vA - 24) / 36);
+        this.activeArcs.push({
+          x1: bestPtA.x,
+          y1: bestPtA.y,
+          x2: bestPtB.x,
+          y2: bestPtB.y,
+          voltage: vA,
+          intensity,
+        });
+
+        // Bridge current across the plasma arc (powers wireless spark-gap loads & triggers explosives!)
+        const bridgedV = vA * 0.84;
+        if (bridgedV > (voltMap.get(idB) || 0) + 0.3) {
+          seedVoltage(idB, bridgedV);
+          bridgedAny = true;
+        }
+
+        // Intense localized arc-plasma heating at BOTH strike spots (enables real arc welding / local metal melting!)
+        const arcPower = Math.max(0.5, (vA - 22) / 24);
+        const capTemp = Math.min(1560, 720 + vA * 12);
+        if (a.sb.tGrid) addHeatAtWorld(a, bestPtA.x, bestPtA.y, 1100 * arcPower * dt, -220, capTemp);
+        if (bestTarget.sb.tGrid) addHeatAtWorld(bestTarget, bestPtB.x, bestPtB.y, 1450 * arcPower * dt, -220, capTemp);
+
+        // Heat / ignite / detonate any intervening body sitting directly inside the plasma arc path!
+        const minX = Math.min(bestPtA.x, bestPtB.x) - 24;
+        const maxX = Math.max(bestPtA.x, bestPtB.x) + 24;
+        const minY = Math.min(bestPtA.y, bestPtB.y) - 24;
+        const maxY = Math.max(bestPtA.y, bestPtB.y) + 24;
+        for (let k = 0; k < allBodies.length; k++) {
+          const mid = allBodies[k];
+          if (mid === a || mid === bestTarget || !mid.sb || mid.sb._removed || mid.sb.isBoundary || mid.isSensor) continue;
+          const mb = mid.bounds;
+          if (mb.max.x < minX || mb.min.x > maxX || mb.max.y < minY || mb.min.y > maxY) continue;
+          const approxR = mid.sb.radius || Math.max(mid.sb.w || 28, mid.sb.h || 28) * 0.45;
+          if (distPointToSeg(mid.position.x, mid.position.y, bestPtA.x, bestPtA.y, bestPtB.x, bestPtB.y) <= approxR + 6) {
+            if (mid.sb.tGrid) addHeatAtWorld(mid, mid.position.x, mid.position.y, 1650 * arcPower * dt, -220, capTemp);
+          }
+        }
+
+        if (Math.random() < 0.28) {
+          this.vfx?.spawnElectricSpark(bestPtB.x, bestPtB.y, intensity * 0.75);
+        }
+        if (Math.random() < 0.35) {
+          const mx = (bestPtA.x + bestPtB.x) * 0.5;
+          const my = (bestPtA.y + bestPtB.y) * 0.5;
+          this.sound?.playElectricZap(Math.min(1.0, intensity * 0.65), mx, my);
+        }
+        continue;
+      }
+
+      // Secondary: High-voltage air-gap strike onto a nearby lower-voltage water / moltenMetal pool (>= 36V)!
+      if (vA >= 36.0 && waterPts && waterPts.length > 0) {
+        const wMaxGap = maxGap * 0.72;
+        let bestDrop = null;
+        let bestWDist = wMaxGap;
+        let bestWAnchor = null;
+        for (let wi = 0; wi < waterPts.length; wi++) {
+          const p = waterPts[wi];
+          if ((p.voltage || 0) > vA - 24.0) continue;
+          const dxB = Math.max(0, bndA.min.x - p.x, p.x - bndA.max.x);
+          const dyB = Math.max(0, bndA.min.y - p.y, p.y - bndA.max.y);
+          if (dxB * dxB + dyB * dyB > bestWDist * bestWDist) continue;
+          const ptA = closestPointOnBody(a, p);
+          const g = Math.hypot(p.x - ptA.x, p.y - ptA.y);
+          if (g >= 4.0 && g <= bestWDist) {
+            bestWDist = g;
+            bestDrop = p;
+            bestWAnchor = ptA;
+          }
+        }
+        if (bestDrop && bestWAnchor) {
+          const intensity = Math.min(1.4, 0.5 + (vA - 30) / 36);
+          this.activeArcs.push({
+            x1: bestWAnchor.x,
+            y1: bestWAnchor.y,
+            x2: bestDrop.x,
+            y2: bestDrop.y,
+            voltage: vA,
+            intensity,
+          });
+          bestDrop.voltage = Math.max(bestDrop.voltage || 0, vA * 0.8);
+          if (bestDrop.type !== 'moltenMetal') {
+            bestDrop.temp = Math.min(104, (bestDrop.temp ?? 20) + 180 * intensity * dt);
+          }
+          if (Math.random() < 0.25) {
+            this.vfx?.spawnElectricSpark(bestDrop.x, bestDrop.y, intensity * 0.7);
+            this.sound?.playElectricZap(intensity * 0.55, bestDrop.x, bestDrop.y);
+          }
+        }
+      }
+    }
+
+    if (bridgedAny) {
+      propagate();
     }
   }
 

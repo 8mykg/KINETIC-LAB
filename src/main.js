@@ -41,6 +41,7 @@ import {
   createThermalEmitter,
   createSpawner,
   createThruster,
+  resizeThrusterScale,
   createVoidBlock,
   createBlackHole,
   createBattery,
@@ -109,13 +110,13 @@ const TOOLS = [
   { id: 'conveyor', cat: 'gizmos', name: 'コンベア', hint: 'ドラッグで長さ・角度を指定して搬送ベルトを設置' },
   { id: 'bouncer', cat: 'gizmos', name: 'バウンサー', hint: 'ドラッグで幅・角度を指定して高反発ジャンプ台を設置' },
   { id: 'spawner', cat: 'gizmos', name: 'スポナー', hint: 'ドラッグで射出方向を指定（物体上からドラッグで自動ボルト取付・発射キー設定可）' },
-  { id: 'thruster', cat: 'gizmos', name: 'スラスター', hint: 'ドラッグで推進方向を指定（物体上からドラッグで自動ボルト取付・Shiftで15°固定）' },
+  { id: 'thruster', cat: 'gizmos', name: 'スラスター', hint: 'ドラッグで推進方向を指定（サイズ変更・作動時自己発熱可・物体上からドラッグで自動ボルト取付・Shiftで15°固定）' },
   { id: 'ragdoll', cat: 'gizmos', name: 'ラグドール', hint: 'クリックで配置・ドラッグで視点移動 / 複数関節の物理人形' },
   { id: 'car', cat: 'gizmos', name: '駆動車両', hint: 'クリックで配置・ドラッグで視点移動 / 前後輪モーター＆サス付き車両' },
 
   // Electricity & Circuits
-  { id: 'wire', cat: 'electric', name: '導線', hint: '2物体間をドラッグで接続（軸ピン中心にスナップすると非発熱モーター給電・右クリックで切断）' },
-  { id: 'battery', cat: 'electric', name: '電源 / 発電機', hint: '定電圧電源 / 蓄電池 (充放電) / 回転発電機（歯車・車輪上で中心スナップ自動取付）' },
+  { id: 'wire', cat: 'electric', name: '導線', hint: '2物体間をドラッグで接続（軸ピン端子で非発熱給電・発電機ど真ん中スナップ・右クリックで切断）' },
+  { id: 'battery', cat: 'electric', name: '電源 / 発電機', hint: '定電圧電源 (6〜72V・30V以上でアーク放電) / 蓄電池 (充放電) / 回転発電機（歯車・車輪上で中心スナップ自動取付）' },
   { id: 'switch', cat: 'electric', name: 'スイッチ', hint: '感圧プレート / トグル (衝撃+キー) / キー専用スイッチ（物体上クリックでボルト取付）' },
   { id: 'relay', cat: 'electric', name: '遅延リレー', hint: 'クリックで配置・ドラッグで視点移動（左IN→右OUT・オン遅延やクロックパルス生成）' },
   { id: 'electromagnet', cat: 'electric', name: '電磁石', hint: 'クリックで配置・ドラッグで視点移動（通電で金属・溶融鉄を吸引/反発・物体上クリックでボルト取付）' },
@@ -343,6 +344,8 @@ class KineticLabApp {
       spawnerWaterInterval: 0.12,
       spawnerKey: '',
       thrusterThrust: 1000,
+      thrusterScale: 1.0,
+      thrusterSelfHeat: false,
       thrusterAlwaysOn: false,
       thrusterKey: 'ArrowUp',
       carDir: 1,
@@ -1896,8 +1899,14 @@ class KineticLabApp {
         this._renderSubOptions();
       });
     } else if (t === 'thruster') {
-      addRange('推力', 150, 2600, 50, this.toolOpts.thrusterThrust, (v) => `${Math.round(v)}`, (v) => {
+      addRange('推力', 150, 8000, 50, this.toolOpts.thrusterThrust, (v) => `${Math.round(v)}`, (v) => {
         this.toolOpts.thrusterThrust = v;
+      });
+      addRange('サイズ', 0.5, 3.0, 0.1, this.toolOpts.thrusterScale, (v) => `${v.toFixed(1)}x`, (v) => {
+        this.toolOpts.thrusterScale = v;
+      });
+      addToggle('作動時発熱', this.toolOpts.thrusterSelfHeat, (v) => {
+        this.toolOpts.thrusterSelfHeat = v;
       });
       addKey('噴射キー', this.toolOpts.thrusterKey, (v) => {
         this.toolOpts.thrusterKey = v;
@@ -1958,7 +1967,7 @@ class KineticLabApp {
         (v) => (this.toolOpts.batteryMode = v)
       );
       if (this.toolOpts.batteryMode === 'battery' || this.toolOpts.batteryMode === 'storage') {
-        addRange('電圧', 6, 48, 6, this.toolOpts.batteryVoltage, (v) => `${Math.round(v)}V`, (v) => {
+        addRange('電圧', 6, 72, 6, this.toolOpts.batteryVoltage, (v) => `${Math.round(v)}V`, (v) => {
           this.toolOpts.batteryVoltage = v;
         });
         addChips(
@@ -1967,6 +1976,7 @@ class KineticLabApp {
             { val: 12, label: '12V' },
             { val: 24, label: '24V' },
             { val: 48, label: '48V' },
+            { val: 72, label: '72V' },
           ],
           this.toolOpts.batteryVoltage,
           (v) => (this.toolOpts.batteryVoltage = v)
@@ -3144,7 +3154,7 @@ class KineticLabApp {
       addRangeRow(
         '推力 (スラスト)',
         150,
-        2600,
+        8000,
         50,
         sb.thrust ?? 900,
         (v) => `${Math.round(v)}`,
@@ -3152,6 +3162,20 @@ class KineticLabApp {
           sb.thrust = v;
         }
       );
+      addRangeRow(
+        'サイズ',
+        0.5,
+        3.0,
+        0.1,
+        sb.thrusterScale ?? 1.0,
+        (v) => `${v.toFixed(1)}x`,
+        (v) => {
+          resizeThrusterScale(body, v);
+        }
+      );
+      addToggleRow('作動時に本体発熱', Boolean(sb.selfHeat), (next) => {
+        sb.selfHeat = next;
+      });
       addSection('キー操作');
       addKeyRow('噴射キー', sb.keyActivate, (code) => {
         sb.keyActivate = code;
@@ -3502,7 +3526,7 @@ class KineticLabApp {
 
     if (sb.kind === 'battery') {
       if (sb.powerMode === 'battery') {
-        addRangeRow('出力電圧', 6, 48, 6, sb.voltageOut ?? 12, (v) => `${Math.round(v)}V`, (v) => {
+        addRangeRow('出力電圧', 6, 72, 6, sb.voltageOut ?? 12, (v) => `${Math.round(v)}V`, (v) => {
           sb.voltageOut = v;
           sb.label = `定電圧電源 (${Math.round(v)}V)`;
         });
@@ -3586,7 +3610,7 @@ class KineticLabApp {
           sb.chargeCapacity = v;
           sb.charge = v * prevRatio;
         });
-        addRangeRow('放電電圧', 6, 48, 6, sb.voltageOut ?? 12, (v) => `${Math.round(v)}V`, (v) => {
+        addRangeRow('放電電圧', 6, 72, 6, sb.voltageOut ?? 12, (v) => `${Math.round(v)}V`, (v) => {
           sb.voltageOut = v;
           sb.label = `蓄電池 (${Math.round(v)}V)`;
         });
@@ -5248,6 +5272,24 @@ class KineticLabApp {
     return this.renderer.constraintPointWorld(c, 'B') || this.renderer.constraintPointWorld(c, 'A');
   }
 
+  // Find nearest spinning Generator center for dead-center wire snapping!
+  _findWireGenTarget(worldPt) {
+    const all = Composite.allBodies(this.engine.world);
+    let best = null;
+    let bestDist = Infinity;
+    for (let i = all.length - 1; i >= 0; i--) {
+      const b = all[i];
+      if (!b.sb || b.sb._removed || b.sb.kind !== 'battery' || b.sb.powerMode !== 'generator') continue;
+      const snapR = Math.max(20, (b.sb.radius || 26) + 6);
+      const d = Math.hypot(worldPt.x - b.position.x, worldPt.y - b.position.y);
+      if (d <= snapR && d < bestDist) {
+        best = { body: b, pt: { x: b.position.x, y: b.position.y } };
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
   // Find nearest Axle Pin constraint for insulated non-heating motor wire snapping!
   _findWirePinTarget(worldPt) {
     const constraints = Composite.allConstraints(this.engine.world);
@@ -5604,6 +5646,13 @@ class KineticLabApp {
         return;
       }
       if (tool === 'wire') {
+        const genHit = this._findWireGenTarget(pt);
+        if (genHit) {
+          this.dragStartWorld = { x: genHit.pt.x, y: genHit.pt.y };
+          this.dragStartBody = genHit.body;
+          this.wireStartPort = null;
+          return;
+        }
         const pinHit = this._findWirePinTarget(pt);
         if (pinHit) {
           this.dragStartWorld = { x: pinHit.pt.x, y: pinHit.pt.y };
@@ -5694,9 +5743,10 @@ class KineticLabApp {
       const startBody = this.dragStartBody;
       const startPort = this.wireStartPort;
       this.wireStartPort = null;
-      const pinEnd = this._findWirePinTarget(rawPt);
-      const endBody = pinEnd ? pinEnd.body : this._queryBodyAt(rawPt, true);
-      const endPt = pinEnd ? pinEnd.pt : rawPt;
+      const genEnd = this._findWireGenTarget(rawPt);
+      const pinEnd = !genEnd ? this._findWirePinTarget(rawPt) : null;
+      const endBody = genEnd ? genEnd.body : pinEnd ? pinEnd.body : this._queryBodyAt(rawPt, true);
+      const endPt = genEnd ? genEnd.pt : pinEnd ? pinEnd.pt : rawPt;
       const endPort = pinEnd ? 'pin' : null;
       if (!startBody || !endBody || startBody === endBody || endBody.sb?.isBoundary) return;
       this.pushUndoCheckpoint();
@@ -5707,15 +5757,18 @@ class KineticLabApp {
       if (wire) {
         this.sound.playAttach();
         const isPinWired = wire.portA === 'pin' || wire.portB === 'pin';
-        this.vfx.spawnRing(endPt.x, endPt.y, '#facc15', isPinWired ? 26 : 22);
+        const isGenCentered =
+          (startBody.sb?.kind === 'battery' && startBody.sb.powerMode === 'generator') ||
+          (endBody.sb?.kind === 'battery' && endBody.sb.powerMode === 'generator');
+        this.vfx.spawnRing(endPt.x, endPt.y, isGenCentered ? '#38bdf8' : '#facc15', isPinWired ? 26 : 22);
         const autoNote = isPinWired
           ? '（軸ピン非発熱給電 ON）'
+          : isGenCentered
+          ? '（発電機中心スナップ）'
           : endBody.sb.electricControlled || startBody.sb.electricControlled
           ? '（電気制御 ON）'
           : '';
-        this.showToast(
-          `導線接続: ${startBody.sb.label} ↔ ${endBody.sb.label}${autoNote}`
-        );
+        this.showToast(`導線接続: ${startBody.sb.label} ↔ ${endBody.sb.label}${autoNote}`);
       } else {
         this.history.popLatest();
         this._syncHistoryButtons();
@@ -6072,6 +6125,8 @@ class KineticLabApp {
       createThruster(this.engine.world, start.x, start.y, dir, {
         hostBody: host,
         thrust: this.toolOpts.thrusterThrust,
+        scale: this.toolOpts.thrusterScale,
+        selfHeat: this.toolOpts.thrusterSelfHeat,
         alwaysOn: this.toolOpts.thrusterKey ? false : this.toolOpts.thrusterAlwaysOn,
         keyActivate: this.toolOpts.thrusterKey,
       });
@@ -6419,12 +6474,15 @@ class KineticLabApp {
       noCollideHoverEnd && noCollideHoverEnd !== this.dragStartBody && !noCollideHoverEnd.sb?.isBoundary
         ? noCollideHoverEnd
         : null;
-    const wirePinSnap = this.activeTool === 'wire' ? this._findWirePinTarget(this.mouseWorld) : null;
+    const wireGenSnap = this.activeTool === 'wire' ? this._findWireGenTarget(this.mouseWorld) : null;
+    const wirePinSnap = this.activeTool === 'wire' && !wireGenSnap ? this._findWirePinTarget(this.mouseWorld) : null;
     const baseEnd =
       this.activeTool === 'noCollide' && noCollideValidEnd
         ? { x: noCollideValidEnd.position.x, y: noCollideValidEnd.position.y }
         : this.activeTool === 'noCollide'
         ? this.mouseWorld
+        : this.activeTool === 'wire' && wireGenSnap
+        ? wireGenSnap.pt
         : this.activeTool === 'wire' && wirePinSnap
         ? wirePinSnap.pt
         : this.activeTool === 'spring' || this.activeTool === 'rope' || this.activeTool === 'wire'
@@ -6452,6 +6510,8 @@ class KineticLabApp {
       fanWidth: this.toolOpts.fanWidth,
       fanRange: this.toolOpts.fanRange,
       fanOpenBack: this.toolOpts.fanOpenBack,
+      thrusterScale: this.toolOpts.thrusterScale,
+      wireGenSnap,
       wirePinSnap,
       wireDragPinTag: Boolean(this.wireStartPort === 'pin' || wirePinSnap),
       noCollideUnlinkPreview: Boolean(

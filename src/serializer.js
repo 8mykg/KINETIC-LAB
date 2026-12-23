@@ -107,6 +107,8 @@ const SERIALIZABLE_SB_KEYS = [
   'waterRadius',
   'timer',
   'thrust',
+  'thrusterScale',
+  'selfHeat',
   'alwaysOn',
   'filterMode',
   'gravityMode',
@@ -402,6 +404,8 @@ function buildBodyFromSnapshot(world, snap) {
       body = createThruster(world, x, y, 0, {
         isStatic: Boolean(snap.isStatic),
         thrust: sb.thrust,
+        scale: sb.thrusterScale ?? 1.0,
+        selfHeat: Boolean(sb.selfHeat),
         alwaysOn: sb.alwaysOn,
         keyActivate: sb.keyActivate,
       });

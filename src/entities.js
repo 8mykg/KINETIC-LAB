@@ -1402,10 +1402,11 @@ export function createSpawner(x, y, spawnType = 'ball', interval = 1.5, angle = 
   });
 }
 
-// Rocket Thruster: pushes along its forward angle; welds automatically if mounted on a parent body!
+// Rocket Thruster: pushes along its forward angle; scalable size & optional chamber self-heating; bolts onto parent body!
 export function createThruster(world, x, y, angle = -Math.PI / 2, opts = {}) {
-  const w = 42;
-  const h = 24;
+  const scale = Math.max(0.5, Math.min(3.0, Number(opts.scale ?? opts.thrusterScale) || 1.0));
+  const w = Math.max(20, Math.round(opts.w ?? 42 * scale));
+  const h = Math.max(12, Math.round(opts.h ?? 24 * scale));
   const hostBody = opts.hostBody || null;
   const body = Bodies.rectangle(x, y, w, h, {
     angle,
@@ -1421,7 +1422,9 @@ export function createThruster(world, x, y, angle = -Math.PI / 2, opts = {}) {
     material: 'metal',
     w,
     h,
+    thrusterScale: scale,
     thrust: opts.thrust ?? 1000,
+    selfHeat: Boolean(opts.selfHeat),
     alwaysOn: opts.alwaysOn ?? !opts.keyActivate,
     keyActivate: opts.keyActivate || '',
     isFiring: false,
@@ -1433,6 +1436,58 @@ export function createThruster(world, x, y, angle = -Math.PI / 2, opts = {}) {
     mountBodyWithBolt(world, hostBody, body, x, y);
   }
   return body;
+}
+
+// Safely rescale an existing Thruster in-place (origin-centered rebuild so body.bounds never double-offsets!)
+export function resizeThrusterScale(body, newScale) {
+  if (!body?.sb || body.sb.kind !== 'thruster' || body.sb._removed) return;
+  const sb = body.sb;
+  const scale = Math.max(0.5, Math.min(3.0, Math.round(newScale * 10) / 10));
+  const w = Math.max(20, Math.round(42 * scale));
+  const h = Math.max(12, Math.round(24 * scale));
+
+  const savedAngle = body.angle;
+  const savedStatic = body.isStatic;
+  const savedPos = { x: body.position.x, y: body.position.y };
+  const savedVel = { x: body.velocity.x, y: body.velocity.y };
+  const savedOmega = body.angularVelocity;
+  const savedTemp = sb.temp ?? AMBIENT_TEMP;
+  const savedCF = {
+    group: body.collisionFilter.group,
+    category: body.collisionFilter.category,
+    mask: body.collisionFilter.mask,
+    sbBodyId: body.collisionFilter.sbBodyId,
+    sbIgnore: body.collisionFilter.sbIgnore,
+    sbLayerMask: body.collisionFilter.sbLayerMask,
+  };
+
+  if (savedStatic) setBodyStaticSafe(body, false);
+  Body.setPosition(body, { x: 0, y: 0 });
+  Body.setAngle(body, 0);
+  const rectPart = Bodies.rectangle(0, 0, w, h, {
+    density: 0.0014,
+    friction: body.friction,
+    frictionAir: body.frictionAir,
+    restitution: body.restitution,
+  });
+  Body.setParts(body, [rectPart]);
+  Body.setPosition(body, savedPos);
+  Body.setAngle(body, savedAngle);
+  Object.assign(body.collisionFilter, savedCF);
+
+  body._original = null;
+  if (savedStatic) {
+    setBodyStaticSafe(body, true);
+  } else {
+    Body.setVelocity(body, savedVel);
+    Body.setAngularVelocity(body, savedOmega);
+  }
+
+  sb.w = w;
+  sb.h = h;
+  sb.thrusterScale = scale;
+  sb.temp = savedTemp;
+  initThermalField(body);
 }
 
 export function createVoidBlock(x, y, w = 130, h = 24, angle = 0, filterMode = 'all') {
@@ -1464,7 +1519,7 @@ export function createVoidBlock(x, y, w = 130, h = 24, angle = 0, filterMode = '
 export function createBattery(world, x, y, angle = 0, opts = {}) {
   const powerMode =
     opts.powerMode === 'generator' ? 'generator' : opts.powerMode === 'storage' ? 'storage' : 'battery';
-  const voltageOut = Math.max(6, Math.min(48, opts.voltageOut ?? 12));
+  const voltageOut = Math.max(6, Math.min(72, opts.voltageOut ?? 12));
   const hostBody =
     opts.hostBody && !opts.hostBody.sb?._removed && !opts.hostBody.sb?.isBoundary ? opts.hostBody : null;
 
@@ -2182,11 +2237,12 @@ export function createRopeConstraint(world, bodyA, worldPtA, bodyB, worldPtB, op
 }
 
 // Multi-segment physical rope that drapes under gravity, wraps around objects, and snaps under heavy tension!
+// Uses constant short-link pitch (14px) even on very long spans (up to 260 links ~ 3640px)!
 export function createChainRope(world, bodyA, worldPtA, bodyB, worldPtB, opts = {}) {
   const dx = worldPtB.x - worldPtA.x;
   const dy = worldPtB.y - worldPtA.y;
   const dist = Math.hypot(dx, dy);
-  const linkCount = Math.max(3, Math.min(48, Math.round(dist / 16)));
+  const linkCount = Math.max(3, Math.min(260, Math.round(dist / 14)));
   const segLen = dist / linkCount;
   const angle = Math.atan2(dy, dx);
   const breakable = opts.breakable !== false;
@@ -2314,8 +2370,8 @@ export function computeBeltLoopPoints(c1, r1, c2, r2, targetPitch = 14) {
     const b = segs[(i + 1) % segs.length];
     perim += Math.hypot(b.x - a.x, b.y - a.y);
   }
-  // Keep even link count so alternating meshing lugs align cleanly around the loop
-  let linkCount = Math.max(12, Math.min(96, Math.round(perim / targetPitch)));
+  // Keep even link count & constant fine 14px pitch even on very long cross-scene belt drives (up to 320 links ~ 4480px)!
+  let linkCount = Math.max(12, Math.min(320, Math.round(perim / targetPitch)));
   if (linkCount % 2 === 1) linkCount++;
   const linkLen = perim / linkCount;
 
@@ -2662,6 +2718,8 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
     case 'thruster':
       return createThruster(world, x, y, body.angle, {
         thrust: sb.thrust,
+        scale: sb.thrusterScale ?? 1.0,
+        selfHeat: Boolean(sb.selfHeat),
         alwaysOn: sb.alwaysOn,
         keyActivate: sb.keyActivate,
         isStatic: body.isStatic,
