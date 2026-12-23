@@ -13,6 +13,8 @@ import {
   syncBodyTempStats,
   ignoreCollisionPair,
   reconstructPartBody,
+  normalizeWorldBounds,
+  computeWorldBoundsState,
   createArenaBoundaries,
   createWoodBox,
   createIceBlock,
@@ -267,6 +269,7 @@ export function serializeScene(engine, water = null, meta = {}) {
 
   const wires = meta.electric ? meta.electric.serializeWires() : [];
   const wind = meta.wind ? meta.wind.serializeConfig() : null;
+  const worldBounds = meta.worldBounds ? normalizeWorldBounds(meta.worldBounds) : null;
 
   return {
     app: 'KINETIC_LAB_2D',
@@ -277,6 +280,7 @@ export function serializeScene(engine, water = null, meta = {}) {
       y: r4(engine.gravity.y),
     },
     wind,
+    worldBounds,
     camera: meta.camera
       ? {
           x: r2(meta.camera.x),
@@ -532,10 +536,11 @@ export function deserializeScene(data, engine, sim, water, arenaW = 1400, arenaH
   sim?.clearKeys();
   sim?.resetStats();
 
+  const boundsState = computeWorldBoundsState(arenaW, arenaH, data.worldBounds || null);
+  const createdBounds = createArenaBoundaries(world, arenaW, arenaH, boundsState);
   if (sim) {
-    sim.boundaries = createArenaBoundaries(world, arenaW, arenaH);
-  } else {
-    createArenaBoundaries(world, arenaW, arenaH);
+    sim.worldBounds = boundsState;
+    sim.boundaries = createdBounds;
   }
 
   if (data.gravity && Number.isFinite(data.gravity.x) && Number.isFinite(data.gravity.y)) {

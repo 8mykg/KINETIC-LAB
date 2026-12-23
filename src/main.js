@@ -23,6 +23,8 @@ import {
   setBodyAngleSafely,
   rotateBodiesAroundPivotSafely,
   toBodyWorldOffset,
+  DEFAULT_WORLD_BOUNDS,
+  computeWorldBoundsState,
   createArenaBoundaries,
   createWoodBox,
   createIceBlock,
@@ -187,6 +189,12 @@ const ARENA_H = 820;
 const DEFAULT_GRID_STEP = 25;
 const SNAP_STEP_STORAGE_KEY = 'kinetic_lab_grid_step_v1';
 const SNAP_PRESETS = [10, 20, 25, 40, 50, 100];
+const BOUNDS_PRESETS = [
+  { id: 'open', label: 'オープン地面', sub: '床のみ', cfg: { floor: true, ceiling: false, leftWall: false, rightWall: false } },
+  { id: 'void', label: '無境界 (宇宙)', sub: '枠なし', cfg: { floor: false, ceiling: false, leftWall: false, rightWall: false } },
+  { id: 'box', label: '密閉ボックス', sub: '四方囲い', cfg: { floor: true, ceiling: true, leftWall: true, rightWall: true } },
+  { id: 'tank', label: '水槽 (左右壁)', sub: '床＋左右', cfg: { floor: true, ceiling: false, leftWall: true, rightWall: true } },
+];
 
 function formatKeyCode(code) {
   if (!code) return '未設定';
@@ -252,7 +260,9 @@ class KineticLabApp {
     this.accumulator = 0;
     this.gravityPopoverOpen = false;
     this.windPopoverOpen = false;
+    this.boundsPopoverOpen = false;
     this.snapPopoverOpen = false;
+    this.vizPopoverOpen = false;
     this.snapEnabled = false;
     this.gridStep = (() => {
       try {
@@ -263,7 +273,13 @@ class KineticLabApp {
       }
       return DEFAULT_GRID_STEP;
     })();
-    this.thermography = false;
+    this.viz = {
+      thermal: false,
+      wind: false,
+      voltage: false,
+    };
+    this.followBody = null;
+    this.boundsGestureRecorded = false;
     this.currentPreset = 'empty'; // Start with a clean empty workspace!
     this.activeCategory = 'interact';
     this.activeTool = 'grab';
@@ -440,8 +456,16 @@ class KineticLabApp {
     requestAnimationFrame((t) => this._loop(t));
   }
 
+  get thermography() {
+    return Boolean(this.viz?.thermal);
+  }
+
+  set thermography(v) {
+    if (this.viz) this.viz.thermal = Boolean(v);
+  }
+
   _getGridOriginY() {
-    return this.sim.boundaries?.[0]?.sb?.floorY ?? (ARENA_H - 28);
+    return this.sim.worldBounds?.floorY ?? (ARENA_H - 28);
   }
 
   _snapPt(pt) {
@@ -661,8 +685,10 @@ class KineticLabApp {
     document.getElementById('btn-step').innerHTML = ICONS.step;
     document.getElementById('gravity-icon').innerHTML = ICONS.gravityDown;
     document.getElementById('wind-icon').innerHTML = ICONS.wind;
+    document.getElementById('bounds-icon').innerHTML = ICONS.bounds;
     document.getElementById('snap-icon').innerHTML = ICONS.snap;
-    document.getElementById('thermo-icon').innerHTML = ICONS.thermo;
+    document.getElementById('thermo-icon').innerHTML = ICONS.viz;
+    document.getElementById('follow-pill-icon').innerHTML = ICONS.follow;
     document.getElementById('vfx-icon').innerHTML = ICONS.vfx;
     document.getElementById('btn-mute').innerHTML = ICONS.soundOn;
     document.getElementById('btn-undo').innerHTML = ICONS.undo;
@@ -1021,11 +1047,138 @@ class KineticLabApp {
 
     this._syncSnapUI();
 
-    // Thermography view toggle
-    const btnThermo = document.getElementById('btn-thermo');
-    btnThermo.addEventListener('click', () => {
+    // World Boundaries Popover (Floor / Ceiling / Left & Right Walls)
+    const btnBounds = document.getElementById('btn-bounds');
+    const boundsPopover = document.getElementById('bounds-popover');
+    const boundsPresetsEl = document.getElementById('bounds-presets');
+    const bWidthSlider = document.getElementById('bounds-width-slider');
+    const bHeightSlider = document.getElementById('bounds-height-slider');
+
+    for (const bp of BOUNDS_PRESETS) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'preset-chip';
+      chip.dataset.boundsId = bp.id;
+      chip.innerHTML = `<span class="preset-chip-name">${bp.label}</span><span class="preset-chip-val">${bp.sub}</span>`;
+      chip.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.applyWorldBounds(bp.cfg, true);
+        this.showToast(`空間枠: ${bp.label}`);
+      });
+      boundsPresetsEl.appendChild(chip);
+    }
+
+    btnBounds.addEventListener('click', (e) => {
+      e.stopPropagation();
       this.sound.unlock();
-      this.toggleThermography();
+      this.sound.playClick();
+      this.toggleBoundsPopover();
+    });
+
+    boundsPopover.addEventListener('pointerdown', (e) => {
+      this.boundsGestureRecorded = false;
+      e.stopPropagation();
+    });
+
+    document.getElementById('bounds-reset').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.applyWorldBounds(DEFAULT_WORLD_BOUNDS, true);
+      this.showToast('空間枠をオープン地面に戻しました');
+    });
+
+    const bindBoundsToggle = (id, key) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.applyWorldBounds({ [key]: !this.sim.worldBounds[key] }, true);
+      });
+    };
+    bindBoundsToggle('bounds-floor-toggle', 'floor');
+    bindBoundsToggle('bounds-ceiling-toggle', 'ceiling');
+    bindBoundsToggle('bounds-left-toggle', 'leftWall');
+    bindBoundsToggle('bounds-right-toggle', 'rightWall');
+
+    const applyBoundsSize = (key, val) => {
+      if (!this.boundsGestureRecorded) {
+        this.pushUndoCheckpoint();
+        this.boundsGestureRecorded = true;
+      }
+      this.applyWorldBounds({ [key]: val }, false);
+    };
+    bWidthSlider.addEventListener('input', () => applyBoundsSize('boxWidth', parseInt(bWidthSlider.value, 10)));
+    bHeightSlider.addEventListener('input', () => applyBoundsSize('boxHeight', parseInt(bHeightSlider.value, 10)));
+    bindStaticNumInput('bounds-width-input', 400, 4000, (v) => {
+      if (v === null) this._syncBoundsUI();
+      else applyBoundsSize('boxWidth', Math.round(v));
+    });
+    bindStaticNumInput('bounds-height-input', 300, 2400, (v) => {
+      if (v === null) this._syncBoundsUI();
+      else applyBoundsSize('boxHeight', Math.round(v));
+    });
+
+    window.addEventListener('pointerdown', (e) => {
+      if (this.boundsPopoverOpen && !boundsPopover.contains(e.target) && !btnBounds.contains(e.target)) {
+        this.closeBoundsPopover();
+      }
+    });
+
+    this._syncBoundsUI();
+
+    // Multi-Visualization Popover (Temperature / Wind Vector Field / Voltage Map)
+    const btnThermo = document.getElementById('btn-thermo');
+    const vizPopover = document.getElementById('viz-popover');
+
+    btnThermo.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound.unlock();
+      this.sound.playClick();
+      this.toggleVizPopover();
+    });
+
+    vizPopover.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    document.getElementById('viz-reset').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.viz.thermal = false;
+      this.viz.wind = false;
+      this.viz.voltage = false;
+      this._syncVizUI();
+      this.showToast('可視化モード: すべて OFF');
+    });
+
+    const bindVizToggle = (id, key, label) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.viz[key] = !this.viz[key];
+        this._syncVizUI();
+        this.showToast(`${label}: ${this.viz[key] ? 'ON' : 'OFF'}`);
+      });
+    };
+    bindVizToggle('viz-thermal-toggle', 'thermal', '温度・サーモ表示');
+    bindVizToggle('viz-wind-toggle', 'wind', '風場ベクトル表示');
+    bindVizToggle('viz-voltage-toggle', 'voltage', '電圧・回路マップ');
+
+    window.addEventListener('pointerdown', (e) => {
+      if (this.vizPopoverOpen && !vizPopover.contains(e.target) && !btnThermo.contains(e.target)) {
+        this.closeVizPopover();
+      }
+    });
+
+    this._syncVizUI();
+
+    // Camera Follow Pill release button
+    document.getElementById('btn-follow-stop').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.setFollowBody(null, true);
     });
 
     // Visual Effects (VFX) clarity cycle: normal -> low -> minimal
@@ -2696,6 +2849,21 @@ class KineticLabApp {
         container.appendChild(row);
       };
 
+      // Camera Follow toggle for groups / multi-selection (tracks chassis/torso/primary body!)
+      const primaryFollow = this._pickPrimaryBody(list);
+      const isFollowingGroup = Boolean(this.followBody && list.includes(this.followBody));
+      addBatchButtons(
+        'カメラ追従 (F)',
+        [
+          [
+            isFollowingGroup ? '追従中 (解除)' : '追従する',
+            () => this.setFollowBody(isFollowingGroup ? null : primaryFollow, true),
+            isFollowingGroup,
+          ],
+        ],
+        true
+      );
+
       // Group / Ungroup controls (groupSelectedBodies/ungroupSelectedBodies record their own checkpoint)
       if (isSingleGroup) {
         addBatchButtons('グループ', [['グループ解除', () => this.ungroupSelectedBodies(), true]], true);
@@ -2963,6 +3131,27 @@ class KineticLabApp {
         gRow.appendChild(gBtn);
         container.appendChild(gRow);
       }
+    }
+
+    // Camera Follow toggle (tracks selected body smoothly with viewport camera!)
+    {
+      const fRow = document.createElement('div');
+      fRow.className = 'insp-row-inline';
+      fRow.innerHTML = '<span class="insp-label">カメラ追従 (F)</span>';
+      const isFollowing = this.followBody === body;
+      const fBtn = document.createElement('button');
+      fBtn.type = 'button';
+      fBtn.className = `insp-toggle${isFollowing ? ' on' : ''}`;
+      fBtn.dataset.noUndo = '1';
+      fBtn.dataset.followToggle = '1';
+      fBtn.textContent = isFollowing ? '追従中' : 'OFF';
+      fBtn.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.setFollowBody(isFollowing ? null : body, true);
+      });
+      fRow.appendChild(fBtn);
+      container.appendChild(fRow);
     }
 
     // Static / Dynamic lock (skip gears & blackholes; safe mass/inertia rebuild on unfreeze!)
@@ -4260,6 +4449,8 @@ class KineticLabApp {
     } else {
       this.closeWindPopover();
       this.closeSnapPopover();
+      this.closeBoundsPopover();
+      this.closeVizPopover();
       const btn = document.getElementById('btn-gravity');
       const pop = document.getElementById('gravity-popover');
       const rect = btn.getBoundingClientRect();
@@ -4338,6 +4529,8 @@ class KineticLabApp {
     } else {
       this.closeGravityPopover();
       this.closeSnapPopover();
+      this.closeBoundsPopover();
+      this.closeVizPopover();
       const btn = document.getElementById('btn-wind');
       const pop = document.getElementById('wind-popover');
       const rect = btn.getBoundingClientRect();
@@ -4427,6 +4620,8 @@ class KineticLabApp {
     } else {
       this.closeGravityPopover();
       this.closeWindPopover();
+      this.closeBoundsPopover();
+      this.closeVizPopover();
       const btn = document.getElementById('btn-snap-size');
       const pop = document.getElementById('snap-popover');
       const rect = btn.getBoundingClientRect();
@@ -4487,10 +4682,235 @@ class KineticLabApp {
   }
 
   toggleThermography() {
-    this.thermography = !this.thermography;
-    document.getElementById('btn-thermo').classList.toggle('active', this.thermography);
+    this.viz.thermal = !this.viz.thermal;
+    this._syncVizUI();
     this.sound.playClick();
-    this.showToast(this.thermography ? 'サーモグラフィ温度表示: ON' : 'サーモグラフィ温度表示: OFF');
+    this.showToast(this.viz.thermal ? 'サーモグラフィ温度表示: ON' : 'サーモグラフィ温度表示: OFF');
+  }
+
+  toggleVizPopover() {
+    if (this.vizPopoverOpen) {
+      this.closeVizPopover();
+    } else {
+      this.closeGravityPopover();
+      this.closeWindPopover();
+      this.closeSnapPopover();
+      this.closeBoundsPopover();
+      const btn = document.getElementById('btn-thermo');
+      const pop = document.getElementById('viz-popover');
+      const rect = btn.getBoundingClientRect();
+      const left = Math.min(window.innerWidth - 276, Math.max(12, rect.left - 80));
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(rect.bottom + 8)}px`;
+      pop.classList.remove('hidden');
+      btn.setAttribute('aria-expanded', 'true');
+      this.vizPopoverOpen = true;
+      this._syncVizUI();
+    }
+  }
+
+  closeVizPopover() {
+    if (!this.vizPopoverOpen) return;
+    document.getElementById('viz-popover').classList.add('hidden');
+    document.getElementById('btn-thermo').setAttribute('aria-expanded', 'false');
+    this.vizPopoverOpen = false;
+  }
+
+  _syncVizUI() {
+    const btn = document.getElementById('btn-thermo');
+    const lbl = document.getElementById('viz-label');
+    const iconEl = document.getElementById('thermo-icon');
+    const count = (this.viz.thermal ? 1 : 0) + (this.viz.wind ? 1 : 0) + (this.viz.voltage ? 1 : 0);
+
+    if (btn) {
+      btn.classList.remove('active', 'active-wind', 'active-volt', 'active-multi');
+      if (count > 1) {
+        btn.classList.add('active-multi');
+      } else if (this.viz.thermal) {
+        btn.classList.add('active');
+      } else if (this.viz.wind) {
+        btn.classList.add('active-wind');
+      } else if (this.viz.voltage) {
+        btn.classList.add('active-volt');
+      }
+    }
+    if (lbl) {
+      if (count > 1) lbl.textContent = `可視化 (${count})`;
+      else if (this.viz.thermal) lbl.textContent = 'サーモ';
+      else if (this.viz.wind) lbl.textContent = '風場';
+      else if (this.viz.voltage) lbl.textContent = '電圧';
+      else lbl.textContent = '可視化';
+    }
+    if (iconEl) {
+      iconEl.innerHTML =
+        count === 1 && this.viz.thermal
+          ? ICONS.thermo
+          : count === 1 && this.viz.wind
+          ? ICONS.wind
+          : ICONS.viz;
+    }
+
+    const syncTog = (id, on) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.toggle('on', on);
+      el.textContent = on ? 'ON' : 'OFF';
+    };
+    syncTog('viz-thermal-toggle', this.viz.thermal);
+    syncTog('viz-wind-toggle', this.viz.wind);
+    syncTog('viz-voltage-toggle', this.viz.voltage);
+  }
+
+  toggleBoundsPopover() {
+    if (this.boundsPopoverOpen) {
+      this.closeBoundsPopover();
+    } else {
+      this.closeGravityPopover();
+      this.closeWindPopover();
+      this.closeSnapPopover();
+      this.closeVizPopover();
+      const btn = document.getElementById('btn-bounds');
+      const pop = document.getElementById('bounds-popover');
+      const rect = btn.getBoundingClientRect();
+      const left = Math.min(window.innerWidth - 276, Math.max(12, rect.left - 60));
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(rect.bottom + 8)}px`;
+      pop.classList.remove('hidden');
+      btn.classList.add('active');
+      btn.setAttribute('aria-expanded', 'true');
+      this.boundsPopoverOpen = true;
+      this._syncBoundsUI();
+    }
+  }
+
+  closeBoundsPopover() {
+    if (!this.boundsPopoverOpen) return;
+    document.getElementById('bounds-popover').classList.add('hidden');
+    document.getElementById('btn-bounds').setAttribute('aria-expanded', 'false');
+    this.boundsPopoverOpen = false;
+    this._syncBoundsUI();
+  }
+
+  applyWorldBounds(partialCfg = {}, recordUndo = true) {
+    if (recordUndo) {
+      this.pushUndoCheckpoint();
+    }
+    const nextState = computeWorldBoundsState(ARENA_W, ARENA_H, {
+      ...(this.sim.worldBounds || DEFAULT_WORLD_BOUNDS),
+      ...partialCfg,
+    });
+    // Remove ONLY old boundary bodies so user scene objects remain 100% untouched!
+    const existing = Composite.allBodies(this.engine.world).filter((b) => b.sb?.isBoundary);
+    for (let i = 0; i < existing.length; i++) {
+      Composite.remove(this.engine.world, existing[i]);
+    }
+    this.sim.worldBounds = nextState;
+    this.sim.boundaries = createArenaBoundaries(this.engine.world, ARENA_W, ARENA_H, nextState);
+    this._syncBoundsUI();
+  }
+
+  _syncBoundsUI() {
+    const wb = this.sim.worldBounds || computeWorldBoundsState(ARENA_W, ARENA_H, DEFAULT_WORLD_BOUNDS);
+    const btn = document.getElementById('btn-bounds');
+    const lbl = document.getElementById('bounds-label');
+    const matched = BOUNDS_PRESETS.find(
+      (p) =>
+        p.cfg.floor === wb.floor &&
+        p.cfg.ceiling === wb.ceiling &&
+        p.cfg.leftWall === wb.leftWall &&
+        p.cfg.rightWall === wb.rightWall
+    );
+    const isCustom = !matched || matched.id !== 'open';
+    if (btn) btn.classList.toggle('active', this.boundsPopoverOpen || isCustom);
+    if (lbl) {
+      lbl.textContent = !wb.floor && !wb.ceiling && !wb.leftWall && !wb.rightWall
+        ? '無境界'
+        : wb.floor && wb.ceiling && wb.leftWall && wb.rightWall
+        ? '密閉枠'
+        : wb.leftWall && wb.rightWall && wb.floor && !wb.ceiling
+        ? '水槽枠'
+        : isCustom
+        ? '枠カスタム'
+        : '空間枠';
+    }
+
+    const setTog = (id, on) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.toggle('on', on);
+      el.textContent = on ? 'ON' : 'OFF';
+    };
+    setTog('bounds-floor-toggle', wb.floor);
+    setTog('bounds-ceiling-toggle', wb.ceiling);
+    setTog('bounds-left-toggle', wb.leftWall);
+    setTog('bounds-right-toggle', wb.rightWall);
+
+    const wSl = document.getElementById('bounds-width-slider');
+    const hSl = document.getElementById('bounds-height-slider');
+    const wIn = document.getElementById('bounds-width-input');
+    const hIn = document.getElementById('bounds-height-input');
+    if (wSl) wSl.value = String(wb.boxWidth);
+    if (hSl) hSl.value = String(wb.boxHeight);
+    if (wIn && document.activeElement !== wIn) wIn.value = String(wb.boxWidth);
+    if (hIn && document.activeElement !== hIn) hIn.value = String(wb.boxHeight);
+
+    document.querySelectorAll('#bounds-presets .preset-chip').forEach((chip) => {
+      chip.classList.toggle('active', Boolean(matched && chip.dataset.boundsId === matched.id));
+    });
+  }
+
+  _pickPrimaryBody(bodies) {
+    if (!bodies || bodies.length === 0) return null;
+    return (
+      bodies.find((b) => b.sb?.kind === 'carBody') ||
+      bodies.find((b) => b.sb?.kind === 'ragdollPart' && b.sb?.partName === 'torso') ||
+      bodies.find((b) => !b.isStatic) ||
+      bodies[0]
+    );
+  }
+
+  setFollowBody(body, notify = true) {
+    const next = body && !body.sb?._removed && !body.sb?.isBoundary ? body : null;
+    const prev = this.followBody;
+    this.followBody = next;
+    this._syncFollowPill();
+    if (this.selectedBodies.size > 0) this._renderInspector();
+    if (notify) {
+      if (next) {
+        this.showToast(`カメラ追従 ON: ${next.sb.label || '物体'} (手動移動または F で解除)`);
+      } else if (prev) {
+        this.showToast('カメラ追従を解除しました');
+      }
+    }
+  }
+
+  toggleFollowSelected() {
+    if (this.followBody) {
+      this.setFollowBody(null, true);
+      return;
+    }
+    const target = this._pickPrimaryBody([...this.selectedBodies]);
+    if (!target) {
+      this.showToast('カメラ追従する物体を先に選択してください');
+      return;
+    }
+    this.setFollowBody(target, true);
+  }
+
+  _syncFollowPill() {
+    const pill = document.getElementById('follow-pill');
+    const lbl = document.getElementById('follow-pill-label');
+    if (!pill || !lbl) return;
+    if (this.followBody && !this.followBody.sb?._removed) {
+      const topBar = document.querySelector('.top-bar');
+      if (topBar) {
+        pill.style.top = `${Math.round(topBar.getBoundingClientRect().bottom + 10)}px`;
+      }
+      lbl.textContent = `追従中: ${this.followBody.sb.label || '物体'}`;
+      pill.classList.remove('hidden');
+    } else {
+      pill.classList.add('hidden');
+    }
   }
 
   _syncVfxButton() {
@@ -4590,6 +5010,9 @@ class KineticLabApp {
   }
 
   resetCamera() {
+    if (this.followBody) {
+      this.setFollowBody(null, false);
+    }
     const vw = this.canvas.clientWidth || window.innerWidth;
     const vh = this.canvas.clientHeight || window.innerHeight;
     const usableH = Math.max(360, vh - 190);
@@ -4616,6 +5039,7 @@ class KineticLabApp {
       camera: this.renderer.camera,
       electric: this.electric,
       wind: this.wind,
+      worldBounds: this.sim.worldBounds,
     });
   }
 
@@ -4643,12 +5067,14 @@ class KineticLabApp {
       }
     }
 
+    const prevFollowId = this.followBody?.sb?.id || null;
     this._cancelKeyRecording();
     this._releaseGrab();
     this.selectedConstraint = null;
     this.selectedWire = null;
     this.selectedBodies.clear();
     this.selectedBody = null;
+    this.followBody = null;
     this.accumulator = 0;
     this.vfx.clear();
 
@@ -4660,6 +5086,11 @@ class KineticLabApp {
       ARENA_W,
       ARENA_H
     );
+
+    if (prevFollowId && res.idToBody.has(prevFollowId)) {
+      this.followBody = res.idToBody.get(prevFollowId);
+    }
+    this._syncFollowPill();
 
     if (preserveSelection && prevSelectedIds.size > 0) {
       const restored = [];
@@ -4678,6 +5109,7 @@ class KineticLabApp {
 
     this._syncGravityUI();
     this._syncWindUI();
+    this._syncBoundsUI();
     this._updateHUD();
     this._renderControlsHUD();
     this._syncHistoryButtons();
@@ -4814,6 +5246,7 @@ class KineticLabApp {
     this.currentPreset = presetId;
     this._cancelKeyRecording();
     this._releaseGrab();
+    this.setFollowBody(null, false);
     this.selectBody(null);
     this.accumulator = 0;
     Composite.clear(this.engine.world, false);
@@ -4824,10 +5257,12 @@ class KineticLabApp {
     this.sim.clearKeys();
     this.sim.resetStats();
 
-    this.sim.boundaries = createArenaBoundaries(this.engine.world, ARENA_W, ARENA_H);
+    this.sim.worldBounds = computeWorldBoundsState(ARENA_W, ARENA_H, DEFAULT_WORLD_BOUNDS);
+    this.sim.boundaries = createArenaBoundaries(this.engine.world, ARENA_W, ARENA_H, this.sim.worldBounds);
     loadPreset(this.engine.world, presetId, ARENA_W, ARENA_H, this.water, this.electric, this.wind);
     this._syncGravityUI();
     this._syncWindUI();
+    this._syncBoundsUI();
     this._updateHUD();
     this._renderControlsHUD();
     this._syncHistoryButtons();
@@ -5019,6 +5454,9 @@ class KineticLabApp {
       } else if (e.key === 't' || e.key === 'T') {
         this.sound.unlock();
         this.toggleThermography();
+      } else if (e.key === 'f' || e.key === 'F') {
+        this.sound.unlock();
+        this.toggleFollowSelected();
       } else if (e.key === 'd' || e.key === 'D') {
         this.sound.unlock();
         this.duplicateSelected();
@@ -5031,6 +5469,8 @@ class KineticLabApp {
         this.closeGravityPopover();
         this.closeWindPopover();
         this.closeSnapPopover();
+        this.closeBoundsPopover();
+        this.closeVizPopover();
         this.selectBody(null);
       } else if (e.key === 'r' || e.key === 'R') {
         this.sound.unlock();
@@ -5374,6 +5814,10 @@ class KineticLabApp {
         if (Math.hypot(rawDx, rawDy) > threshold) {
           this.panMoved = true;
           this.canvas.style.cursor = 'grabbing';
+          if (this.followBody) {
+            this.setFollowBody(null, false);
+            this.showToast('手動操作によりカメラ追従を解除しました');
+          }
         }
         if (this.panMoved || !this.panClickTool) {
           const dx = rawDx / this.renderer.camera.zoom;
@@ -6764,6 +7208,20 @@ class KineticLabApp {
       this.sim.computeLaserPreview();
     }
 
+    // Smooth Camera Follow tracking (auto-disengages cleanly if target is destroyed/removed!)
+    if (this.followBody) {
+      if (this.followBody.sb?._removed || !Composite.get(this.engine.world, this.followBody.id, 'body')) {
+        this.followBody = null;
+        this._syncFollowPill();
+        if (this.selectedBodies.size > 0) this._renderInspector();
+        this.showToast('追従対象が消滅したためカメラ追従を解除しました');
+      } else {
+        const followAlpha = 1 - Math.exp(-14 * rawDt);
+        this.renderer.camera.x += (this.followBody.position.x - this.renderer.camera.x) * followAlpha;
+        this.renderer.camera.y += (this.followBody.position.y - this.renderer.camera.y) * followAlpha;
+      }
+    }
+
     const noCollideHoverEnd =
       this.isPointerDown && this.activeTool === 'noCollide' && this.dragStartBody
         ? this._queryBodyAt(this.mouseWorld, true)
@@ -6803,7 +7261,12 @@ class KineticLabApp {
       snappedWorld: this._snapPt(this.mouseWorld),
       snapEnabled: this.snapEnabled,
       gridStep: this.gridStep,
-      thermography: this.thermography,
+      thermography: this.viz.thermal,
+      vizThermal: this.viz.thermal,
+      vizWind: this.viz.wind,
+      vizVoltage: this.viz.voltage,
+      paused: this.paused,
+      followBody: this.followBody,
       thermalMode: this.toolOpts.thermalMode,
       fanMode: this.toolOpts.fanMode,
       fanWidth: this.toolOpts.fanWidth,

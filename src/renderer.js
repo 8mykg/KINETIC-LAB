@@ -41,6 +41,70 @@ function tempToThermoColor(temp, alpha = 1) {
   return alpha < 1 ? `rgba(${r}, ${g}, ${b}, ${alpha})` : `rgb(${r}, ${g}, ${b})`;
 }
 
+const VOLT_STOPS = [
+  [0, 51, 65, 85],
+  [6, 14, 165, 233],
+  [12, 56, 189, 248],
+  [24, 250, 204, 21],
+  [48, 249, 115, 22],
+  [72, 240, 171, 252],
+];
+
+function voltageToColor(volt, alpha = 1) {
+  const v = Math.max(0, Number.isFinite(volt) ? volt : 0);
+  let r = 51;
+  let g = 65;
+  let b = 85;
+  if (v >= VOLT_STOPS[VOLT_STOPS.length - 1][0]) {
+    [, r, g, b] = VOLT_STOPS[VOLT_STOPS.length - 1];
+  } else {
+    for (let i = 0; i < VOLT_STOPS.length - 1; i++) {
+      const s0 = VOLT_STOPS[i];
+      const s1 = VOLT_STOPS[i + 1];
+      if (v >= s0[0] && v <= s1[0]) {
+        const f = (v - s0[0]) / Math.max(1e-5, s1[0] - s0[0]);
+        r = Math.round(s0[1] + (s1[1] - s0[1]) * f);
+        g = Math.round(s0[2] + (s1[2] - s0[2]) * f);
+        b = Math.round(s0[3] + (s1[3] - s0[3]) * f);
+        break;
+      }
+    }
+  }
+  return alpha < 1 ? `rgba(${r}, ${g}, ${b}, ${alpha})` : `rgb(${r}, ${g}, ${b})`;
+}
+
+const WIND_STOPS = [
+  [0, 56, 189, 248],
+  [280, 34, 211, 238],
+  [550, 52, 211, 153],
+  [850, 250, 204, 21],
+  [1200, 249, 115, 22],
+  [1800, 236, 72, 153],
+];
+
+function windSpeedToColor(spd, alpha = 1) {
+  const s = Math.max(0, Number.isFinite(spd) ? spd : 0);
+  let r = 56;
+  let g = 189;
+  let b = 248;
+  if (s >= WIND_STOPS[WIND_STOPS.length - 1][0]) {
+    [, r, g, b] = WIND_STOPS[WIND_STOPS.length - 1];
+  } else {
+    for (let i = 0; i < WIND_STOPS.length - 1; i++) {
+      const s0 = WIND_STOPS[i];
+      const s1 = WIND_STOPS[i + 1];
+      if (s >= s0[0] && s <= s1[0]) {
+        const f = (s - s0[0]) / Math.max(1e-5, s1[0] - s0[0]);
+        r = Math.round(s0[1] + (s1[1] - s0[1]) * f);
+        g = Math.round(s0[2] + (s1[2] - s0[2]) * f);
+        b = Math.round(s0[3] + (s1[3] - s0[3]) * f);
+        break;
+      }
+    }
+  }
+  return alpha < 1 ? `rgba(${r}, ${g}, ${b}, ${alpha})` : `rgb(${r}, ${g}, ${b})`;
+}
+
 export class SandboxRenderer {
   constructor(canvas, engine, sim, vfx) {
     this.canvas = canvas;
@@ -97,10 +161,12 @@ export class SandboxRenderer {
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Background fill (shifts to deep thermal-camera dark indigo in Thermography mode)
-    const isThermo = Boolean(uiState?.thermography);
+    // Background fill (shifts to deep lab dark indigo in Thermography or Voltage Map mode)
+    const isThermo = Boolean(uiState?.vizThermal ?? uiState?.thermography);
+    const isWindViz = Boolean(uiState?.vizWind);
+    const isVoltViz = Boolean(uiState?.vizVoltage);
     const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
-    if (isThermo) {
+    if (isThermo || isVoltViz) {
       bgGrad.addColorStop(0, '#050714');
       bgGrad.addColorStop(1, '#0b1024');
     } else {
@@ -119,8 +185,13 @@ export class SandboxRenderer {
     ctx.translate(-this.camera.x, -this.camera.y);
 
     this._drawGrid(ctx, width, height, uiState?.snapEnabled, uiState?.gridStep);
-    this._drawGroundBackdrop(ctx, width, height);
+    this._drawWorldBoundaries(ctx, width, height);
     this.vfx.drawBackdrop(ctx);
+
+    // Wind vector field background layer (samples exact WindSystem field including all active fans!)
+    if (isWindViz && this.sim.wind) {
+      this._drawWindFieldOverlay(ctx, width, height, Boolean(uiState?.paused));
+    }
 
     // Laser beams
     this._drawLaserBeams(ctx);
@@ -148,7 +219,7 @@ export class SandboxRenderer {
         top: this.camera.y - height / (2 * z),
         bottom: this.camera.y + height / (2 * z),
       };
-      this.sim.water.draw(ctx, viewBounds, isThermo);
+      this.sim.water.draw(ctx, viewBounds, isThermo, isVoltViz);
     }
 
     // Wind & Fan airflow streamlines (zero-GC fixed pool)
@@ -176,9 +247,19 @@ export class SandboxRenderer {
     // Foreground VFX
     this.vfx.drawForeground(ctx);
 
+    // Voltage potential heatmap & live V badges (world-space)
+    if (isVoltViz && this.sim.electric) {
+      this._drawVoltageOverlay(ctx, sortedBodies, this.sim.electric, uiState);
+    }
+
     // Thermography floating temperature badges (world-space)
     if (isThermo) {
       this._drawThermographyLabels(ctx, bodies, uiState);
+    }
+
+    // Camera Follow subtle target corner reticle
+    if (uiState?.followBody && !uiState.followBody.sb?._removed) {
+      this._drawFollowReticle(ctx, uiState.followBody);
     }
 
     // Interactive tool previews, snap reticle, selection frame
@@ -188,12 +269,12 @@ export class SandboxRenderer {
 
     ctx.restore();
 
-    // Thermography scale bar legend (shifts left cleanly whenever #inspector is open!)
-    if (isThermo) {
+    // Multi-visualization screen-space scale legends (stack neatly & shift left whenever #inspector is open!)
+    if (isThermo || isWindViz || isVoltViz) {
       const inspOpen = Boolean(
         uiState?.selectedBodies?.size > 0 || uiState?.selectedConstraint || uiState?.selectedWire
       );
-      this._drawThermographyLegend(ctx, width, inspOpen);
+      this._drawVizLegends(ctx, width, inspOpen, isThermo, isWindViz, isVoltViz);
     }
 
     // Explosion screen flash
@@ -209,11 +290,15 @@ export class SandboxRenderer {
     const top = this.camera.y - viewH / (2 * z) - 100;
     const bottom = this.camera.y + viewH / (2 * z) + 100;
 
-    // Anchor grid Y-origin strictly to floorY so the bottom grid row sits 0px flush on the ground
-    // and never sinks into the subterranean slab, matching _snapPt() 100% pixel-for-pixel!
-    const floorY = this.sim.boundaries?.[0]?.sb?.floorY ?? 792;
-    const gridBottom = Math.min(bottom, floorY);
-    if (gridBottom < top) return;
+    // Anchor grid Y-origin strictly to floorY so the bottom grid row sits 0px flush on the ground;
+    // when floor is disabled (open space), extend grid seamlessly across the full viewport!
+    const wb = this.sim.worldBounds;
+    const floorY = wb?.floorY ?? 792;
+    const gridBottom = wb?.floor === false ? bottom : Math.min(bottom, floorY);
+    const gridTop = wb?.ceiling ? Math.max(top, wb.ceilingY) : top;
+    const gridLeft = wb?.leftWall ? Math.max(left, wb.leftX) : left;
+    const gridRight = wb?.rightWall ? Math.min(right, wb.rightX) : right;
+    if (gridBottom < gridTop || gridRight < gridLeft) return;
 
     const step = Math.max(5, Math.min(100, Number(gridStep) || 25));
     const minor = snapEnabled ? step : 50;
@@ -225,16 +310,17 @@ export class SandboxRenderer {
       ctx.lineWidth = 1 / z;
       ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.095)' : 'rgba(148, 163, 184, 0.055)';
       ctx.beginPath();
-      for (let x = Math.floor(left / minor) * minor; x <= right; x += minor) {
-        ctx.moveTo(x, top);
+      for (let x = Math.ceil(gridLeft / minor) * minor; x <= gridRight; x += minor) {
+        ctx.moveTo(x, gridTop);
         ctx.lineTo(x, gridBottom);
       }
-      const kMinMinor = Math.max(0, Math.floor((floorY - gridBottom) / minor));
-      const kMaxMinor = Math.ceil((floorY - top) / minor);
+      const kMinMinor = Math.floor((floorY - gridBottom) / minor);
+      const kMaxMinor = Math.ceil((floorY - gridTop) / minor);
       for (let k = kMinMinor; k <= kMaxMinor; k++) {
         const y = floorY - k * minor;
-        ctx.moveTo(left, y);
-        ctx.lineTo(right, y);
+        if (y < gridTop || y > gridBottom) continue;
+        ctx.moveTo(gridLeft, y);
+        ctx.lineTo(gridRight, y);
       }
       ctx.stroke();
     }
@@ -242,16 +328,17 @@ export class SandboxRenderer {
     ctx.lineWidth = 1 / z;
     ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.19)' : 'rgba(148, 163, 184, 0.135)';
     ctx.beginPath();
-    for (let x = Math.floor(left / major) * major; x <= right; x += major) {
-      ctx.moveTo(x, top);
+    for (let x = Math.ceil(gridLeft / major) * major; x <= gridRight; x += major) {
+      ctx.moveTo(x, gridTop);
       ctx.lineTo(x, gridBottom);
     }
-    const kMinMajor = Math.max(0, Math.floor((floorY - gridBottom) / major));
-    const kMaxMajor = Math.ceil((floorY - top) / major);
+    const kMinMajor = Math.floor((floorY - gridBottom) / major);
+    const kMaxMajor = Math.ceil((floorY - gridTop) / major);
     for (let k = kMinMajor; k <= kMaxMajor; k++) {
       const y = floorY - k * major;
-      ctx.moveTo(left, y);
-      ctx.lineTo(right, y);
+      if (y < gridTop || y > gridBottom) continue;
+      ctx.moveTo(gridLeft, y);
+      ctx.lineTo(gridRight, y);
     }
     ctx.stroke();
   }
@@ -296,41 +383,334 @@ export class SandboxRenderer {
     }
   }
 
-  _drawGroundBackdrop(ctx, viewW, viewH) {
-    const ground = this.sim.boundaries?.[0];
-    if (!ground || !ground.sb) return;
-    const floorY = ground.sb.floorY ?? ground.bounds.min.y;
+  _drawWorldBoundaries(ctx, viewW, viewH) {
+    const wb = this.sim.worldBounds;
+    if (!wb) return;
     const z = this.camera.zoom;
-    const left = Math.max(ground.bounds.min.x, this.camera.x - viewW / (2 * z) - 120);
-    const right = Math.min(ground.bounds.max.x, this.camera.x + viewW / (2 * z) + 120);
+    const left = this.camera.x - viewW / (2 * z) - 120;
+    const right = this.camera.x + viewW / (2 * z) + 120;
+    const top = this.camera.y - viewH / (2 * z) - 120;
     const bottom = this.camera.y + viewH / (2 * z) + 200;
-    if (bottom < floorY) return;
+    const tickStep = 200;
+    const edgeW = Math.max(1.5, 2 / z);
 
     ctx.save();
-    // Deep subterranean slab fill extending downward seamlessly
-    const grad = ctx.createLinearGradient(0, floorY, 0, floorY + 260);
-    grad.addColorStop(0, '#0f172a');
-    grad.addColorStop(1, '#070b14');
-    ctx.fillStyle = grad;
-    ctx.fillRect(left, floorY, right - left, Math.max(200, bottom - floorY));
 
-    // Subtle distance tick marks along the ground surface (every 200px) so panning has great spatial feel
-    const tickStep = 200;
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
-    ctx.lineWidth = 1 / z;
-    ctx.beginPath();
-    for (let x = Math.floor(left / tickStep) * tickStep; x <= right; x += tickStep) {
-      ctx.moveTo(x, floorY);
-      ctx.lineTo(x, floorY + 8);
+    if (wb.floor && bottom >= wb.floorY) {
+      const fLeft = wb.leftWall ? Math.max(left, wb.leftX) : Math.max(-100000, left);
+      const fRight = wb.rightWall ? Math.min(right, wb.rightX) : Math.min(100000, right);
+      if (fRight > fLeft) {
+        const grad = ctx.createLinearGradient(0, wb.floorY, 0, wb.floorY + 260);
+        grad.addColorStop(0, '#0f172a');
+        grad.addColorStop(1, '#070b14');
+        ctx.fillStyle = grad;
+        ctx.fillRect(left, wb.floorY, right - left, Math.max(200, bottom - wb.floorY));
+
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 1 / z;
+        ctx.beginPath();
+        for (let x = Math.ceil(fLeft / tickStep) * tickStep; x <= fRight; x += tickStep) {
+          ctx.moveTo(x, wb.floorY);
+          ctx.lineTo(x, wb.floorY + 8);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.54)';
+        ctx.lineWidth = edgeW;
+        ctx.beginPath();
+        ctx.moveTo(fLeft, wb.floorY + 0.5);
+        ctx.lineTo(fRight, wb.floorY + 0.5);
+        ctx.stroke();
+      }
     }
-    ctx.stroke();
 
-    // Crisp horizon surface line
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.52)';
-    ctx.lineWidth = Math.max(1.5, 2 / z);
+    if (wb.ceiling && top <= wb.ceilingY) {
+      const cLeft = wb.leftWall ? Math.max(left, wb.leftX) : Math.max(-100000, left);
+      const cRight = wb.rightWall ? Math.min(right, wb.rightX) : Math.min(100000, right);
+      if (cRight > cLeft) {
+        const grad = ctx.createLinearGradient(0, wb.ceilingY, 0, wb.ceilingY - 260);
+        grad.addColorStop(0, '#0f172a');
+        grad.addColorStop(1, '#070b14');
+        ctx.fillStyle = grad;
+        ctx.fillRect(left, top, right - left, Math.max(200, wb.ceilingY - top));
+
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 1 / z;
+        ctx.beginPath();
+        for (let x = Math.ceil(cLeft / tickStep) * tickStep; x <= cRight; x += tickStep) {
+          ctx.moveTo(x, wb.ceilingY);
+          ctx.lineTo(x, wb.ceilingY - 8);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.54)';
+        ctx.lineWidth = edgeW;
+        ctx.beginPath();
+        ctx.moveTo(cLeft, wb.ceilingY - 0.5);
+        ctx.lineTo(cRight, wb.ceilingY - 0.5);
+        ctx.stroke();
+      }
+    }
+
+    const wallTop = wb.ceiling ? Math.max(top, wb.ceilingY) : top;
+    const wallBot = wb.floor ? Math.min(bottom, wb.floorY) : bottom;
+
+    if (wb.leftWall && left <= wb.leftX) {
+      const grad = ctx.createLinearGradient(wb.leftX, 0, wb.leftX - 240, 0);
+      grad.addColorStop(0, '#0f172a');
+      grad.addColorStop(1, '#070b14');
+      ctx.fillStyle = grad;
+      ctx.fillRect(left, top, Math.max(200, wb.leftX - left), bottom - top);
+
+      if (wallBot > wallTop) {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 1 / z;
+        ctx.beginPath();
+        for (let y = wb.floorY - Math.ceil((wb.floorY - wallTop) / tickStep) * tickStep; y <= wallBot; y += tickStep) {
+          if (y < wallTop) continue;
+          ctx.moveTo(wb.leftX, y);
+          ctx.lineTo(wb.leftX - 8, y);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.54)';
+        ctx.lineWidth = edgeW;
+        ctx.beginPath();
+        ctx.moveTo(wb.leftX - 0.5, wallTop);
+        ctx.lineTo(wb.leftX - 0.5, wallBot);
+        ctx.stroke();
+      }
+    }
+
+    if (wb.rightWall && right >= wb.rightX) {
+      const grad = ctx.createLinearGradient(wb.rightX, 0, wb.rightX + 240, 0);
+      grad.addColorStop(0, '#0f172a');
+      grad.addColorStop(1, '#070b14');
+      ctx.fillStyle = grad;
+      ctx.fillRect(wb.rightX, top, Math.max(200, right - wb.rightX), bottom - top);
+
+      if (wallBot > wallTop) {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 1 / z;
+        ctx.beginPath();
+        for (let y = wb.floorY - Math.ceil((wb.floorY - wallTop) / tickStep) * tickStep; y <= wallBot; y += tickStep) {
+          if (y < wallTop) continue;
+          ctx.moveTo(wb.rightX, y);
+          ctx.lineTo(wb.rightX + 8, y);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.54)';
+        ctx.lineWidth = edgeW;
+        ctx.beginPath();
+        ctx.moveTo(wb.rightX + 0.5, wallTop);
+        ctx.lineTo(wb.rightX + 0.5, wallBot);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  _drawWindFieldOverlay(ctx, viewW, viewH, paused = false) {
+    const wind = this.sim.wind;
+    if (!wind) return;
+    if (paused) wind.refreshActiveFans(this.sim);
+
+    const z = this.camera.zoom;
+    const wb = this.sim.worldBounds;
+    const left = this.camera.x - viewW / (2 * z) - 40;
+    const right = this.camera.x + viewW / (2 * z) + 40;
+    const top = this.camera.y - viewH / (2 * z) - 40;
+    const bottom = this.camera.y + viewH / (2 * z) + 40;
+    const minX = wb?.leftWall ? Math.max(left, wb.leftX + 12) : left;
+    const maxX = wb?.rightWall ? Math.min(right, wb.rightX - 12) : right;
+    const minY = wb?.ceiling ? Math.max(top, wb.ceilingY + 12) : top;
+    const maxY = wb?.floor ? Math.min(bottom, wb.floorY - 12) : bottom;
+    if (maxX <= minX || maxY <= minY) return;
+
+    const step = Math.max(46, Math.min(130, Math.round(68 / Math.sqrt(Math.max(0.25, z)) / 10) * 10));
+    const startX = Math.floor(minX / step) * step + step * 0.5;
+    const startY = Math.floor(minY / step) * step + step * 0.5;
+    const sample = { x: 0, y: 0 };
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (let y = startY; y <= maxY; y += step) {
+      for (let x = startX; x <= maxX; x += step) {
+        wind.sampleWindAt(x, y, sample);
+        const spd = Math.hypot(sample.x, sample.y);
+        if (spd < 8) {
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+          ctx.beginPath();
+          ctx.arc(x, y, 1.8 / Math.max(0.45, z), 0, Math.PI * 2);
+          ctx.fill();
+          continue;
+        }
+        const nx = sample.x / spd;
+        const ny = sample.y / spd;
+        const len = Math.min(step * 0.74, 10 + Math.pow(spd / 42, 0.72) * 7.5);
+        const x1 = x - nx * len * 0.42;
+        const y1 = y - ny * len * 0.42;
+        const x2 = x + nx * len * 0.58;
+        const y2 = y + ny * len * 0.58;
+        const alpha = Math.min(0.92, 0.34 + (spd / 700) * 0.55);
+        const col = windSpeedToColor(spd, alpha);
+
+        ctx.strokeStyle = col;
+        ctx.fillStyle = col;
+        ctx.lineWidth = Math.max(1.2, Math.min(2.8, 1.3 + spd / 650)) / Math.sqrt(Math.max(0.5, z));
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+
+        const headLen = Math.min(9.5, Math.max(4.5, len * 0.32));
+        const headW = headLen * 0.54;
+        const bx = x2 - nx * headLen;
+        const by = y2 - ny * headLen;
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(bx - ny * headW, by + nx * headW);
+        ctx.lineTo(bx + ny * headW, by - nx * headW);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawVoltageOverlay(ctx, bodies, electric, uiState) {
+    const z = this.camera.zoom;
+    const fontSize = Math.max(9.5, Math.min(12.5, 11 / Math.sqrt(z)));
+    const elecKinds = new Set(['battery', 'switch', 'relay', 'electromagnet', 'piston', 'pistonHead', 'lamp', 'fan']);
+
+    ctx.save();
+    for (let i = 0; i < bodies.length; i++) {
+      const body = bodies[i];
+      const sb = body.sb;
+      if (!sb || sb._removed || sb.isBoundary || sb.kind === 'ropeLink' || sb.kind === 'beltLink') continue;
+      const bodyV =
+        sb.kind === 'battery' && sb.powerMode === 'generator'
+          ? Math.max(sb.generatedVoltage || 0, sb.voltage || 0)
+          : sb.voltage || 0;
+      const axleV = sb.axleVoltage || 0;
+      const peakV = Math.max(bodyV, axleV);
+      const isElec = elecKinds.has(sb.kind) || Boolean(sb.conductive) || Boolean(sb.electricControlled);
+      if (!isElec && peakV < 0.5) continue;
+
+      const fillCol = voltageToColor(peakV, peakV >= 2.5 ? 0.56 : 0.24);
+      const strokeCol = voltageToColor(peakV, peakV >= 2.5 ? 0.96 : 0.45);
+      const parts = body.parts.length > 1 ? body.parts.slice(1) : [body];
+
+      ctx.save();
+      if (peakV >= 12) {
+        ctx.shadowColor = voltageToColor(peakV, 0.85);
+        ctx.shadowBlur = Math.min(20, 6 + peakV * 0.22);
+      }
+      ctx.fillStyle = fillCol;
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = (peakV >= 2.5 ? 2.0 : 1.1) / Math.max(0.5, z);
+      for (let p = 0; p < parts.length; p++) {
+        const verts = parts[p].vertices;
+        ctx.beginPath();
+        ctx.moveTo(verts[0].x, verts[0].y);
+        for (let vi = 1; vi < verts.length; vi++) ctx.lineTo(verts[vi].x, verts[vi].y);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    ctx.font = `700 ${fontSize.toFixed(1)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (let i = 0; i < bodies.length; i++) {
+      const body = bodies[i];
+      const sb = body.sb;
+      if (!sb || sb._removed || sb.isBoundary || sb.kind === 'ropeLink' || sb.kind === 'beltLink') continue;
+      const bodyV =
+        sb.kind === 'battery' && sb.powerMode === 'generator'
+          ? Math.max(sb.generatedVoltage || 0, sb.voltage || 0)
+          : sb.voltage || 0;
+      const axleV = sb.axleVoltage || 0;
+      const peakV = Math.max(bodyV, axleV);
+      const isElecPart = elecKinds.has(sb.kind);
+      const isSelected = Boolean(uiState?.selectedBodies?.has(body));
+      if (!isElecPart && !isSelected && peakV < 1.5) continue;
+
+      const label =
+        axleV >= 2.5 && axleV > bodyV + 1
+          ? `軸 ${axleV.toFixed(1)}V`
+          : `${peakV.toFixed(1)}V`;
+      const tw = ctx.measureText(label).width + 10;
+      const th = fontSize + 6;
+      const thermoActive = Boolean(uiState?.vizThermal ?? uiState?.thermography);
+      const topY = body.bounds.min.y - th * 0.65 - (thermoActive ? th + 7 : 4) / z;
+      const cx = body.position.x;
+
+      ctx.fillStyle = 'rgba(5, 8, 22, 0.84)';
+      this._roundRect(ctx, cx - tw / 2, topY - th / 2, tw, th, 4);
+      ctx.fill();
+      ctx.strokeStyle = voltageToColor(peakV, 0.92);
+      ctx.lineWidth = 1.2 / z;
+      ctx.stroke();
+
+      ctx.fillStyle = peakV >= 48 ? '#fdf4ff' : peakV >= 2.5 ? voltageToColor(peakV, 1) : '#94a3b8';
+      ctx.fillText(label, cx, topY + 0.5);
+    }
+
+    const wires = electric?.wires || [];
+    for (let i = 0; i < wires.length; i++) {
+      const w = wires[i];
+      if (!w.active || (w.voltage || 0) < 2.5) continue;
+      const ep = electric.getWireWorldEndpoints(w);
+      if (!ep) continue;
+      const dist = Math.hypot(ep.b.x - ep.a.x, ep.b.y - ep.a.y);
+      if (dist < 46) continue;
+      const sag = Math.min(46, dist * 0.14);
+      const mx = (ep.a.x + ep.b.x) * 0.5;
+      const my = (ep.a.y + ep.b.y) * 0.5 + sag * 0.5;
+      const label = `${Math.round(w.voltage)}V`;
+      const tw = ctx.measureText(label).width + 8;
+      const th = fontSize + 4;
+      ctx.fillStyle = 'rgba(5, 8, 22, 0.82)';
+      this._roundRect(ctx, mx - tw / 2, my - th / 2, tw, th, 4);
+      ctx.fill();
+      ctx.strokeStyle = voltageToColor(w.voltage, 0.88);
+      ctx.lineWidth = 1 / z;
+      ctx.stroke();
+      ctx.fillStyle = voltageToColor(w.voltage, 1);
+      ctx.fillText(label, mx, my + 0.5);
+    }
+
+    ctx.restore();
+  }
+
+  _drawFollowReticle(ctx, body) {
+    const z = Math.max(0.3, this.camera.zoom);
+    const bnd = body.bounds;
+    const pad = 8 / z;
+    const len = 10 / z;
+    const pulse = 0.55 + 0.4 * Math.sin(this.time * 5.2);
+    const x1 = bnd.min.x - pad;
+    const y1 = bnd.min.y - pad;
+    const x2 = bnd.max.x + pad;
+    const y2 = bnd.max.y + pad;
+
+    ctx.save();
+    ctx.strokeStyle = `rgba(56, 189, 248, ${pulse.toFixed(2)})`;
+    ctx.lineWidth = 2 / z;
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(left, floorY + 0.5);
-    ctx.lineTo(right, floorY + 0.5);
+    ctx.moveTo(x1, y1 + len); ctx.lineTo(x1, y1); ctx.lineTo(x1 + len, y1);
+    ctx.moveTo(x2 - len, y1); ctx.lineTo(x2, y1); ctx.lineTo(x2, y1 + len);
+    ctx.moveTo(x1, y2 - len); ctx.lineTo(x1, y2); ctx.lineTo(x1 + len, y2);
+    ctx.moveTo(x2 - len, y2); ctx.lineTo(x2, y2); ctx.lineTo(x2, y2 - len);
     ctx.stroke();
     ctx.restore();
   }
@@ -881,7 +1261,7 @@ export class SandboxRenderer {
     ctx.restore();
   }
 
-  _drawThermographyLegend(ctx, viewW, inspectorOpen = false) {
+  _drawVizLegends(ctx, viewW, inspectorOpen = false, showThermo = false, showWind = false, showVoltage = false) {
     const barW = 190;
     const barH = 10;
     const padX = 10;
@@ -897,43 +1277,100 @@ export class SandboxRenderer {
       }
     }
 
-    ctx.save();
-    this._roundRect(ctx, x, y, boxW, boxH, 9);
-    ctx.fillStyle = 'rgba(10, 15, 30, 0.86)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    const drawLegendBox = (title, stops, ticks, borderCol) => {
+      ctx.save();
+      this._roundRect(ctx, x, y, boxW, boxH, 9);
+      ctx.fillStyle = 'rgba(10, 15, 30, 0.86)';
+      ctx.fill();
+      ctx.strokeStyle = borderCol;
+      ctx.lineWidth = 1;
+      ctx.stroke();
 
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.textAlign = 'left';
-    ctx.fillText('THERMOGRAPHY (°C)', x + padX, y + 12);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(title, x + padX, y + 12);
 
-    const gx = x + padX;
-    const gy = y + 17;
-    const grad = ctx.createLinearGradient(gx, gy, gx + barW, gy);
-    grad.addColorStop(0.0, tempToThermoColor(-120));
-    grad.addColorStop(0.18, tempToThermoColor(-10));
-    grad.addColorStop(0.32, tempToThermoColor(20));
-    grad.addColorStop(0.52, tempToThermoColor(220));
-    grad.addColorStop(0.74, tempToThermoColor(650));
-    grad.addColorStop(0.9, tempToThermoColor(1000));
-    grad.addColorStop(1.0, '#ffffff');
-    this._roundRect(ctx, gx, gy, barW, barH, 4);
-    ctx.fillStyle = grad;
-    ctx.fill();
+      const gx = x + padX;
+      const gy = y + 17;
+      const grad = ctx.createLinearGradient(gx, gy, gx + barW, gy);
+      for (const [pos, col] of stops) grad.addColorStop(pos, col);
+      this._roundRect(ctx, gx, gy, barW, barH, 4);
+      ctx.fillStyle = grad;
+      ctx.fill();
 
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = '600 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.textAlign = 'left';
-    ctx.fillText('-100', gx, y + 36);
-    ctx.textAlign = 'center';
-    ctx.fillText('20', gx + barW * 0.32, y + 36);
-    ctx.fillText('500', gx + barW * 0.68, y + 36);
-    ctx.textAlign = 'right';
-    ctx.fillText('1200+', gx + barW, y + 36);
-    ctx.restore();
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 8.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      for (const [frac, align, txt] of ticks) {
+        ctx.textAlign = align;
+        ctx.fillText(txt, gx + barW * frac, y + 36);
+      }
+      ctx.restore();
+      y += boxH + 6;
+    };
+
+    if (showThermo) {
+      drawLegendBox(
+        'THERMOGRAPHY (°C)',
+        [
+          [0.0, tempToThermoColor(-120)],
+          [0.18, tempToThermoColor(-10)],
+          [0.32, tempToThermoColor(20)],
+          [0.52, tempToThermoColor(220)],
+          [0.74, tempToThermoColor(650)],
+          [0.9, tempToThermoColor(1000)],
+          [1.0, '#ffffff'],
+        ],
+        [
+          [0, 'left', '-100'],
+          [0.32, 'center', '20'],
+          [0.68, 'center', '500'],
+          [1, 'right', '1200+'],
+        ],
+        'rgba(249, 115, 22, 0.42)'
+      );
+    }
+
+    if (showWind) {
+      drawLegendBox(
+        'WIND FIELD (px/s)',
+        [
+          [0.0, windSpeedToColor(0)],
+          [0.25, windSpeedToColor(360)],
+          [0.5, windSpeedToColor(700)],
+          [0.75, windSpeedToColor(1150)],
+          [1.0, windSpeedToColor(1800)],
+        ],
+        [
+          [0, 'left', '0'],
+          [0.33, 'center', '450'],
+          [0.67, 'center', '1000'],
+          [1, 'right', '1800+'],
+        ],
+        'rgba(56, 189, 248, 0.42)'
+      );
+    }
+
+    if (showVoltage) {
+      drawLegendBox(
+        'VOLTAGE MAP (V)',
+        [
+          [0.0, voltageToColor(0)],
+          [0.16, voltageToColor(12)],
+          [0.36, voltageToColor(24)],
+          [0.68, voltageToColor(48)],
+          [1.0, voltageToColor(72)],
+        ],
+        [
+          [0, 'left', '0V'],
+          [0.22, 'center', '12V'],
+          [0.45, 'center', '24V'],
+          [0.72, 'center', '48V'],
+          [1, 'right', '72V'],
+        ],
+        'rgba(250, 204, 21, 0.42)'
+      );
+    }
   }
 
   _drawMetal(ctx, sb) {

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
-  <link rel="stylesheet" href="./style.css?v=29" />
+  <link rel="stylesheet" href="./style.css?v=30" />
 </head>
 <body>
   <canvas id="sandbox-canvas"></canvas>
@@ -41,6 +41,11 @@
         <span id="wind-label">無風</span>
       </button>
 
+      <button id="btn-bounds" class="ctrl-btn" title="地面・壁・天井の自由設定（無限地面の消去・密閉ボックス等）" aria-expanded="false">
+        <span id="bounds-icon" class="icon-slot"></span>
+        <span id="bounds-label">空間枠</span>
+      </button>
+
       <div class="snap-control">
         <button id="btn-snap" class="ctrl-btn" title="グリッドスナップ ON/OFF (G)">
           <span id="snap-icon" class="icon-slot"></span>
@@ -49,9 +54,9 @@
         <button id="btn-snap-size" class="snap-size-badge" type="button" title="スナップのグリッド間隔を変更" aria-expanded="false">25px</button>
       </div>
 
-      <button id="btn-thermo" class="ctrl-btn" title="サーモグラフィ温度表示 ON/OFF (T)">
+      <button id="btn-thermo" class="ctrl-btn" title="可視化モード（温度サーモ[T] / 風ベクトル場 / 電圧マップ）" aria-expanded="false">
         <span id="thermo-icon" class="icon-slot"></span>
-        <span>サーモ</span>
+        <span id="viz-label">可視化</span>
       </button>
 
       <button id="btn-vfx" class="ctrl-btn" title="パーティクル・エフェクト表示切替（標準 / 控えめ / 最小）">
@@ -202,6 +207,76 @@
     </div>
   </div>
 
+  <!-- World Boundaries Popover (Floor / Ceiling / Left & Right Walls) -->
+  <div id="bounds-popover" class="popover glass-panel hidden" role="dialog" aria-label="地面・壁・天井設定">
+    <div class="popover-header">
+      <span class="popover-title">地面・壁・天井</span>
+      <button id="bounds-reset" class="popover-link" type="button">オープンに戻す</button>
+    </div>
+    <div id="bounds-presets" class="preset-grid bounds-preset-grid"></div>
+    <div class="popover-sliders">
+      <div class="insp-row-inline">
+        <span class="insp-label">無限地面 (床)</span>
+        <button id="bounds-floor-toggle" class="insp-toggle on" type="button">ON</button>
+      </div>
+      <div class="insp-row-inline">
+        <span class="insp-label">天井</span>
+        <button id="bounds-ceiling-toggle" class="insp-toggle" type="button">OFF</button>
+      </div>
+      <div class="insp-row-inline">
+        <span class="insp-label">左の壁</span>
+        <button id="bounds-left-toggle" class="insp-toggle" type="button">OFF</button>
+      </div>
+      <div class="insp-row-inline">
+        <span class="insp-label">右の壁</span>
+        <button id="bounds-right-toggle" class="insp-toggle" type="button">OFF</button>
+      </div>
+      <div class="insp-row">
+        <div class="insp-label">
+          <span>左右壁の幅</span>
+          <span class="range-num-wrap"><input id="bounds-width-input" class="range-num-input" type="number" min="400" max="4000" step="40" value="1360" /><span class="range-unit">px</span></span>
+        </div>
+        <input id="bounds-width-slider" class="insp-range" type="range" min="400" max="4000" step="40" value="1360" />
+      </div>
+      <div class="insp-row">
+        <div class="insp-label">
+          <span>天井の高さ</span>
+          <span class="range-num-wrap"><input id="bounds-height-input" class="range-num-input" type="number" min="300" max="2400" step="20" value="740" /><span class="range-unit">px</span></span>
+        </div>
+        <input id="bounds-height-slider" class="insp-range" type="range" min="300" max="2400" step="20" value="740" />
+      </div>
+    </div>
+  </div>
+
+  <!-- Multi-Visualization Overlay Popover (Thermo / Wind Vector Field / Voltage Map) -->
+  <div id="viz-popover" class="popover glass-panel hidden" role="dialog" aria-label="可視化オーバーレイ設定">
+    <div class="popover-header">
+      <span class="popover-title">可視化モード (重ね表示可)</span>
+      <button id="viz-reset" class="popover-link" type="button">すべて OFF</button>
+    </div>
+    <div class="popover-sliders">
+      <div class="insp-row-inline">
+        <span class="insp-label"><span class="viz-dot viz-dot-thermo"></span>温度・サーモ (T)</span>
+        <button id="viz-thermal-toggle" class="insp-toggle" type="button">OFF</button>
+      </div>
+      <div class="insp-row-inline">
+        <span class="insp-label"><span class="viz-dot viz-dot-wind"></span>風場ベクトル</span>
+        <button id="viz-wind-toggle" class="insp-toggle" type="button">OFF</button>
+      </div>
+      <div class="insp-row-inline">
+        <span class="insp-label"><span class="viz-dot viz-dot-volt"></span>電圧・回路マップ</span>
+        <button id="viz-voltage-toggle" class="insp-toggle" type="button">OFF</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Camera Follow Indicator Pill -->
+  <div id="follow-pill" class="follow-pill glass-panel hidden" role="status" aria-live="polite">
+    <span id="follow-pill-icon" class="icon-slot"></span>
+    <span id="follow-pill-label">追従中</span>
+    <button id="btn-follow-stop" class="follow-stop-btn" type="button" title="カメラ追従を解除 (F)">解除</button>
+  </div>
+
   <!-- Algodoo-style Object Inspector Panel (Right Side, shown when a body is selected) -->
   <aside id="inspector" class="inspector glass-panel hidden">
     <div class="inspector-header">
@@ -256,7 +331,7 @@
     <span><kbd>作図中Shift</kbd> 正方形 / 15°</span>
     <span><kbd>右クリック長押し</kbd> 連続消去 / 切断</span>
     <span><kbd>Ctrl+Z/Y</kbd> 戻す/進む　<kbd>Ctrl+S/O</kbd> 保存/読込</span>
-    <span><kbd>Space</kbd> 停止　<kbd>G</kbd> スナップ　<kbd>T</kbd> サーモ</span>
+    <span><kbd>Space</kbd> 停止　<kbd>G</kbd> スナップ　<kbd>T</kbd> サーモ　<kbd>F</kbd> 追従</span>
   </div>
 
   <!-- Toast feedback -->
@@ -266,20 +341,20 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/audio.js": "./src/audio.js?v=29",
-      "./src/electric.js": "./src/electric.js?v=29",
-      "./src/entities.js": "./src/entities.js?v=29",
-      "./src/icons.js": "./src/icons.js?v=29",
-      "./src/presets.js": "./src/presets.js?v=29",
-      "./src/renderer.js": "./src/renderer.js?v=29",
-      "./src/serializer.js": "./src/serializer.js?v=29",
-      "./src/simulation.js": "./src/simulation.js?v=29",
-      "./src/vfx.js": "./src/vfx.js?v=29",
-      "./src/water.js": "./src/water.js?v=29",
-      "./src/wind.js": "./src/wind.js?v=29"
+      "./src/audio.js": "./src/audio.js?v=30",
+      "./src/electric.js": "./src/electric.js?v=30",
+      "./src/entities.js": "./src/entities.js?v=30",
+      "./src/icons.js": "./src/icons.js?v=30",
+      "./src/presets.js": "./src/presets.js?v=30",
+      "./src/renderer.js": "./src/renderer.js?v=30",
+      "./src/serializer.js": "./src/serializer.js?v=30",
+      "./src/simulation.js": "./src/simulation.js?v=30",
+      "./src/vfx.js": "./src/vfx.js?v=30",
+      "./src/water.js": "./src/water.js?v=30",
+      "./src/wind.js": "./src/wind.js?v=30"
     }
   }
   </script>
-  <script type="module" src="./src/main.js?v=29"></script>
+  <script type="module" src="./src/main.js?v=30"></script>
 </body>
 </html>

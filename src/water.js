@@ -26,6 +26,32 @@ function fluidThermoColor(temp, alpha = 0.85) {
   return `rgba(255, 255, 255, ${alpha})`;
 }
 
+function fluidVoltageColor(voltage, alpha = 0.86) {
+  const v = Number.isFinite(voltage) ? voltage : 0;
+  if (v < 2.5) return `rgba(51, 65, 85, ${alpha * 0.65})`;
+  if (v < 14) return `rgba(56, 189, 248, ${alpha})`;
+  if (v < 28) return `rgba(250, 204, 21, ${alpha})`;
+  if (v < 50) return `rgba(249, 115, 22, ${alpha})`;
+  return `rgba(240, 171, 252, ${alpha})`;
+}
+
+function unpackWorldBounds(boundsOrFloorY) {
+  if (boundsOrFloorY && typeof boundsOrFloorY === 'object') {
+    return {
+      floorY: boundsOrFloorY.floor ? (boundsOrFloorY.floorY ?? 792) : null,
+      ceilingY: boundsOrFloorY.ceiling ? (boundsOrFloorY.ceilingY ?? 52) : null,
+      leftX: boundsOrFloorY.leftWall ? (boundsOrFloorY.leftX ?? 20) : null,
+      rightX: boundsOrFloorY.rightWall ? (boundsOrFloorY.rightX ?? 1380) : null,
+    };
+  }
+  return {
+    floorY: Number.isFinite(boundsOrFloorY) ? boundsOrFloorY : null,
+    ceilingY: null,
+    leftX: null,
+    rightX: null,
+  };
+}
+
 const H = 26; // Interaction smoothing radius (px)
 const INV_H = 1 / H;
 const H_SQ = H * H;
@@ -155,16 +181,17 @@ export class WaterSystem {
   }
 
   // Called from 120Hz physics loop; executes deterministically at fixed 60Hz (dt = 1/60)
-  stepFrom120Hz(floorY = 792) {
+  stepFrom120Hz(boundsOrFloorY = 792) {
     this._stepToggle = (this._stepToggle + 1) & 1;
     if (this._stepToggle !== 0) return;
-    this.update(1 / 60, floorY);
+    this.update(1 / 60, boundsOrFloorY);
   }
 
-  update(dt = 1 / 60, floorY = 792) {
+  update(dt = 1 / 60, boundsOrFloorY = 792) {
     const particles = this.particles;
     const n = particles.length;
     if (n === 0) return;
+    const bounds = unpackWorldBounds(boundsOrFloorY);
 
     const gx = this.engine.gravity.x * GRAV_SCALE_PX;
     const gy = this.engine.gravity.y * GRAV_SCALE_PX;
@@ -344,11 +371,13 @@ export class WaterSystem {
       pi.y += dispY;
     }
 
-    // 6. Rigid-body & ground collisions + buoyancy + waterwheel torque
-    this._resolveRigidCollisions(bodies, floorY, dt);
+    // 6. Rigid-body & configurable world boundary collisions + buoyancy + waterwheel torque
+    this._resolveRigidCollisions(bodies, bounds, dt);
 
     // 7. Derive updated velocities & prune only particles far off the infinite map
     const invDt = 1 / dt;
+    const maxDropY = bounds.floorY !== null ? bounds.floorY + 2500 : 5800;
+    const minDropY = bounds.ceilingY !== null ? bounds.ceilingY - 2500 : -5800;
     for (let i = particles.length - 1; i >= 0; i--) {
       const p = particles[i];
       let vx = (p.x - p.px) * invDt;
@@ -362,7 +391,7 @@ export class WaterSystem {
       p.vx = vx * 0.999;
       p.vy = vy * 0.999;
 
-      if (p.y > floorY + 2500 || Math.abs(p.x) > 98000) {
+      if (p.y > maxDropY || p.y < minDropY || Math.abs(p.x) > 98000) {
         particles.splice(i, 1);
         continue;
       }
@@ -445,7 +474,7 @@ export class WaterSystem {
             { x: svx / FIXED_HZ, y: svy / FIXED_HZ },
             24
           );
-          this.evacuateParticlesFromBody(ingot, 2.0, floorY);
+          this.evacuateParticlesFromBody(ingot, 2.0, bounds.floorY);
           this.vfx?.spawnSteam(ingot.position.x, ingot.position.y, 0.55);
           this.sound?.playMetalSolidify(ingot.position.x, ingot.position.y);
           this._solidifyCooldown = 0.14;
@@ -467,12 +496,12 @@ export class WaterSystem {
     let limY = floorY;
     for (let i = 0; i < allBodies.length; i++) {
       const sb = allBodies[i];
-      if (sb.sb?.isBoundary && limY === null) limY = sb.sb.floorY ?? 792;
+      if (sb.sb?.kind === 'ground' && limY === undefined) limY = sb.sb.floorY ?? 792;
       if (sb.isStatic && !sb.isSensor && !sb.sb?.isBoundary && !sb.sb?._removed) {
         statics.push(sb);
       }
     }
-    if (limY === null) limY = 792;
+    if (limY === undefined) limY = null;
 
     for (let i = 0; i < particles.length; i++) {
       const p = particles[i];
@@ -496,8 +525,8 @@ export class WaterSystem {
 
       let sx = hit.nx * (hit.pen + 0.5);
       let sy = hit.ny * (hit.pen + 0.5);
-      // Never push fluid below the solid ground plane; deflect upward instead
-      if (p.y + sy > limY - p.r) {
+      // Never push fluid below the solid ground plane when floor is active; deflect upward instead
+      if (limY !== null && p.y + sy > limY - p.r) {
         sy = bnd.min.y - p.r - 0.5 - p.y;
         sx = 0;
       } else {
@@ -537,11 +566,12 @@ export class WaterSystem {
     }
   }
 
-  _resolveRigidCollisions(bodies, floorY, dt) {
+  _resolveRigidCollisions(bodies, bounds, dt) {
     const particles = this.particles;
     const n = particles.length;
     const gx = this.engine.gravity.x;
     const gy = this.engine.gravity.y;
+    const { floorY, ceilingY, leftX, rightX } = bounds;
 
     const solids = [];
     for (let i = 0; i < bodies.length; i++) {
@@ -555,13 +585,27 @@ export class WaterSystem {
     const contactCounts = new Map();
     const toRemove = new Set();
 
-    // Ground collision
-    for (let i = 0; i < n; i++) {
-      const p = particles[i];
-      const limitY = floorY - p.r;
-      if (p.y > limitY) {
-        p.y = limitY;
-        p.px += (p.x - p.px) * 0.04;
+    // Configurable world boundary collisions (leakproof analytical planes for active floor / ceiling / walls)
+    if (floorY !== null || ceilingY !== null || leftX !== null || rightX !== null) {
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        const r = p.r;
+        if (floorY !== null && p.y > floorY - r) {
+          p.y = floorY - r;
+          p.px += (p.x - p.px) * 0.04;
+        }
+        if (ceilingY !== null && p.y < ceilingY + r) {
+          p.y = ceilingY + r;
+          p.px += (p.x - p.px) * 0.04;
+        }
+        if (leftX !== null && p.x < leftX + r) {
+          p.x = leftX + r;
+          p.py += (p.y - p.py) * 0.04;
+        }
+        if (rightX !== null && p.x > rightX - r) {
+          p.x = rightX - r;
+          p.py += (p.y - p.py) * 0.04;
+        }
       }
     }
 
@@ -655,8 +699,8 @@ export class WaterSystem {
           continue;
         }
 
-        const limitY = floorY - r;
-        const pinchedAgainstFloor = ny > 0.35 && p.y + ny * pen > limitY + 0.5;
+        const limitY = floorY !== null ? floorY - r : Infinity;
+        const pinchedAgainstFloor = floorY !== null && ny > 0.35 && p.y + ny * pen > limitY + 0.5;
         if (pinchedAgainstFloor) {
           // Particle is squeezed between body underside & solid floor:
           // slide horizontally out from under the block instead of hydraulic-jacking the block skyward!
@@ -809,8 +853,8 @@ export class WaterSystem {
     }
   }
 
-  // Viewport-culled fluid renderer supporting both Water and glowing Molten Metal!
-  draw(ctx, viewBounds = null, thermography = false) {
+  // Viewport-culled fluid renderer supporting Water, glowing Molten Metal, Thermography, and Voltage Map!
+  draw(ctx, viewBounds = null, thermography = false, voltageView = false) {
     const particles = this.particles;
     const n = particles.length;
     if (n === 0) return;
@@ -821,6 +865,24 @@ export class WaterSystem {
     const maxY = viewBounds ? viewBounds.bottom + 30 : Infinity;
 
     ctx.save();
+
+    if (voltageView && !thermography) {
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const v = p.voltage || 0;
+        ctx.fillStyle = fluidVoltageColor(v, v >= 2.5 ? 0.38 : 0.22);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r * (v >= 2.5 ? 1.85 : 1.5), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = fluidVoltageColor(v, v >= 2.5 ? 0.92 : 0.5);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r * 1.15, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      return;
+    }
 
     if (thermography) {
       // Per-drop temperature-accurate FLIR fluid rendering

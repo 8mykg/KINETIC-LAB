@@ -210,6 +210,52 @@ export class WindSystem {
     return outObj;
   }
 
+  // Read-only active fan refresh so Wind Field Visualization works even while simulation is paused!
+  refreshActiveFans(sim = null) {
+    const bodies = Composite.allBodies(this.world);
+    const activeKeys = sim?.activeKeys;
+    const fans = this._activeFans;
+    fans.length = 0;
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i];
+      const sb = b.sb;
+      if (!sb || sb._removed || sb.kind !== 'fan') continue;
+      const elecV = sb.voltage || 0;
+      const elecPower = elecV >= 3.0;
+      let firing = false;
+      let voltScale = 1.0;
+      if (sb.electricControlled) {
+        firing = elecPower;
+        voltScale = elecPower ? Math.min(2.2, Math.max(0.55, elecV / 12)) : 0;
+      } else if (sb.keyActivate) {
+        firing = Boolean(activeKeys?.has(sb.keyActivate));
+      } else {
+        firing = Boolean(sb.fanActive);
+      }
+      if (!firing) continue;
+      const effPower = (sb.fanPower ?? 850) * voltScale;
+      const dx = Math.cos(b.angle);
+      const dy = Math.sin(b.angle);
+      const halfLen = (sb.w || 34) * 0.5;
+      const ductW = sb.h || sb.fanWidth || 88;
+      fans.push({
+        body: b,
+        cx: b.position.x,
+        cy: b.position.y,
+        halfLen,
+        dx,
+        dy,
+        nx: -dy,
+        ny: dx,
+        range: sb.fanRange ?? 380,
+        halfW: ductW * 0.5,
+        speed: effPower,
+        suck: sb.fanMode === 'suck',
+        openBack: Boolean(sb.fanOpenBack),
+      });
+    }
+  }
+
   // Called once per 120Hz substep from SandboxSimulation.update(FIXED_DT)
   stepFrom120Hz(sim, dt120) {
     this.time += dt120;

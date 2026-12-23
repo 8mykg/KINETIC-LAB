@@ -41,6 +41,19 @@ export class SandboxSimulation {
     this.justPressedKeys = new Set();
     this.laserBeams = [];
     this.boundaries = [];
+    this.worldBounds = {
+      floor: true,
+      ceiling: false,
+      leftWall: false,
+      rightWall: false,
+      boxWidth: 1360,
+      boxHeight: 740,
+      floorY: 792,
+      ceilingY: 52,
+      leftX: 20,
+      rightX: 1380,
+      centerX: 700,
+    };
     this.stats = {
       explosions: 0,
       shattered: 0,
@@ -793,8 +806,8 @@ export class SandboxSimulation {
         if (sb._removed) continue;
       }
 
-      // Clean up objects only if they fall far beneath the ground or past the huge ground edges
-      if (!body.isStatic && (body.position.y > 4000 || Math.abs(body.position.x) > 98000)) {
+      // Clean up stray dynamic objects only if they fall/drift very far off the arena
+      if (!body.isStatic && (body.position.y > 6000 || body.position.y < -6000 || Math.abs(body.position.x) > 98000)) {
         this.removeBodySafely(body);
       }
     }
@@ -810,8 +823,7 @@ export class SandboxSimulation {
 
     // Update 2D SPH water particles deterministically at fixed 60Hz (every 2x 120Hz steps)
     if (this.water && this.water.count > 0) {
-      const floorY = this.boundaries?.[0]?.sb?.floorY ?? 792;
-      this.water.stepFrom120Hz(floorY);
+      this.water.stepFrom120Hz(this.worldBounds || 792);
     }
 
     // Update Wind, Aerodynamic Drag/Lift, Windmill Torque & Electric Fans (60Hz deterministic + 120Hz blades)
@@ -1679,7 +1691,7 @@ export class SandboxSimulation {
             particles.splice(idx, 1);
           }
 
-          const floorY = this.boundaries?.[0]?.sb?.floorY ?? 792;
+          const activeFloorY = this.worldBounds?.floor ? this.worldBounds.floorY : null;
           const cube = createIceBlock(avgX, avgY, 24, 24, { temp: -28 });
           Composite.add(this.world, cube);
           stabilizePhaseSpawnedBody(
@@ -1688,7 +1700,7 @@ export class SandboxSimulation {
             { x: avgVx / FIXED_HZ, y: avgVy / FIXED_HZ },
             24
           );
-          this.water.evacuateParticlesFromBody(cube, 2.0, floorY);
+          this.water.evacuateParticlesFromBody(cube, 2.0, activeFloorY);
           this.vfx.spawnRing(cube.position.x, cube.position.y, '#67e8f9', 22);
           this.sound.playIceFreeze(cube.position.x, cube.position.y);
           sb._freezeCooldown = 0.28;

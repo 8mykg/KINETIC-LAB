@@ -2614,34 +2614,146 @@ export function createWall(x, y, w, h, angle = 0) {
 
 export const GROUND_WIDTH = 200000;
 export const GROUND_THICKNESS = 400;
+export const DEFAULT_WORLD_BOUNDS = Object.freeze({
+  floor: true,
+  ceiling: false,
+  leftWall: false,
+  rightWall: false,
+  boxWidth: 1360,
+  boxHeight: 740,
+});
 
-export function createArenaBoundaries(world, width, height) {
-  // Algodoo-style open world: no ceiling, no side walls, vast continuous ground plane
+export function normalizeWorldBounds(cfg = null) {
+  const src = cfg && typeof cfg === 'object' ? cfg : {};
+  return {
+    floor: src.floor !== undefined ? Boolean(src.floor) : DEFAULT_WORLD_BOUNDS.floor,
+    ceiling: Boolean(src.ceiling),
+    leftWall: Boolean(src.leftWall),
+    rightWall: Boolean(src.rightWall),
+    boxWidth: Math.max(400, Math.min(4000, Math.round(Number(src.boxWidth) || DEFAULT_WORLD_BOUNDS.boxWidth))),
+    boxHeight: Math.max(300, Math.min(2400, Math.round(Number(src.boxHeight) || DEFAULT_WORLD_BOUNDS.boxHeight))),
+  };
+}
+
+export function computeWorldBoundsState(width, height, boundsCfg = null) {
+  const cfg = normalizeWorldBounds(boundsCfg);
   const floorY = height - 28;
-  const floor = Bodies.rectangle(
-    width / 2,
-    floorY + GROUND_THICKNESS / 2,
-    GROUND_WIDTH,
-    GROUND_THICKNESS,
-    {
-      isStatic: true,
-      friction: 0.78,
-      restitution: 0.15,
-    }
-  );
-
-  tagBody(floor, {
-    kind: 'ground',
-    label: '地面',
-    material: 'stone',
-    isBoundary: true,
+  const centerX = width / 2;
+  const halfW = cfg.boxWidth * 0.5;
+  return {
+    ...cfg,
     floorY,
-    color: '#0f172a',
-    accent: '#1e293b',
-  });
+    ceilingY: floorY - cfg.boxHeight,
+    leftX: centerX - halfW,
+    rightX: centerX + halfW,
+    centerX,
+  };
+}
 
-  Composite.add(world, floor);
-  return [floor];
+export function createArenaBoundaries(world, width, height, boundsCfg = null) {
+  // Configurable world boundaries: infinite open ground (default), zero-boundary space,
+  // open-top tank (left/right walls), or fully enclosed lab box (floor + ceiling + walls)!
+  const st = computeWorldBoundsState(width, height, boundsCfg);
+  const created = [];
+  const wallOpts = {
+    isStatic: true,
+    friction: 0.78,
+    restitution: 0.15,
+  };
+
+  if (st.floor) {
+    const floor = Bodies.rectangle(
+      st.centerX,
+      st.floorY + GROUND_THICKNESS / 2,
+      GROUND_WIDTH,
+      GROUND_THICKNESS,
+      wallOpts
+    );
+    tagBody(floor, {
+      kind: 'ground',
+      label: '地面',
+      material: 'stone',
+      isBoundary: true,
+      boundaryRole: 'floor',
+      floorY: st.floorY,
+      color: '#0f172a',
+      accent: '#1e293b',
+    });
+    created.push(floor);
+  }
+
+  if (st.ceiling) {
+    const ceiling = Bodies.rectangle(
+      st.centerX,
+      st.ceilingY - GROUND_THICKNESS / 2,
+      GROUND_WIDTH,
+      GROUND_THICKNESS,
+      wallOpts
+    );
+    tagBody(ceiling, {
+      kind: 'boundary',
+      label: '天井',
+      material: 'stone',
+      isBoundary: true,
+      boundaryRole: 'ceiling',
+      ceilingY: st.ceilingY,
+      floorY: st.floorY,
+      color: '#0f172a',
+      accent: '#1e293b',
+    });
+    created.push(ceiling);
+  }
+
+  const wallSpanH = 200000;
+  const wallCenterY = (st.floorY + st.ceilingY) * 0.5;
+  if (st.leftWall) {
+    const lw = Bodies.rectangle(
+      st.leftX - GROUND_THICKNESS / 2,
+      wallCenterY,
+      GROUND_THICKNESS,
+      wallSpanH,
+      wallOpts
+    );
+    tagBody(lw, {
+      kind: 'boundary',
+      label: '左の壁',
+      material: 'stone',
+      isBoundary: true,
+      boundaryRole: 'leftWall',
+      wallX: st.leftX,
+      floorY: st.floorY,
+      color: '#0f172a',
+      accent: '#1e293b',
+    });
+    created.push(lw);
+  }
+
+  if (st.rightWall) {
+    const rw = Bodies.rectangle(
+      st.rightX + GROUND_THICKNESS / 2,
+      wallCenterY,
+      GROUND_THICKNESS,
+      wallSpanH,
+      wallOpts
+    );
+    tagBody(rw, {
+      kind: 'boundary',
+      label: '右の壁',
+      material: 'stone',
+      isBoundary: true,
+      boundaryRole: 'rightWall',
+      wallX: st.rightX,
+      floorY: st.floorY,
+      color: '#0f172a',
+      accent: '#1e293b',
+    });
+    created.push(rw);
+  }
+
+  if (created.length > 0) {
+    Composite.add(world, created);
+  }
+  return created;
 }
 
 // Duplicate a single sandbox entity cleanly with a small offset
