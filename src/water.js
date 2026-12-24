@@ -68,7 +68,7 @@ const MAX_SPEED = 1450;
 const HASH_SIZE = 8192;
 const HASH_MASK = HASH_SIZE - 1;
 const MAX_NEIGHBORS_PER_DROP = 64;
-const HARD_SAFETY_CAP = 6000; // Prevents tab freeze while never deleting existing water
+const HARD_SAFETY_CAP = 12000; // Prevents tab freeze while never deleting existing water
 
 export class WaterSystem {
   constructor(engine, vfx, sound = null) {
