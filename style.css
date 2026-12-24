@@ -105,7 +105,8 @@ html, body {
 .preset-controls {
   display: flex;
   align-items: center;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .ctrl-btn {
@@ -116,13 +117,15 @@ html, body {
   font-size: 11px;
   font-weight: 600;
   height: 28px;
-  padding: 0 9px;
+  padding: 0 7px;
   border-radius: 8px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background 0.14s ease, border-color 0.14s ease, transform 0.08s ease;
 }
 
@@ -218,6 +221,75 @@ body.json-dragover::after {
   grid-template-columns: repeat(2, 1fr);
 }
 
+.theme-preset-grid {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.theme-swatch-bar {
+  display: inline-flex;
+  width: 34px;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  margin-bottom: 2px;
+}
+
+.theme-swatch-half {
+  flex: 1;
+  height: 100%;
+}
+
+.color-palette-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 5px;
+  padding: 2px 0;
+}
+
+.color-swatch-btn {
+  appearance: none;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  max-height: 24px;
+  border-radius: 6px;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.color-swatch-btn:hover {
+  transform: scale(1.1);
+  border-color: #ffffff;
+}
+
+.color-swatch-btn.active {
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.78);
+}
+
+.color-picker-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.color-native-input {
+  width: 26px;
+  height: 22px;
+  padding: 1px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.85);
+  cursor: pointer;
+}
+
+.color-hex-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
 .viz-dot {
   display: inline-block;
   width: 8px;
@@ -290,7 +362,7 @@ body.json-dragover::after {
 }
 
 .speed-slider {
-  width: 78px;
+  width: 64px;
   accent-color: var(--accent);
   cursor: pointer;
   margin: 0;

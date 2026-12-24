@@ -72,6 +72,7 @@ const SERIALIZABLE_SB_KEYS = [
   'initAng',
   'color',
   'accent',
+  'customColor',
   'groupId',
   'groupName',
   'zIndex',
@@ -270,6 +271,7 @@ export function serializeScene(engine, water = null, meta = {}) {
   const wires = meta.electric ? meta.electric.serializeWires() : [];
   const wind = meta.wind ? meta.wind.serializeConfig() : null;
   const worldBounds = meta.worldBounds ? normalizeWorldBounds(meta.worldBounds) : null;
+  const worldTheme = meta.worldTheme ? { ...meta.worldTheme } : null;
 
   return {
     app: 'KINETIC_LAB_2D',
@@ -281,6 +283,7 @@ export function serializeScene(engine, water = null, meta = {}) {
     },
     wind,
     worldBounds,
+    worldTheme,
     camera: meta.camera
       ? {
           x: r2(meta.camera.x),
@@ -704,7 +707,7 @@ export function deserializeScene(data, engine, sim, water, arenaW = 1400, arenaH
   }
 
   ensureCountersAbove(maxEntityId, maxGroupId);
-  return { idToBody, camera: data.camera || null };
+  return { idToBody, camera: data.camera || null, worldTheme: data.worldTheme || null };
 }
 
 export class HistoryManager {

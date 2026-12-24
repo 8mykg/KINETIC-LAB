@@ -18,6 +18,7 @@ export const ICONS = {
   thermo: svg('<path d="M14 14.76V5a2 2 0 0 0-4 0v9.76a4 4 0 1 0 4 0z"/><circle cx="12" cy="17.5" r="1.5" fill="currentColor" stroke="none"/><line x1="12" y1="10" x2="12" y2="16"/>', 15),
   viz: svg('<path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>', 15),
   bounds: svg('<rect x="3.5" y="4" width="17" height="16" rx="2" stroke-dasharray="3.5 2.5"/><line x1="3.5" y1="20" x2="20.5" y2="20" stroke-width="2.2"/>', 15),
+  palette: svg('<circle cx="12" cy="12" r="9"/><circle cx="9" cy="9.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="14.5" cy="9" r="1.2" fill="currentColor" stroke="none"/><circle cx="8.5" cy="14" r="1.2" fill="currentColor" stroke="none"/><path d="M14.5 14.5a2.2 2.2 0 1 0 3.2 2.5"/>', 15),
   follow: svg('<circle cx="12" cy="12" r="3.2"/><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/>', 14),
   vfx: svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/>', 15),
   wind: svg('<path d="M9.59 4.59A2 2 0 1 1 11 8H2"/><path d="M12.59 19.41A2 2 0 1 0 14 16H2"/><path d="M17.73 7.73A2.5 2.5 0 1 1 19.5 12H2"/>', 15),

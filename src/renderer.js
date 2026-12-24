@@ -5,6 +5,189 @@ import { computeGearGeometry, computeBeltLoopPoints } from './entities.js';
 
 const { Composite, Constraint } = window.Matter;
 
+export const BODY_COLOR_PALETTE = [
+  { hex: '#38bdf8', name: 'シアン' },
+  { hex: '#3b82f6', name: 'ブルー' },
+  { hex: '#8b5cf6', name: 'バイオレット' },
+  { hex: '#ec4899', name: 'ピンク' },
+  { hex: '#f43f5e', name: 'レッド' },
+  { hex: '#f97316', name: 'オレンジ' },
+  { hex: '#eab308', name: 'ゴールド' },
+  { hex: '#22c55e', name: 'エメラルド' },
+  { hex: '#14b8a6', name: 'ティール' },
+  { hex: '#c88a4b', name: 'ウッド' },
+  { hex: '#f8fafc', name: 'ホワイト' },
+  { hex: '#334155', name: 'チャコール' },
+];
+
+export const DEFAULT_WORLD_THEME = Object.freeze({
+  preset: 'dark_lab',
+  groundStyle: 'auto', // 'auto' | 'slate' | 'grass' | 'steel' | 'concrete' | 'lunar'
+  showGrid: true,
+  customBg: '',
+  customGround: '',
+});
+
+export const WORLD_THEMES = {
+  dark_lab: {
+    id: 'dark_lab',
+    name: 'ダークラボ',
+    sub: '標準',
+    sky: ['#0a0f1c', '#101827'],
+    gridMinor: 'rgba(148, 163, 184, 0.055)',
+    gridMajor: 'rgba(148, 163, 184, 0.135)',
+    snapMinor: 'rgba(56, 189, 248, 0.095)',
+    snapMajor: 'rgba(56, 189, 248, 0.19)',
+    groundStyle: 'slate',
+    ground: ['#0f172a', '#070b14'],
+    edge: 'rgba(56, 189, 248, 0.54)',
+    tick: 'rgba(148, 163, 184, 0.22)',
+    swatch: ['#0a0f1c', '#38bdf8'],
+  },
+  blueprint: {
+    id: 'blueprint',
+    name: '設計図 CAD',
+    sub: '青写真',
+    sky: ['#091e3a', '#0f3057'],
+    gridMinor: 'rgba(125, 211, 252, 0.115)',
+    gridMajor: 'rgba(186, 230, 253, 0.26)',
+    snapMinor: 'rgba(255, 255, 255, 0.16)',
+    snapMajor: 'rgba(255, 255, 255, 0.34)',
+    groundStyle: 'steel',
+    ground: ['#0b2545', '#061529'],
+    edge: 'rgba(186, 230, 253, 0.82)',
+    tick: 'rgba(186, 230, 253, 0.42)',
+    swatch: ['#0f3057', '#bae6fd'],
+  },
+  space: {
+    id: 'space',
+    name: 'ディープ宇宙',
+    sub: '星空',
+    sky: ['#02040d', '#090e22'],
+    gridMinor: 'rgba(148, 163, 184, 0.038)',
+    gridMajor: 'rgba(148, 163, 184, 0.095)',
+    snapMinor: 'rgba(129, 140, 248, 0.11)',
+    snapMajor: 'rgba(165, 180, 252, 0.24)',
+    groundStyle: 'lunar',
+    ground: ['#1e293b', '#0b1120'],
+    edge: 'rgba(148, 163, 184, 0.58)',
+    tick: 'rgba(148, 163, 184, 0.25)',
+    swatch: ['#040714', '#818cf8'],
+  },
+  daylight: {
+    id: 'daylight',
+    name: '青空＆草原',
+    sub: '屋外',
+    sky: ['#38bdf8', '#bae6fd', '#e0f2fe'],
+    gridMinor: 'rgba(15, 23, 42, 0.065)',
+    gridMajor: 'rgba(15, 23, 42, 0.145)',
+    snapMinor: 'rgba(2, 132, 199, 0.16)',
+    snapMajor: 'rgba(2, 132, 199, 0.34)',
+    groundStyle: 'grass',
+    ground: ['#7c4a26', '#46250f'],
+    edge: '#16a34a',
+    tick: 'rgba(255, 255, 255, 0.34)',
+    swatch: ['#7dd3fc', '#22c55e'],
+  },
+  sunset: {
+    id: 'sunset',
+    name: '夕暮れ',
+    sub: '茜空',
+    sky: ['#1e1b4b', '#7c2d12', '#fb923c'],
+    gridMinor: 'rgba(255, 237, 213, 0.065)',
+    gridMajor: 'rgba(255, 237, 213, 0.145)',
+    snapMinor: 'rgba(253, 186, 116, 0.14)',
+    snapMajor: 'rgba(253, 186, 116, 0.28)',
+    groundStyle: 'slate',
+    ground: ['#1c1917', '#0c0a09'],
+    edge: 'rgba(251, 146, 60, 0.78)',
+    tick: 'rgba(253, 186, 116, 0.3)',
+    swatch: ['#7c2d12', '#fb923c'],
+  },
+  studio_light: {
+    id: 'studio_light',
+    name: 'ライトラボ',
+    sub: '白背景',
+    sky: ['#f8fafc', '#e2e8f0'],
+    gridMinor: 'rgba(51, 65, 85, 0.085)',
+    gridMajor: 'rgba(51, 65, 85, 0.19)',
+    snapMinor: 'rgba(2, 132, 199, 0.16)',
+    snapMajor: 'rgba(2, 132, 199, 0.34)',
+    groundStyle: 'concrete',
+    ground: ['#cbd5e1', '#94a3b8'],
+    edge: '#334155',
+    tick: 'rgba(51, 65, 85, 0.38)',
+    swatch: ['#f1f5f9', '#64748b'],
+  },
+};
+
+export const WORLD_THEME_LIST = Object.values(WORLD_THEMES);
+
+export function normalizeWorldTheme(raw = null) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const preset = WORLD_THEMES[src.preset] ? src.preset : DEFAULT_WORLD_THEME.preset;
+  const validGround = ['auto', 'slate', 'grass', 'steel', 'concrete', 'lunar'];
+  const groundStyle = validGround.includes(src.groundStyle) ? src.groundStyle : 'auto';
+  const hexRe = /^#[0-9a-fA-F]{6}$/;
+  return {
+    preset,
+    groundStyle,
+    showGrid: src.showGrid !== false,
+    customBg: typeof src.customBg === 'string' && hexRe.test(src.customBg) ? src.customBg : '',
+    customGround: typeof src.customGround === 'string' && hexRe.test(src.customGround) ? src.customGround : '',
+  };
+}
+
+const HEX_RGB_CACHE = new Map();
+function hexToRgb(hex) {
+  if (!hex || typeof hex !== 'string') return [100, 116, 139];
+  const cached = HEX_RGB_CACHE.get(hex);
+  if (cached) return cached;
+  let h = hex.trim();
+  if (h.startsWith('#')) h = h.slice(1);
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  if (h.length !== 6) return [100, 116, 139];
+  const rgb = [
+    parseInt(h.slice(0, 2), 16) || 0,
+    parseInt(h.slice(2, 4), 16) || 0,
+    parseInt(h.slice(4, 6), 16) || 0,
+  ];
+  if (HEX_RGB_CACHE.size < 256) HEX_RGB_CACHE.set(hex, rgb);
+  return rgb;
+}
+
+function shadeHex(hex, factor = 1, alpha = 1) {
+  const [r0, g0, b0] = hexToRgb(hex);
+  let r, g, b;
+  if (factor >= 1) {
+    const t = Math.min(1, factor - 1);
+    r = Math.round(r0 + (255 - r0) * t);
+    g = Math.round(g0 + (255 - g0) * t);
+    b = Math.round(b0 + (255 - b0) * t);
+  } else {
+    const f = Math.max(0, factor);
+    r = Math.round(r0 * f);
+    g = Math.round(g0 * f);
+    b = Math.round(b0 * f);
+  }
+  return alpha < 1 ? `rgba(${r}, ${g}, ${b}, ${alpha})` : `rgb(${r}, ${g}, ${b})`;
+}
+
+// Pre-computed deterministic starfield for Space theme (zero per-frame allocations!)
+const SPACE_STARS = Array.from({ length: 120 }, (_, i) => {
+  const s1 = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+  const s2 = Math.sin(i * 269.5 + 183.3) * 43758.5453;
+  const s3 = Math.sin(i * 419.2 + 71.9) * 43758.5453;
+  return {
+    u: s1 - Math.floor(s1),
+    v: s2 - Math.floor(s2),
+    layer: i % 3 === 0 ? 0.34 : i % 3 === 1 ? 0.18 : 0.08,
+    r: i % 11 === 0 ? 2.0 : i % 4 === 0 ? 1.35 : 0.9,
+    alpha: 0.35 + (s3 - Math.floor(s3)) * 0.6,
+    tint: i % 9 === 0 ? '#bae6fd' : i % 13 === 0 ? '#fde68a' : '#f8fafc',
+  };
+});
+
 const THERMO_STOPS = [
   [-120, 30, 27, 90],
   [-20, 2, 132, 199],
@@ -161,20 +344,37 @@ export class SandboxRenderer {
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Background fill (shifts to deep lab dark indigo in Thermography or Voltage Map mode)
+    // Background fill (honors customizable World Theme; switches to deep dark lab in Thermo / Voltage mode)
     const isThermo = Boolean(uiState?.vizThermal ?? uiState?.thermography);
     const isWindViz = Boolean(uiState?.vizWind);
     const isVoltViz = Boolean(uiState?.vizVoltage);
+    const themeCfg = normalizeWorldTheme(uiState?.worldTheme);
+    const theme = WORLD_THEMES[themeCfg.preset] || WORLD_THEMES.dark_lab;
+
     const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
     if (isThermo || isVoltViz) {
       bgGrad.addColorStop(0, '#050714');
       bgGrad.addColorStop(1, '#0b1024');
+    } else if (themeCfg.customBg) {
+      bgGrad.addColorStop(0, shadeHex(themeCfg.customBg, 0.88));
+      bgGrad.addColorStop(1, shadeHex(themeCfg.customBg, 1.12));
     } else {
-      bgGrad.addColorStop(0, '#0a0f1c');
-      bgGrad.addColorStop(1, '#101827');
+      const stops = theme.sky;
+      if (stops.length === 3) {
+        bgGrad.addColorStop(0, stops[0]);
+        bgGrad.addColorStop(0.58, stops[1]);
+        bgGrad.addColorStop(1, stops[2]);
+      } else {
+        bgGrad.addColorStop(0, stops[0]);
+        bgGrad.addColorStop(1, stops[1]);
+      }
     }
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, width, height);
+
+    if (!isThermo && !isVoltViz && !themeCfg.customBg) {
+      this._drawThemeSkyDecor(ctx, width, height, themeCfg.preset);
+    }
 
     // Camera transform + VFX screen shake
     const shake = this.vfx.getShakeOffset();
@@ -184,8 +384,10 @@ export class SandboxRenderer {
     ctx.scale(this.camera.zoom, this.camera.zoom);
     ctx.translate(-this.camera.x, -this.camera.y);
 
-    this._drawGrid(ctx, width, height, uiState?.snapEnabled, uiState?.gridStep);
-    this._drawWorldBoundaries(ctx, width, height);
+    if (themeCfg.showGrid || uiState?.snapEnabled) {
+      this._drawGrid(ctx, width, height, uiState?.snapEnabled, uiState?.gridStep, isThermo || isVoltViz ? WORLD_THEMES.dark_lab : theme);
+    }
+    this._drawWorldBoundaries(ctx, width, height, themeCfg, isThermo || isVoltViz);
     this.vfx.drawBackdrop(ctx);
 
     // Wind vector field background layer (samples exact WindSystem field including all active fans!)
@@ -283,7 +485,67 @@ export class SandboxRenderer {
     ctx.restore();
   }
 
-  _drawGrid(ctx, viewW, viewH, snapEnabled, gridStep = 25) {
+  _drawThemeSkyDecor(ctx, viewW, viewH, preset) {
+    if (preset === 'space') {
+      ctx.save();
+      // Subtle distant nebula glow
+      const neb = ctx.createRadialGradient(viewW * 0.72, viewH * 0.28, 20, viewW * 0.72, viewH * 0.28, viewW * 0.42);
+      neb.addColorStop(0, 'rgba(99, 102, 241, 0.14)');
+      neb.addColorStop(0.55, 'rgba(56, 189, 248, 0.05)');
+      neb.addColorStop(1, 'rgba(15, 23, 42, 0)');
+      ctx.fillStyle = neb;
+      ctx.fillRect(0, 0, viewW, viewH);
+
+      // Multi-layer camera-parallax starfield!
+      const camX = this.camera.x;
+      const camY = this.camera.y;
+      for (let i = 0; i < SPACE_STARS.length; i++) {
+        const s = SPACE_STARS[i];
+        const sx = (((s.u * viewW - camX * s.layer * 0.25) % viewW) + viewW) % viewW;
+        const sy = (((s.v * viewH - camY * s.layer * 0.25) % viewH) + viewH) % viewH;
+        const twinkle = 0.78 + 0.22 * Math.sin(this.time * (1.5 + s.layer * 5) + i);
+        ctx.globalAlpha = s.alpha * twinkle;
+        ctx.fillStyle = s.tint;
+        ctx.beginPath();
+        ctx.arc(sx, sy, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    } else if (preset === 'daylight') {
+      ctx.save();
+      // Soft drifting clouds with gentle parallax
+      const drift = this.time * 5 - this.camera.x * 0.08;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.52)';
+      for (let i = 0; i < 6; i++) {
+        const span = viewW + 320;
+        const cx = ((((i * 290 + drift) % span) + span) % span) - 160;
+        const cy = 95 + (i % 3) * 68;
+        const r = 26 + (i % 2) * 10;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.arc(cx + r * 0.9, cy - r * 0.22, r * 0.82, 0, Math.PI * 2);
+        ctx.arc(cx + r * 1.7, cy + r * 0.06, r * 0.7, 0, Math.PI * 2);
+        ctx.arc(cx - r * 0.8, cy + r * 0.14, r * 0.65, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    } else if (preset === 'sunset') {
+      ctx.save();
+      const sunX = viewW * 0.52 - (this.camera.x - 700) * 0.03;
+      const sunY = viewH * 0.66;
+      const glow = ctx.createRadialGradient(sunX, sunY, 18, sunX, sunY, 240);
+      glow.addColorStop(0, 'rgba(254, 240, 138, 0.72)');
+      glow.addColorStop(0.28, 'rgba(251, 146, 60, 0.34)');
+      glow.addColorStop(1, 'rgba(251, 146, 60, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 240, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  _drawGrid(ctx, viewW, viewH, snapEnabled, gridStep = 25, theme = WORLD_THEMES.dark_lab) {
     const z = this.camera.zoom;
     const left = this.camera.x - viewW / (2 * z) - 100;
     const right = this.camera.x + viewW / (2 * z) + 100;
@@ -308,7 +570,7 @@ export class SandboxRenderer {
     const showMinor = minor * z >= 4.5;
     if (showMinor) {
       ctx.lineWidth = 1 / z;
-      ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.095)' : 'rgba(148, 163, 184, 0.055)';
+      ctx.strokeStyle = snapEnabled ? theme.snapMinor : theme.gridMinor;
       ctx.beginPath();
       for (let x = Math.ceil(gridLeft / minor) * minor; x <= gridRight; x += minor) {
         ctx.moveTo(x, gridTop);
@@ -326,7 +588,7 @@ export class SandboxRenderer {
     }
 
     ctx.lineWidth = 1 / z;
-    ctx.strokeStyle = snapEnabled ? 'rgba(56, 189, 248, 0.19)' : 'rgba(148, 163, 184, 0.135)';
+    ctx.strokeStyle = snapEnabled ? theme.snapMajor : theme.gridMajor;
     ctx.beginPath();
     for (let x = Math.ceil(gridLeft / major) * major; x <= gridRight; x += major) {
       ctx.moveTo(x, gridTop);
@@ -383,7 +645,7 @@ export class SandboxRenderer {
     }
   }
 
-  _drawWorldBoundaries(ctx, viewW, viewH) {
+  _drawWorldBoundaries(ctx, viewW, viewH, themeCfg = DEFAULT_WORLD_THEME, darkOverride = false) {
     const wb = this.sim.worldBounds;
     if (!wb) return;
     const z = this.camera.zoom;
@@ -394,19 +656,79 @@ export class SandboxRenderer {
     const tickStep = 200;
     const edgeW = Math.max(1.5, 2 / z);
 
+    const theme = darkOverride ? WORLD_THEMES.dark_lab : (WORLD_THEMES[themeCfg.preset] || WORLD_THEMES.dark_lab);
+    const gStyle = darkOverride ? 'slate' : (themeCfg.groundStyle === 'auto' ? theme.groundStyle : themeCfg.groundStyle);
+    const customG = !darkOverride && themeCfg.customGround ? themeCfg.customGround : '';
+    const gTopCol = customG ? customG : gStyle === 'grass' ? '#7c4a26' : gStyle === 'steel' ? '#1e293b' : gStyle === 'concrete' ? '#cbd5e1' : gStyle === 'lunar' ? '#273244' : theme.ground[0];
+    const gBotCol = customG ? shadeHex(customG, 0.55) : gStyle === 'grass' ? '#46250f' : gStyle === 'steel' ? '#0f172a' : gStyle === 'concrete' ? '#94a3b8' : gStyle === 'lunar' ? '#0f172a' : theme.ground[1];
+    const edgeCol = customG ? shadeHex(customG, 1.35) : gStyle === 'grass' ? '#16a34a' : gStyle === 'steel' ? '#fbbf24' : gStyle === 'concrete' ? '#334155' : theme.edge;
+    const tickCol = theme.tick;
+
     ctx.save();
 
     if (wb.floor && bottom >= wb.floorY) {
       const fLeft = wb.leftWall ? Math.max(left, wb.leftX) : Math.max(-100000, left);
       const fRight = wb.rightWall ? Math.min(right, wb.rightX) : Math.min(100000, right);
       if (fRight > fLeft) {
+        const slabH = Math.max(200, bottom - wb.floorY);
         const grad = ctx.createLinearGradient(0, wb.floorY, 0, wb.floorY + 260);
-        grad.addColorStop(0, '#0f172a');
-        grad.addColorStop(1, '#070b14');
+        grad.addColorStop(0, gTopCol);
+        grad.addColorStop(1, gBotCol);
         ctx.fillStyle = grad;
-        ctx.fillRect(left, wb.floorY, right - left, Math.max(200, bottom - wb.floorY));
+        ctx.fillRect(left, wb.floorY, right - left, slabH);
 
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        // Surface texture accents by groundStyle!
+        if (gStyle === 'grass' && !customG) {
+          // Lush layered turf strip along the ground surface
+          ctx.fillStyle = '#22c55e';
+          ctx.fillRect(fLeft, wb.floorY, fRight - fLeft, 9);
+          ctx.fillStyle = '#16a34a';
+          ctx.fillRect(fLeft, wb.floorY + 9, fRight - fLeft, 5);
+          // Subtle soil strata pebbles
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+          for (let x = Math.ceil(fLeft / 90) * 90; x <= fRight; x += 90) {
+            ctx.beginPath();
+            ctx.arc(x + 18, wb.floorY + 34, 4, 0, Math.PI * 2);
+            ctx.arc(x + 58, wb.floorY + 58, 3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (gStyle === 'steel') {
+          // Industrial steel floor plate seams & rivets
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+          ctx.lineWidth = 1.2 / z;
+          ctx.beginPath();
+          for (let x = Math.ceil(fLeft / 100) * 100; x <= fRight; x += 100) {
+            ctx.moveTo(x, wb.floorY);
+            ctx.lineTo(x, wb.floorY + Math.min(slabH, 160));
+          }
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(203, 213, 225, 0.35)';
+          for (let x = Math.ceil(fLeft / 100) * 100; x <= fRight; x += 100) {
+            ctx.beginPath();
+            ctx.arc(x + 12, wb.floorY + 12, 2.2, 0, Math.PI * 2);
+            ctx.arc(x + 88, wb.floorY + 12, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else if (gStyle === 'concrete') {
+          ctx.strokeStyle = 'rgba(51, 65, 85, 0.18)';
+          ctx.lineWidth = 1.2 / z;
+          ctx.beginPath();
+          for (let x = Math.ceil(fLeft / 160) * 160; x <= fRight; x += 160) {
+            ctx.moveTo(x, wb.floorY);
+            ctx.lineTo(x, wb.floorY + Math.min(slabH, 180));
+          }
+          ctx.stroke();
+        } else if (gStyle === 'lunar') {
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+          for (let x = Math.ceil(fLeft / 180) * 180; x <= fRight; x += 180) {
+            ctx.beginPath();
+            ctx.ellipse(x + 42, wb.floorY + 28, 22, 7, 0, 0, Math.PI * 2);
+            ctx.ellipse(x + 128, wb.floorY + 56, 14, 5, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        ctx.strokeStyle = tickCol;
         ctx.lineWidth = 1 / z;
         ctx.beginPath();
         for (let x = Math.ceil(fLeft / tickStep) * tickStep; x <= fRight; x += tickStep) {
@@ -415,7 +737,7 @@ export class SandboxRenderer {
         }
         ctx.stroke();
 
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.54)';
+        ctx.strokeStyle = edgeCol;
         ctx.lineWidth = edgeW;
         ctx.beginPath();
         ctx.moveTo(fLeft, wb.floorY + 0.5);
@@ -429,12 +751,12 @@ export class SandboxRenderer {
       const cRight = wb.rightWall ? Math.min(right, wb.rightX) : Math.min(100000, right);
       if (cRight > cLeft) {
         const grad = ctx.createLinearGradient(0, wb.ceilingY, 0, wb.ceilingY - 260);
-        grad.addColorStop(0, '#0f172a');
-        grad.addColorStop(1, '#070b14');
+        grad.addColorStop(0, gTopCol);
+        grad.addColorStop(1, gBotCol);
         ctx.fillStyle = grad;
         ctx.fillRect(left, top, right - left, Math.max(200, wb.ceilingY - top));
 
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.strokeStyle = tickCol;
         ctx.lineWidth = 1 / z;
         ctx.beginPath();
         for (let x = Math.ceil(cLeft / tickStep) * tickStep; x <= cRight; x += tickStep) {
@@ -443,7 +765,7 @@ export class SandboxRenderer {
         }
         ctx.stroke();
 
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.54)';
+        ctx.strokeStyle = edgeCol;
         ctx.lineWidth = edgeW;
         ctx.beginPath();
         ctx.moveTo(cLeft, wb.ceilingY - 0.5);
@@ -457,13 +779,13 @@ export class SandboxRenderer {
 
     if (wb.leftWall && left <= wb.leftX) {
       const grad = ctx.createLinearGradient(wb.leftX, 0, wb.leftX - 240, 0);
-      grad.addColorStop(0, '#0f172a');
-      grad.addColorStop(1, '#070b14');
+      grad.addColorStop(0, gTopCol);
+      grad.addColorStop(1, gBotCol);
       ctx.fillStyle = grad;
       ctx.fillRect(left, top, Math.max(200, wb.leftX - left), bottom - top);
 
       if (wallBot > wallTop) {
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.strokeStyle = tickCol;
         ctx.lineWidth = 1 / z;
         ctx.beginPath();
         for (let y = wb.floorY - Math.ceil((wb.floorY - wallTop) / tickStep) * tickStep; y <= wallBot; y += tickStep) {
@@ -473,7 +795,7 @@ export class SandboxRenderer {
         }
         ctx.stroke();
 
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.54)';
+        ctx.strokeStyle = edgeCol;
         ctx.lineWidth = edgeW;
         ctx.beginPath();
         ctx.moveTo(wb.leftX - 0.5, wallTop);
@@ -484,13 +806,13 @@ export class SandboxRenderer {
 
     if (wb.rightWall && right >= wb.rightX) {
       const grad = ctx.createLinearGradient(wb.rightX, 0, wb.rightX + 240, 0);
-      grad.addColorStop(0, '#0f172a');
-      grad.addColorStop(1, '#070b14');
+      grad.addColorStop(0, gTopCol);
+      grad.addColorStop(1, gBotCol);
       ctx.fillStyle = grad;
       ctx.fillRect(wb.rightX, top, Math.max(200, right - wb.rightX), bottom - top);
 
       if (wallBot > wallTop) {
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.strokeStyle = tickCol;
         ctx.lineWidth = 1 / z;
         ctx.beginPath();
         for (let y = wb.floorY - Math.ceil((wb.floorY - wallTop) / tickStep) * tickStep; y <= wallBot; y += tickStep) {
@@ -500,7 +822,7 @@ export class SandboxRenderer {
         }
         ctx.stroke();
 
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.54)';
+        ctx.strokeStyle = edgeCol;
         ctx.lineWidth = edgeW;
         ctx.beginPath();
         ctx.moveTo(wb.rightX + 0.5, wallTop);
@@ -979,19 +1301,24 @@ export class SandboxRenderer {
   }
 
   _drawWood(ctx, sb) {
-    const { w, h } = sb;
+    const { w, h, customColor } = sb;
     const grad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
-    grad.addColorStop(0, '#d89a5b');
-    grad.addColorStop(1, '#a96b34');
+    if (customColor) {
+      grad.addColorStop(0, shadeHex(customColor, 1.15));
+      grad.addColorStop(1, shadeHex(customColor, 0.78));
+    } else {
+      grad.addColorStop(0, '#d89a5b');
+      grad.addColorStop(1, '#a96b34');
+    }
     this._roundRect(ctx, -w / 2, -h / 2, w, h, 3);
     ctx.fillStyle = grad;
     ctx.fill();
-    ctx.strokeStyle = '#6c421d';
+    ctx.strokeStyle = customColor ? shadeHex(customColor, 0.52) : '#6c421d';
     ctx.lineWidth = 1.8;
     ctx.stroke();
 
     if (w >= 26 && h >= 26) {
-      ctx.strokeStyle = 'rgba(108, 66, 29, 0.42)';
+      ctx.strokeStyle = customColor ? shadeHex(customColor, 0.45, 0.44) : 'rgba(108, 66, 29, 0.42)';
       ctx.lineWidth = 1.4;
       ctx.strokeRect(-w / 2 + 5, -h / 2 + 5, w - 10, h - 10);
       ctx.beginPath();
@@ -1002,16 +1329,22 @@ export class SandboxRenderer {
   }
 
   _drawIce(ctx, sb) {
-    const { w, h } = sb;
+    const { w, h, customColor } = sb;
     const melt = Math.min(1, sb.meltProgress || 0);
     const grad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
-    grad.addColorStop(0, 'rgba(224, 247, 255, 0.88)');
-    grad.addColorStop(0.5, 'rgba(125, 211, 252, 0.72)');
-    grad.addColorStop(1, 'rgba(56, 189, 248, 0.62)');
+    if (customColor) {
+      grad.addColorStop(0, shadeHex(customColor, 1.45, 0.86));
+      grad.addColorStop(0.5, shadeHex(customColor, 1.05, 0.7));
+      grad.addColorStop(1, shadeHex(customColor, 0.82, 0.6));
+    } else {
+      grad.addColorStop(0, 'rgba(224, 247, 255, 0.88)');
+      grad.addColorStop(0.5, 'rgba(125, 211, 252, 0.72)');
+      grad.addColorStop(1, 'rgba(56, 189, 248, 0.62)');
+    }
     this._roundRect(ctx, -w / 2, -h / 2, w, h, 3);
     ctx.fillStyle = grad;
     ctx.fill();
-    ctx.strokeStyle = sb.temp > 0 ? '#e0f2fe' : '#bae6fd';
+    ctx.strokeStyle = customColor ? shadeHex(customColor, 1.55) : sb.temp > 0 ? '#e0f2fe' : '#bae6fd';
     ctx.lineWidth = 1.6;
     ctx.stroke();
 
@@ -1374,20 +1707,26 @@ export class SandboxRenderer {
   }
 
   _drawMetal(ctx, sb) {
-    const { w, h } = sb;
+    const { w, h, customColor } = sb;
     const grad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
-    grad.addColorStop(0, '#94a3b8');
-    grad.addColorStop(0.5, '#64748b');
-    grad.addColorStop(1, '#475569');
+    if (customColor) {
+      grad.addColorStop(0, shadeHex(customColor, 1.32));
+      grad.addColorStop(0.5, customColor);
+      grad.addColorStop(1, shadeHex(customColor, 0.68));
+    } else {
+      grad.addColorStop(0, '#94a3b8');
+      grad.addColorStop(0.5, '#64748b');
+      grad.addColorStop(1, '#475569');
+    }
     this._roundRect(ctx, -w / 2, -h / 2, w, h, 2.5);
     ctx.fillStyle = grad;
     ctx.fill();
-    ctx.strokeStyle = '#cbd5e1';
+    ctx.strokeStyle = customColor ? shadeHex(customColor, 1.55) : '#cbd5e1';
     ctx.lineWidth = 1.4;
     ctx.stroke();
 
     if (w >= 28 && h >= 24) {
-      ctx.fillStyle = '#1e293b';
+      ctx.fillStyle = customColor ? shadeHex(customColor, 0.38) : '#1e293b';
       const rx = Math.max(4, w / 2 - 7);
       const ry = Math.max(4, h / 2 - 7);
       for (const sx of [-1, 1]) {
@@ -1401,11 +1740,17 @@ export class SandboxRenderer {
   }
 
   _drawGlass(ctx, sb) {
-    const { w, h } = sb;
+    const { w, h, customColor } = sb;
     const grad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
-    grad.addColorStop(0, 'rgba(186, 230, 253, 0.58)');
-    grad.addColorStop(0.5, 'rgba(56, 189, 248, 0.28)');
-    grad.addColorStop(1, 'rgba(125, 211, 252, 0.52)');
+    if (customColor) {
+      grad.addColorStop(0, shadeHex(customColor, 1.38, 0.58));
+      grad.addColorStop(0.5, shadeHex(customColor, 1.0, 0.3));
+      grad.addColorStop(1, shadeHex(customColor, 1.18, 0.54));
+    } else {
+      grad.addColorStop(0, 'rgba(186, 230, 253, 0.58)');
+      grad.addColorStop(0.5, 'rgba(56, 189, 248, 0.28)');
+      grad.addColorStop(1, 'rgba(125, 211, 252, 0.52)');
+    }
     ctx.fillStyle = grad;
     ctx.fillRect(-w / 2, -h / 2, w, h);
 
@@ -1416,7 +1761,7 @@ export class SandboxRenderer {
     ctx.lineTo(w * 0.35, -h * 0.42);
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(186, 230, 253, 0.85)';
+    ctx.strokeStyle = customColor ? shadeHex(customColor, 1.5, 0.88) : 'rgba(186, 230, 253, 0.85)';
     ctx.lineWidth = 1.4;
     ctx.strokeRect(-w / 2, -h / 2, w, h);
   }
@@ -1424,7 +1769,7 @@ export class SandboxRenderer {
   _drawDomino(ctx, sb) {
     const { w, h } = sb;
     this._roundRect(ctx, -w / 2, -h / 2, w, h, 2.5);
-    ctx.fillStyle = sb.color;
+    ctx.fillStyle = sb.customColor || sb.color;
     ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,0.45)';
     ctx.lineWidth = 1.2;
@@ -1446,15 +1791,20 @@ export class SandboxRenderer {
   _drawBall(ctx, sb) {
     const r = sb.radius;
     const isMetal = sb.kind === 'metalBall';
+    const baseCol = sb.customColor || sb.color;
     const grad = ctx.createRadialGradient(-r * 0.32, -r * 0.32, r * 0.1, 0, 0, r);
-    if (isMetal) {
+    if (isMetal && !sb.customColor) {
       grad.addColorStop(0, '#cbd5e1');
       grad.addColorStop(0.55, '#475569');
       grad.addColorStop(1, '#1e293b');
+    } else if (isMetal) {
+      grad.addColorStop(0, shadeHex(baseCol, 1.55));
+      grad.addColorStop(0.55, baseCol);
+      grad.addColorStop(1, shadeHex(baseCol, 0.42));
     } else {
       grad.addColorStop(0, '#ffffff');
-      grad.addColorStop(0.28, sb.color);
-      grad.addColorStop(1, '#0f172a');
+      grad.addColorStop(0.28, baseCol);
+      grad.addColorStop(1, shadeHex(baseCol, 0.35));
     }
     ctx.fillStyle = grad;
     ctx.beginPath();
@@ -1551,18 +1901,19 @@ export class SandboxRenderer {
   }
 
   _drawBouncer(ctx, sb) {
-    const { w, h, pulse } = sb;
-    ctx.shadowColor = '#10b981';
+    const { w, h, pulse, customColor } = sb;
+    const padBase = customColor || '#059669';
+    ctx.shadowColor = customColor || '#10b981';
     ctx.shadowBlur = 8 + pulse * 20;
 
     this._roundRect(ctx, -w / 2, -h / 2, w, h, 7);
-    ctx.fillStyle = pulse > 0.1 ? '#34d399' : '#059669';
+    ctx.fillStyle = pulse > 0.1 ? shadeHex(padBase, 1.32) : padBase;
     ctx.fill();
-    ctx.strokeStyle = '#a7f3d0';
+    ctx.strokeStyle = customColor ? shadeHex(customColor, 1.6) : '#a7f3d0';
     ctx.lineWidth = 1.8;
     ctx.stroke();
 
-    ctx.fillStyle = '#6ee7b7';
+    ctx.fillStyle = customColor ? shadeHex(customColor, 1.42) : '#6ee7b7';
     ctx.fillRect(-w / 2 + 6, -h / 2 - 2 - pulse * 4, w - 12, 5);
 
     ctx.shadowBlur = 0;
@@ -1617,8 +1968,8 @@ export class SandboxRenderer {
   _drawGear(ctx, body, isSelected, isHoveredErase) {
     const sb = body.sb;
     const parts = body.parts.slice(1);
-    // Keep gear body consistently metallic steel grey regardless of motor speed!
-    const fill = '#64748b';
+    // Default gear body stays metallic steel grey regardless of motor speed; honors explicit customColor!
+    const fill = sb.customColor || '#64748b';
 
     ctx.fillStyle = fill;
     ctx.strokeStyle = '#1e293b';
@@ -2003,13 +2354,14 @@ export class SandboxRenderer {
   }
 
   _drawRagdollPart(ctx, sb) {
+    const baseCol = sb.customColor || sb.color;
     if (sb.partName === 'head') {
       const r = sb.radius;
-      ctx.fillStyle = sb.color;
+      ctx.fillStyle = baseCol;
       ctx.beginPath();
       ctx.arc(0, 0, r, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#78350f';
+      ctx.strokeStyle = sb.customColor ? shadeHex(sb.customColor, 0.55) : '#78350f';
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
@@ -2027,23 +2379,24 @@ export class SandboxRenderer {
     }
     const { w, h } = sb;
     this._roundRect(ctx, -w / 2, -h / 2, w, h, Math.min(w, h) * 0.42);
-    ctx.fillStyle = sb.color;
+    ctx.fillStyle = baseCol;
     ctx.fill();
-    ctx.strokeStyle = sb.accent;
+    ctx.strokeStyle = sb.customColor ? shadeHex(sb.customColor, 0.65) : sb.accent;
     ctx.lineWidth = 1.5;
     ctx.stroke();
   }
 
   _drawCarBody(ctx, sb) {
     const { w, h } = sb;
-    const isNeutral = sb.color === '#64748b';
+    const bodyCol = sb.customColor || sb.color;
+    const isNeutral = !sb.customColor && sb.color === '#64748b';
     const cabH = Math.max(12, h * 0.54);
     const winPad = Math.max(2.5, h * 0.12);
     const cornerR = Math.max(6, Math.round(h * 0.3));
     const headW = Math.max(5, Math.round(w * 0.055));
     const headH = Math.max(6, Math.round(h * 0.27));
 
-    ctx.fillStyle = isNeutral ? '#475569' : '#ea580c';
+    ctx.fillStyle = sb.customColor ? shadeHex(sb.customColor, 0.84) : isNeutral ? '#475569' : '#ea580c';
     ctx.beginPath();
     ctx.moveTo(-w * 0.25, -h / 2);
     ctx.lineTo(-w * 0.12, -h / 2 - cabH);
@@ -2062,9 +2415,9 @@ export class SandboxRenderer {
     ctx.fill();
 
     this._roundRect(ctx, -w / 2, -h / 2, w, h, cornerR);
-    ctx.fillStyle = sb.color;
+    ctx.fillStyle = bodyCol;
     ctx.fill();
-    ctx.strokeStyle = sb.accent || '#ffedd5';
+    ctx.strokeStyle = sb.customColor ? shadeHex(sb.customColor, 1.55) : sb.accent || '#ffedd5';
     ctx.lineWidth = 1.6;
     ctx.stroke();
 
@@ -2078,11 +2431,11 @@ export class SandboxRenderer {
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#475569';
+    ctx.strokeStyle = sb.customColor ? shadeHex(sb.customColor, 0.85) : '#475569';
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = sb.customColor || '#94a3b8';
     ctx.beginPath();
     ctx.arc(0, 0, r * 0.52, 0, Math.PI * 2);
     ctx.fill();
@@ -2098,14 +2451,14 @@ export class SandboxRenderer {
   }
 
   _drawWall(ctx, sb) {
-    const { w, h } = sb;
-    ctx.fillStyle = '#1e293b';
+    const { w, h, customColor } = sb;
+    ctx.fillStyle = customColor || '#1e293b';
     ctx.fillRect(-w / 2, -h / 2, w, h);
-    ctx.strokeStyle = '#475569';
+    ctx.strokeStyle = customColor ? shadeHex(customColor, 1.38) : '#475569';
     ctx.lineWidth = 1.8;
     ctx.strokeRect(-w / 2, -h / 2, w, h);
 
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    ctx.strokeStyle = customColor ? shadeHex(customColor, 1.6, 0.24) : 'rgba(148, 163, 184, 0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(-w / 2 + 4, 0);

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
-  <link rel="stylesheet" href="./style.css?v=30" />
+  <link rel="stylesheet" href="./style.css?v=31" />
 </head>
 <body>
   <canvas id="sandbox-canvas"></canvas>
@@ -44,6 +44,11 @@
       <button id="btn-bounds" class="ctrl-btn" title="地面・壁・天井の自由設定（無限地面の消去・密閉ボックス等）" aria-expanded="false">
         <span id="bounds-icon" class="icon-slot"></span>
         <span id="bounds-label">空間枠</span>
+      </button>
+
+      <button id="btn-theme" class="ctrl-btn" title="背景・地面の見た目テーマ設定（星空・青空・設計図・カスタム色）" aria-expanded="false">
+        <span id="theme-icon" class="icon-slot"></span>
+        <span id="theme-label">テーマ</span>
       </button>
 
       <div class="snap-control">
@@ -248,6 +253,46 @@
     </div>
   </div>
 
+  <!-- World Theme Popover (Background & Ground Appearance Customization) -->
+  <div id="theme-popover" class="popover glass-panel hidden" role="dialog" aria-label="背景・地面の見た目設定">
+    <div class="popover-header">
+      <span class="popover-title">背景・地面テーマ</span>
+      <button id="theme-reset" class="popover-link" type="button">標準に戻す</button>
+    </div>
+    <div id="theme-presets" class="preset-grid theme-preset-grid"></div>
+    <div class="popover-sliders">
+      <div class="insp-row-inline">
+        <span class="insp-label">地面テクスチャ</span>
+        <select id="theme-ground-select" class="insp-select">
+          <option value="auto">テーマ連動</option>
+          <option value="slate">ラボ (スレート)</option>
+          <option value="grass">芝生・大地</option>
+          <option value="steel">鉄板プレート</option>
+          <option value="concrete">コンクリート</option>
+          <option value="lunar">月面クレーター</option>
+        </select>
+      </div>
+      <div class="insp-row-inline">
+        <span class="insp-label">背景グリッド表示</span>
+        <button id="theme-grid-toggle" class="insp-toggle on" type="button">ON</button>
+      </div>
+      <div class="insp-row-inline">
+        <span class="insp-label">背景カスタム色</span>
+        <div class="color-picker-row">
+          <input id="theme-bg-color" class="color-native-input" type="color" value="#0a0f1c" />
+          <button id="theme-bg-clear" class="insp-zero-btn" type="button" title="テーマ既定の背景色に戻す">自動</button>
+        </div>
+      </div>
+      <div class="insp-row-inline">
+        <span class="insp-label">地面カスタム色</span>
+        <div class="color-picker-row">
+          <input id="theme-ground-color" class="color-native-input" type="color" value="#0f172a" />
+          <button id="theme-ground-clear" class="insp-zero-btn" type="button" title="テーマ既定の地面色に戻す">自動</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Multi-Visualization Overlay Popover (Thermo / Wind Vector Field / Voltage Map) -->
   <div id="viz-popover" class="popover glass-panel hidden" role="dialog" aria-label="可視化オーバーレイ設定">
     <div class="popover-header">
@@ -341,20 +386,20 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/audio.js": "./src/audio.js?v=30",
-      "./src/electric.js": "./src/electric.js?v=30",
-      "./src/entities.js": "./src/entities.js?v=30",
-      "./src/icons.js": "./src/icons.js?v=30",
-      "./src/presets.js": "./src/presets.js?v=30",
-      "./src/renderer.js": "./src/renderer.js?v=30",
-      "./src/serializer.js": "./src/serializer.js?v=30",
-      "./src/simulation.js": "./src/simulation.js?v=30",
-      "./src/vfx.js": "./src/vfx.js?v=30",
-      "./src/water.js": "./src/water.js?v=30",
-      "./src/wind.js": "./src/wind.js?v=30"
+      "./src/audio.js": "./src/audio.js?v=31",
+      "./src/electric.js": "./src/electric.js?v=31",
+      "./src/entities.js": "./src/entities.js?v=31",
+      "./src/icons.js": "./src/icons.js?v=31",
+      "./src/presets.js": "./src/presets.js?v=31",
+      "./src/renderer.js": "./src/renderer.js?v=31",
+      "./src/serializer.js": "./src/serializer.js?v=31",
+      "./src/simulation.js": "./src/simulation.js?v=31",
+      "./src/vfx.js": "./src/vfx.js?v=31",
+      "./src/water.js": "./src/water.js?v=31",
+      "./src/wind.js": "./src/wind.js?v=31"
     }
   }
   </script>
-  <script type="module" src="./src/main.js?v=30"></script>
+  <script type="module" src="./src/main.js?v=31"></script>
 </body>
 </html>

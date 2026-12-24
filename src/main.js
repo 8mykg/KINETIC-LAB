@@ -8,7 +8,14 @@ import { WaterSystem } from './water.js';
 import { ElectricSystem } from './electric.js';
 import { WindSystem, WIND_PRESETS } from './wind.js';
 import { SandboxSimulation } from './simulation.js';
-import { SandboxRenderer } from './renderer.js';
+import {
+  SandboxRenderer,
+  BODY_COLOR_PALETTE,
+  DEFAULT_WORLD_THEME,
+  WORLD_THEMES,
+  WORLD_THEME_LIST,
+  normalizeWorldTheme,
+} from './renderer.js';
 import { PRESETS, loadPreset } from './presets.js';
 import { serializeScene, deserializeScene, HistoryManager } from './serializer.js';
 import {
@@ -188,6 +195,7 @@ const ARENA_W = 1400;
 const ARENA_H = 820;
 const DEFAULT_GRID_STEP = 25;
 const SNAP_STEP_STORAGE_KEY = 'kinetic_lab_grid_step_v1';
+const THEME_STORAGE_KEY = 'kinetic_lab_world_theme_v1';
 const SNAP_PRESETS = [10, 20, 25, 40, 50, 100];
 const BOUNDS_PRESETS = [
   { id: 'open', label: 'オープン地面', sub: '床のみ', cfg: { floor: true, ceiling: false, leftWall: false, rightWall: false } },
@@ -261,8 +269,18 @@ class KineticLabApp {
     this.gravityPopoverOpen = false;
     this.windPopoverOpen = false;
     this.boundsPopoverOpen = false;
+    this.themePopoverOpen = false;
     this.snapPopoverOpen = false;
     this.vizPopoverOpen = false;
+    this.worldTheme = (() => {
+      try {
+        const raw = localStorage.getItem(THEME_STORAGE_KEY);
+        if (raw) return normalizeWorldTheme(JSON.parse(raw));
+      } catch {
+        // Ignore storage errors
+      }
+      return normalizeWorldTheme(DEFAULT_WORLD_THEME);
+    })();
     this.snapEnabled = false;
     this.gridStep = (() => {
       try {
@@ -686,6 +704,7 @@ class KineticLabApp {
     document.getElementById('gravity-icon').innerHTML = ICONS.gravityDown;
     document.getElementById('wind-icon').innerHTML = ICONS.wind;
     document.getElementById('bounds-icon').innerHTML = ICONS.bounds;
+    document.getElementById('theme-icon').innerHTML = ICONS.palette;
     document.getElementById('snap-icon').innerHTML = ICONS.snap;
     document.getElementById('thermo-icon').innerHTML = ICONS.viz;
     document.getElementById('follow-pill-icon').innerHTML = ICONS.follow;
@@ -1127,6 +1146,84 @@ class KineticLabApp {
     });
 
     this._syncBoundsUI();
+
+    // World Theme Popover (Background & Ground Appearance Customization)
+    const btnTheme = document.getElementById('btn-theme');
+    const themePopover = document.getElementById('theme-popover');
+    const themePresetsEl = document.getElementById('theme-presets');
+    const themeGroundSel = document.getElementById('theme-ground-select');
+    const themeGridToggle = document.getElementById('theme-grid-toggle');
+    const themeBgColor = document.getElementById('theme-bg-color');
+    const themeGroundColor = document.getElementById('theme-ground-color');
+
+    for (const th of WORLD_THEME_LIST) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'preset-chip';
+      chip.dataset.themeId = th.id;
+      chip.innerHTML = `<span class="theme-swatch-bar"><span class="theme-swatch-half" style="background:${th.swatch[0]}"></span><span class="theme-swatch-half" style="background:${th.swatch[1]}"></span></span><span class="preset-chip-name">${th.name}</span><span class="preset-chip-val">${th.sub}</span>`;
+      chip.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.setWorldTheme({ preset: th.id, groundStyle: 'auto', customBg: '', customGround: '' });
+        this.showToast(`テーマ: ${th.name}`);
+      });
+      themePresetsEl.appendChild(chip);
+    }
+
+    btnTheme.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.sound.unlock();
+      this.sound.playClick();
+      this.toggleThemePopover();
+    });
+
+    themePopover.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    document.getElementById('theme-reset').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.setWorldTheme({ ...DEFAULT_WORLD_THEME });
+      this.showToast('背景・地面テーマを標準（ダークラボ）に戻しました');
+    });
+
+    themeGroundSel.addEventListener('change', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.setWorldTheme({ groundStyle: themeGroundSel.value });
+    });
+
+    themeGridToggle.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.setWorldTheme({ showGrid: !this.worldTheme.showGrid });
+    });
+
+    themeBgColor.addEventListener('input', () => {
+      this.setWorldTheme({ customBg: themeBgColor.value });
+    });
+    document.getElementById('theme-bg-clear').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.setWorldTheme({ customBg: '' });
+    });
+
+    themeGroundColor.addEventListener('input', () => {
+      this.setWorldTheme({ customGround: themeGroundColor.value });
+    });
+    document.getElementById('theme-ground-clear').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.setWorldTheme({ customGround: '' });
+    });
+
+    window.addEventListener('pointerdown', (e) => {
+      if (this.themePopoverOpen && !themePopover.contains(e.target) && !btnTheme.contains(e.target)) {
+        this.closeThemePopover();
+      }
+    });
+
+    this._syncThemeUI();
 
     // Multi-Visualization Popover (Temperature / Wind Vector Field / Voltage Map)
     const btnThermo = document.getElementById('btn-thermo');
@@ -2980,6 +3077,9 @@ class KineticLabApp {
       // Batch Render Z-Order (front/back layering)
       this._appendZOrderControl(container, list);
 
+      // Material Color Palette (batch recolor across selected bodies / groups!)
+      this._appendColorPaletteControl(container, list);
+
       // Batch Key Controls for groups containing wheels/gears or thrusters (e.g. Cars / Rockets!)
       const driveBodies = list.filter((b) => b.sb?.kind === 'wheel' || b.sb?.kind === 'gear');
       const thrusterBodies = list.filter((b) => b.sb?.kind === 'thruster');
@@ -3266,6 +3366,9 @@ class KineticLabApp {
 
     // Render Z-Order (front / back layering)
     this._appendZOrderControl(container, [body]);
+
+    // Custom Color Palette & Free Color Picker (material-preserving recoloring!)
+    this._appendColorPaletteControl(container, [body]);
 
     // Individual invisible No-Collide Links readout & clear button (when present)
     if (Array.isArray(sb.customIgnoreIds) && sb.customIgnoreIds.length > 0) {
@@ -4382,6 +4485,86 @@ class KineticLabApp {
     container.appendChild(row);
   }
 
+  _appendColorPaletteControl(container, bodies) {
+    if (!bodies || bodies.length === 0) return;
+    const colorable = bodies.filter((b) => b?.sb && !b.sb.isBoundary && b.sb.kind !== 'blackhole');
+    if (colorable.length === 0) return;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'insp-row';
+
+    const curCustom = colorable[0].sb.customColor || '';
+    const allSameCustom = curCustom && colorable.every((b) => b.sb.customColor === curCustom);
+    const pickerInit = allSameCustom
+      ? curCustom
+      : colorable[0].sb.customColor || colorable[0].sb.color || '#64748b';
+    const safeHex = /^#[0-9a-fA-F]{6}$/.test(pickerInit) ? pickerInit : '#64748b';
+
+    const head = document.createElement('div');
+    head.className = 'insp-row-inline';
+    head.innerHTML = '<span class="insp-label">カラー / 外観</span>';
+
+    const pickerRow = document.createElement('div');
+    pickerRow.className = 'color-picker-row';
+    const hexTag = document.createElement('span');
+    hexTag.className = 'color-hex-tag';
+    hexTag.textContent = allSameCustom ? curCustom.toUpperCase() : curCustom ? '混在' : '既定色';
+
+    const colorInput = document.createElement('input');
+    colorInput.type = 'color';
+    colorInput.className = 'color-native-input';
+    colorInput.dataset.bodyColorPicker = '1';
+    colorInput.value = safeHex;
+    colorInput.title = '任意のカラーを自由に選択';
+    colorInput.addEventListener('input', () => {
+      const hex = colorInput.value;
+      for (const b of colorable) b.sb.customColor = hex;
+      hexTag.textContent = hex.toUpperCase();
+      wrap.querySelectorAll('.color-swatch-btn').forEach((s) => {
+        s.classList.toggle('active', s.dataset.swatchHex === hex.toLowerCase());
+      });
+    });
+
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'insp-zero-btn';
+    resetBtn.dataset.bodyColorReset = '1';
+    resetBtn.textContent = '既定色';
+    resetBtn.title = 'マテリアル本来の色に戻す';
+    resetBtn.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      for (const b of colorable) b.sb.customColor = null;
+      this._renderInspector();
+    });
+
+    pickerRow.appendChild(hexTag);
+    pickerRow.appendChild(colorInput);
+    pickerRow.appendChild(resetBtn);
+    head.appendChild(pickerRow);
+    wrap.appendChild(head);
+
+    const grid = document.createElement('div');
+    grid.className = 'color-palette-grid';
+    for (const sw of BODY_COLOR_PALETTE) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `color-swatch-btn${allSameCustom && curCustom.toLowerCase() === sw.hex.toLowerCase() ? ' active' : ''}`;
+      btn.style.backgroundColor = sw.hex;
+      btn.dataset.swatchHex = sw.hex.toLowerCase();
+      btn.title = `${sw.name} (${sw.hex})`;
+      btn.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        for (const b of colorable) b.sb.customColor = sw.hex;
+        this._renderInspector();
+      });
+      grid.appendChild(btn);
+    }
+    wrap.appendChild(grid);
+    container.appendChild(wrap);
+  }
+
   duplicateSelected() {
     if (this.selectedBodies.size === 0) return;
     this.pushUndoCheckpoint();
@@ -4450,6 +4633,7 @@ class KineticLabApp {
       this.closeWindPopover();
       this.closeSnapPopover();
       this.closeBoundsPopover();
+      this.closeThemePopover();
       this.closeVizPopover();
       const btn = document.getElementById('btn-gravity');
       const pop = document.getElementById('gravity-popover');
@@ -4530,6 +4714,7 @@ class KineticLabApp {
       this.closeGravityPopover();
       this.closeSnapPopover();
       this.closeBoundsPopover();
+      this.closeThemePopover();
       this.closeVizPopover();
       const btn = document.getElementById('btn-wind');
       const pop = document.getElementById('wind-popover');
@@ -4621,6 +4806,7 @@ class KineticLabApp {
       this.closeGravityPopover();
       this.closeWindPopover();
       this.closeBoundsPopover();
+      this.closeThemePopover();
       this.closeVizPopover();
       const btn = document.getElementById('btn-snap-size');
       const pop = document.getElementById('snap-popover');
@@ -4696,6 +4882,7 @@ class KineticLabApp {
       this.closeWindPopover();
       this.closeSnapPopover();
       this.closeBoundsPopover();
+      this.closeThemePopover();
       const btn = document.getElementById('btn-thermo');
       const pop = document.getElementById('viz-popover');
       const rect = btn.getBoundingClientRect();
@@ -4768,6 +4955,7 @@ class KineticLabApp {
       this.closeGravityPopover();
       this.closeWindPopover();
       this.closeSnapPopover();
+      this.closeThemePopover();
       this.closeVizPopover();
       const btn = document.getElementById('btn-bounds');
       const pop = document.getElementById('bounds-popover');
@@ -4856,6 +5044,81 @@ class KineticLabApp {
 
     document.querySelectorAll('#bounds-presets .preset-chip').forEach((chip) => {
       chip.classList.toggle('active', Boolean(matched && chip.dataset.boundsId === matched.id));
+    });
+  }
+
+  toggleThemePopover() {
+    if (this.themePopoverOpen) {
+      this.closeThemePopover();
+    } else {
+      this.closeGravityPopover();
+      this.closeWindPopover();
+      this.closeSnapPopover();
+      this.closeBoundsPopover();
+      this.closeVizPopover();
+      const btn = document.getElementById('btn-theme');
+      const pop = document.getElementById('theme-popover');
+      const rect = btn.getBoundingClientRect();
+      const left = Math.min(window.innerWidth - 276, Math.max(12, rect.left - 70));
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(rect.bottom + 8)}px`;
+      pop.classList.remove('hidden');
+      btn.classList.add('active');
+      btn.setAttribute('aria-expanded', 'true');
+      this.themePopoverOpen = true;
+      this._syncThemeUI();
+    }
+  }
+
+  closeThemePopover() {
+    if (!this.themePopoverOpen) return;
+    document.getElementById('theme-popover').classList.add('hidden');
+    document.getElementById('btn-theme').setAttribute('aria-expanded', 'false');
+    this.themePopoverOpen = false;
+    this._syncThemeUI();
+  }
+
+  setWorldTheme(partial = {}, saveStorage = true) {
+    this.worldTheme = normalizeWorldTheme({ ...this.worldTheme, ...partial });
+    if (saveStorage) {
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(this.worldTheme));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    this._syncThemeUI();
+  }
+
+  _syncThemeUI() {
+    const cfg = this.worldTheme || normalizeWorldTheme(DEFAULT_WORLD_THEME);
+    const theme = WORLD_THEMES[cfg.preset] || WORLD_THEMES.dark_lab;
+    const isCustom =
+      cfg.preset !== 'dark_lab' ||
+      cfg.groundStyle !== 'auto' ||
+      !cfg.showGrid ||
+      Boolean(cfg.customBg) ||
+      Boolean(cfg.customGround);
+
+    const btn = document.getElementById('btn-theme');
+    const lbl = document.getElementById('theme-label');
+    if (btn) btn.classList.toggle('active', this.themePopoverOpen || isCustom);
+    if (lbl) lbl.textContent = cfg.preset === 'dark_lab' && !isCustom ? 'テーマ' : theme.name;
+
+    const gSel = document.getElementById('theme-ground-select');
+    const gTog = document.getElementById('theme-grid-toggle');
+    const bgIn = document.getElementById('theme-bg-color');
+    const grIn = document.getElementById('theme-ground-color');
+    if (gSel) gSel.value = cfg.groundStyle;
+    if (gTog) {
+      gTog.classList.toggle('on', cfg.showGrid);
+      gTog.textContent = cfg.showGrid ? 'ON' : 'OFF';
+    }
+    if (bgIn && document.activeElement !== bgIn) bgIn.value = cfg.customBg || theme.sky[0];
+    if (grIn && document.activeElement !== grIn) grIn.value = cfg.customGround || theme.ground[0];
+
+    document.querySelectorAll('#theme-presets .preset-chip').forEach((chip) => {
+      chip.classList.toggle('active', chip.dataset.themeId === cfg.preset);
     });
   }
 
@@ -5040,6 +5303,7 @@ class KineticLabApp {
       electric: this.electric,
       wind: this.wind,
       worldBounds: this.sim.worldBounds,
+      worldTheme: this.worldTheme,
     });
   }
 
@@ -5107,9 +5371,14 @@ class KineticLabApp {
       this._renderInspector();
     }
 
+    if (res.worldTheme) {
+      this.setWorldTheme(res.worldTheme, false);
+    }
+
     this._syncGravityUI();
     this._syncWindUI();
     this._syncBoundsUI();
+    this._syncThemeUI();
     this._updateHUD();
     this._renderControlsHUD();
     this._syncHistoryButtons();
@@ -5263,6 +5532,7 @@ class KineticLabApp {
     this._syncGravityUI();
     this._syncWindUI();
     this._syncBoundsUI();
+    this._syncThemeUI();
     this._updateHUD();
     this._renderControlsHUD();
     this._syncHistoryButtons();
@@ -5470,6 +5740,7 @@ class KineticLabApp {
         this.closeWindPopover();
         this.closeSnapPopover();
         this.closeBoundsPopover();
+        this.closeThemePopover();
         this.closeVizPopover();
         this.selectBody(null);
       } else if (e.key === 'r' || e.key === 'R') {
@@ -7265,6 +7536,7 @@ class KineticLabApp {
       vizThermal: this.viz.thermal,
       vizWind: this.viz.wind,
       vizVoltage: this.viz.voltage,
+      worldTheme: this.worldTheme,
       paused: this.paused,
       followBody: this.followBody,
       thermalMode: this.toolOpts.thermalMode,

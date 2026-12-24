@@ -2865,8 +2865,8 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
         keyActivate: sb.keyActivate,
       });
       break;
-    case 'gear':
-      return createGear(world, x, y, sb.radius, sb.teeth, sb.motorRadPerSec, {
+    case 'gear': {
+      const g = createGear(world, x, y, sb.radius, sb.teeth, sb.motorRadPerSec, {
         motorTorque: sb.motorTorque,
         separateBrakeTorque: sb.separateBrakeTorque,
         brakeTorque: sb.brakeTorque,
@@ -2875,6 +2875,10 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
         keyBrake: sb.keyBrake,
         electricControlled: sb.electricControlled,
       }).body;
+      if (sb.customColor) g.sb.customColor = sb.customColor;
+      if (sb.zIndex) g.sb.zIndex = sb.zIndex;
+      return g;
+    }
     case 'battery':
       return createBattery(world, x, y, body.angle, {
         powerMode: sb.powerMode,
@@ -2940,6 +2944,7 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
   }
 
   if (created) {
+    if (sb.customColor) created.sb.customColor = sb.customColor;
     if (sb.zIndex) created.sb.zIndex = sb.zIndex;
     if (sb.motorTorque !== undefined) created.sb.motorTorque = sb.motorTorque;
     if (sb.layerMask !== undefined) setBodyLayerMask(created, sb.layerMask);
