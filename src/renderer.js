@@ -1140,6 +1140,9 @@ export class SandboxRenderer {
       case 'wall':
         this._drawWall(ctx, sb);
         break;
+      case 'polygon':
+        this._drawFreehandPolygon(ctx, sb);
+        break;
       case 'battery':
         this._drawBattery(ctx, sb);
         break;
@@ -1173,15 +1176,22 @@ export class SandboxRenderer {
     // Thermal surface visuals: charring, blackbody metal glow, frost rim, or full Thermography mode
     this._drawLocalThermalEffects(ctx, sb, Boolean(uiState?.thermography));
 
-    // Subtle electric charge rim on energized passive conductors (metals / metal balls)
-    if (!uiState?.thermography && (sb.voltage || 0) >= 6 && (sb.kind === 'metal' || sb.kind === 'metalBall')) {
+    // Subtle electric charge rim on energized passive conductors (metals / metal balls / metal polygons)
+    if (
+      !uiState?.thermography &&
+      (sb.voltage || 0) >= 6 &&
+      (sb.kind === 'metal' || sb.kind === 'metalBall' || (sb.kind === 'polygon' && sb.polyMaterial === 'metal'))
+    ) {
       const chargeAlpha = Math.min(0.85, 0.25 + (sb.voltage / 36) * 0.6);
       ctx.save();
       ctx.strokeStyle = sb.voltage >= 24 ? `rgba(125, 211, 252, ${chargeAlpha})` : `rgba(250, 204, 21, ${chargeAlpha})`;
       ctx.shadowColor = sb.voltage >= 24 ? '#38bdf8' : '#facc15';
       ctx.shadowBlur = sb.voltage >= 24 ? 10 : 6;
       ctx.lineWidth = 1.6;
-      if (sb.radius) {
+      if (sb.kind === 'polygon' && sb.localOutline?.length >= 3) {
+        this._traceLocalOutline(ctx, sb.localOutline);
+        ctx.stroke();
+      } else if (sb.radius) {
         ctx.beginPath();
         ctx.arc(0, 0, sb.radius + 1, 0, Math.PI * 2);
         ctx.stroke();
@@ -1194,7 +1204,8 @@ export class SandboxRenderer {
     // Subtle static-lock indicator for normally dynamic shapes pinned static via inspector
     if (
       body.isStatic &&
-      ['wood', 'ice', 'metal', 'glass', 'ball', 'metalBall', 'tnt'].includes(sb.kind)
+      (['wood', 'ice', 'metal', 'glass', 'ball', 'metalBall', 'tnt'].includes(sb.kind) ||
+        (sb.kind === 'polygon' && sb.polyMaterial !== 'wall'))
     ) {
       ctx.strokeStyle = 'rgba(226, 232, 240, 0.7)';
       ctx.lineWidth = 1.4;
@@ -1209,16 +1220,17 @@ export class SandboxRenderer {
     // Damage cracks
     if (sb.destructible && sb.maxHp < Infinity && sb.hp < sb.maxHp * 0.72 && sb.w && sb.h) {
       const dmgRatio = 1 - Math.max(0, sb.hp / sb.maxHp);
-      ctx.strokeStyle = sb.kind === 'glass' ? 'rgba(255,255,255,0.85)' : 'rgba(20,12,6,0.65)';
+      ctx.strokeStyle =
+        sb.kind === 'glass' || sb.polyMaterial === 'glass' ? 'rgba(255,255,255,0.85)' : 'rgba(20,12,6,0.65)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.moveTo(-sb.w * 0.3, -sb.h * 0.25);
+      ctx.moveTo(-sb.w * 0.24, -sb.h * 0.2);
       ctx.lineTo(0, 0);
-      ctx.lineTo(sb.w * 0.28, sb.h * 0.2);
+      ctx.lineTo(sb.w * 0.22, sb.h * 0.16);
       if (dmgRatio > 0.5) {
-        ctx.moveTo(sb.w * 0.2, -sb.h * 0.3);
+        ctx.moveTo(sb.w * 0.18, -sb.h * 0.22);
         ctx.lineTo(0, 0);
-        ctx.lineTo(-sb.w * 0.25, sb.h * 0.32);
+        ctx.lineTo(-sb.w * 0.2, sb.h * 0.24);
       }
       ctx.stroke();
     }
@@ -1228,7 +1240,10 @@ export class SandboxRenderer {
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 2;
       ctx.setLineDash([5, 4]);
-      if (sb.radius) {
+      if (sb.kind === 'polygon' && sb.localOutline?.length >= 3) {
+        this._traceLocalOutline(ctx, sb.localOutline);
+        ctx.stroke();
+      } else if (sb.radius) {
         ctx.beginPath();
         ctx.arc(0, 0, sb.radius + 4, 0, Math.PI * 2);
         ctx.stroke();
@@ -1241,7 +1256,10 @@ export class SandboxRenderer {
     if (isHoveredErase) {
       ctx.strokeStyle = '#ff3b5c';
       ctx.lineWidth = 2.6;
-      if (sb.radius) {
+      if (sb.kind === 'polygon' && sb.localOutline?.length >= 3) {
+        this._traceLocalOutline(ctx, sb.localOutline);
+        ctx.stroke();
+      } else if (sb.radius) {
         ctx.beginPath();
         ctx.arc(0, 0, sb.radius + 3, 0, Math.PI * 2);
         ctx.stroke();
@@ -1375,7 +1393,9 @@ export class SandboxRenderer {
     if (!isCircle && (!w || !h)) return;
 
     const traceShape = (pad = 0) => {
-      if (isCircle) {
+      if (sb.kind === 'polygon' && sb.localOutline?.length >= 3) {
+        this._traceLocalOutline(ctx, sb.localOutline);
+      } else if (isCircle) {
         ctx.beginPath();
         ctx.arc(0, 0, sb.radius + pad, 0, Math.PI * 2);
       } else {
@@ -2448,6 +2468,146 @@ export class SandboxRenderer {
       ctx.lineTo(Math.cos(a) * r * 0.52, Math.sin(a) * r * 0.52);
       ctx.stroke();
     }
+  }
+
+  _traceLocalOutline(ctx, pts) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.closePath();
+  }
+
+  _drawFreehandPolygon(ctx, sb) {
+    const pts = sb.localOutline;
+    if (!pts || pts.length < 3) return;
+    const { w, h, customColor } = sb;
+    const mat = sb.polyMaterial || 'wood';
+    const hw = Math.max(12, (w || 60) * 0.5);
+    const hh = Math.max(12, (h || 60) * 0.5);
+
+    ctx.save();
+    this._traceLocalOutline(ctx, pts);
+    ctx.clip();
+
+    const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
+    if (mat === 'wood') {
+      if (customColor) {
+        grad.addColorStop(0, shadeHex(customColor, 1.15));
+        grad.addColorStop(1, shadeHex(customColor, 0.78));
+      } else {
+        grad.addColorStop(0, '#d89a5b');
+        grad.addColorStop(1, '#a96b34');
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(-hw - 4, -hh - 4, (hw + 4) * 2, (hh + 4) * 2);
+      // Subtle wood grain streaks inside polygon silhouette
+      ctx.strokeStyle = customColor ? shadeHex(customColor, 0.48, 0.24) : 'rgba(108, 66, 29, 0.25)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let y = -hh; y <= hh; y += 11) {
+        ctx.moveTo(-hw - 4, y);
+        ctx.lineTo(hw + 4, y + 3);
+      }
+      ctx.stroke();
+    } else if (mat === 'metal') {
+      if (customColor) {
+        grad.addColorStop(0, shadeHex(customColor, 1.32));
+        grad.addColorStop(0.5, customColor);
+        grad.addColorStop(1, shadeHex(customColor, 0.68));
+      } else {
+        grad.addColorStop(0, '#94a3b8');
+        grad.addColorStop(0.5, '#64748b');
+        grad.addColorStop(1, '#475569');
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(-hw - 4, -hh - 4, (hw + 4) * 2, (hh + 4) * 2);
+      // Brushed metal diagonal sheen
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(-hw, -hh * 0.35);
+      ctx.lineTo(hw * 0.45, -hh);
+      ctx.moveTo(-hw * 0.4, hh);
+      ctx.lineTo(hw, -hh * 0.1);
+      ctx.stroke();
+    } else if (mat === 'ice') {
+      if (customColor) {
+        grad.addColorStop(0, shadeHex(customColor, 1.45, 0.85));
+        grad.addColorStop(0.5, shadeHex(customColor, 1.05, 0.68));
+        grad.addColorStop(1, shadeHex(customColor, 0.82, 0.58));
+      } else {
+        grad.addColorStop(0, 'rgba(224, 247, 255, 0.86)');
+        grad.addColorStop(0.5, 'rgba(125, 211, 252, 0.7)');
+        grad.addColorStop(1, 'rgba(56, 189, 248, 0.58)');
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(-hw - 4, -hh - 4, (hw + 4) * 2, (hh + 4) * 2);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.46)';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.55, -hh * 0.25);
+      ctx.lineTo(hw * 0.15, -hh * 0.65);
+      ctx.moveTo(-hw * 0.2, hh * 0.55);
+      ctx.lineTo(hw * 0.55, -hh * 0.1);
+      ctx.stroke();
+    } else if (mat === 'glass') {
+      if (customColor) {
+        grad.addColorStop(0, shadeHex(customColor, 1.38, 0.56));
+        grad.addColorStop(0.5, shadeHex(customColor, 1.0, 0.28));
+        grad.addColorStop(1, shadeHex(customColor, 1.18, 0.52));
+      } else {
+        grad.addColorStop(0, 'rgba(186, 230, 253, 0.56)');
+        grad.addColorStop(0.5, 'rgba(56, 189, 248, 0.26)');
+        grad.addColorStop(1, 'rgba(125, 211, 252, 0.5)');
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(-hw - 4, -hh - 4, (hw + 4) * 2, (hh + 4) * 2);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.48)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.45, -hh * 0.25);
+      ctx.lineTo(hw * 0.45, -hh * 0.55);
+      ctx.stroke();
+    } else {
+      // Static stone/wall polygon
+      ctx.fillStyle = customColor || '#1e293b';
+      ctx.fillRect(-hw - 4, -hh - 4, (hw + 4) * 2, (hh + 4) * 2);
+      ctx.strokeStyle = customColor ? shadeHex(customColor, 1.5, 0.16) : 'rgba(148, 163, 184, 0.12)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (let x = -hw - hh; x <= hw + hh; x += 18) {
+        ctx.moveTo(x, -hh);
+        ctx.lineTo(x + hh * 0.6, hh);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Crisp outer silhouette stroke (zero internal triangulation seams!)
+    this._traceLocalOutline(ctx, pts);
+    ctx.strokeStyle =
+      mat === 'wood'
+        ? customColor
+          ? shadeHex(customColor, 0.52)
+          : '#6c421d'
+        : mat === 'metal'
+        ? customColor
+          ? shadeHex(customColor, 1.55)
+          : '#cbd5e1'
+        : mat === 'ice'
+        ? customColor
+          ? shadeHex(customColor, 1.55)
+          : '#bae6fd'
+        : mat === 'glass'
+        ? customColor
+          ? shadeHex(customColor, 1.5, 0.88)
+          : 'rgba(186, 230, 253, 0.85)'
+        : customColor
+        ? shadeHex(customColor, 1.38)
+        : '#475569';
+    ctx.lineWidth = 1.75;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
   }
 
   _drawWall(ctx, sb) {
@@ -3697,6 +3857,102 @@ export class SandboxRenderer {
         ctx.fill();
         ctx.restore();
       }
+    }
+
+    // Freehand / CAD Vertex-Click Polygon live drawing preview!
+    if (uiState.polyDraft && uiState.polyDraft.points.length > 0) {
+      const { points, mode, material, cursorPt, closeReady, shiftSnapped } = uiState.polyDraft;
+      const matFill =
+        material === 'metal'
+          ? 'rgba(148, 163, 184, 0.30)'
+          : material === 'ice'
+          ? 'rgba(165, 243, 252, 0.34)'
+          : material === 'glass'
+          ? 'rgba(125, 211, 252, 0.26)'
+          : material === 'wall'
+          ? 'rgba(51, 65, 85, 0.42)'
+          : 'rgba(216, 154, 91, 0.30)';
+      const matStroke = closeReady ? '#22c55e' : shiftSnapped ? '#fbbf24' : '#38bdf8';
+
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+
+      // Preview closed fill silhouette
+      if (points.length >= 2) {
+        ctx.fillStyle = matFill;
+        ctx.beginPath();
+        ctx.moveTo(points[0].x, points[0].y);
+        for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+        if (mode === 'vertex' && cursorPt && !closeReady) ctx.lineTo(cursorPt.x, cursorPt.y);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Solid drawn edges
+      ctx.strokeStyle = matStroke;
+      ctx.lineWidth = 2.2 / Math.max(0.5, this.camera.zoom);
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+      ctx.stroke();
+
+      // Closing dashed preview segment (to start vertex or live rubber-band cursor)
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = closeReady ? '#4ade80' : 'rgba(226, 232, 240, 0.78)';
+      ctx.lineWidth = 1.6 / Math.max(0.5, this.camera.zoom);
+      ctx.beginPath();
+      const lastPt = points[points.length - 1];
+      if (mode === 'vertex' && cursorPt) {
+        ctx.moveTo(lastPt.x, lastPt.y);
+        ctx.lineTo(closeReady ? points[0].x : cursorPt.x, closeReady ? points[0].y : cursorPt.y);
+        if (!closeReady && points.length >= 2) {
+          ctx.lineTo(points[0].x, points[0].y);
+        }
+      } else if (points.length >= 2) {
+        ctx.moveTo(lastPt.x, lastPt.y);
+        ctx.lineTo(points[0].x, points[0].y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Start vertex close ring & vertex dots (for CAD click mode)
+      const z = Math.max(0.4, this.camera.zoom);
+      if (mode === 'vertex') {
+        for (let i = 0; i < points.length; i++) {
+          ctx.fillStyle = i === 0 ? (closeReady ? '#4ade80' : '#fbbf24') : '#e0f2fe';
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = 1.3 / z;
+          ctx.beginPath();
+          ctx.arc(points[i].x, points[i].y, (i === 0 ? 5.2 : 3.6) / z, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        if (closeReady) {
+          ctx.strokeStyle = '#4ade80';
+          ctx.lineWidth = 2 / z;
+          ctx.beginPath();
+          ctx.arc(points[0].x, points[0].y, 11 / z, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else {
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(points[0].x, points[0].y, 4.5 / z, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const tagPt = mode === 'vertex' && cursorPt ? cursorPt : lastPt;
+      const hintTxt =
+        mode === 'vertex'
+          ? closeReady
+            ? `クリックで確定 (${points.length}頂点)`
+            : points.length >= 3
+            ? `${points.length}頂点 · 始点クリック/Enterで確定${shiftSnapped ? ' (15°)' : ''}`
+            : `頂点 ${points.length} (3点以上で確定)`
+          : `フリーハンド作図 (離して切り出し)`;
+      this._drawDimensionTag(ctx, tagPt.x, tagPt.y - 16 / z, hintTxt);
+      ctx.restore();
     }
 
     // Drag-to-draw previews (Algodoo style box/circle/line/constraint sizing)

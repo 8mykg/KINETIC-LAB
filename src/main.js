@@ -69,6 +69,7 @@ import {
   createRagdoll,
   createCar,
   createWall,
+  createFreehandPolygon,
   createSpringConstraint,
   createRopeConstraint,
   createChainRope,
@@ -101,6 +102,7 @@ const TOOLS = [
   { id: 'wall', cat: 'materials', name: '固定壁', hint: 'ドラッグで任意の長さ・角度の固定スロープや水槽壁を作図' },
   { id: 'water', cat: 'materials', name: '水', hint: 'ドラッグで水を注ぐ（容器に溜まり、木箱は浮き、歯車を水車のように回す）' },
   { id: 'ice', cat: 'materials', name: '氷ブロック', hint: 'ドラッグで自由サイズ作図（超低摩擦・水に浮く・温めると水に融解）' },
+  { id: 'polygon', cat: 'materials', name: '多角形', hint: 'フリーハンド一筆書き or 頂点クリックで凹型・星型・ボウル等の任意形状を切り出し' },
 
   // Explosives (pure ordnance)
   { id: 'tnt', cat: 'explosives', name: 'TNT', hint: 'クリックで配置・ドラッグで視点移動 / 衝撃・爆風・レーザーで連鎖起爆' },
@@ -152,6 +154,7 @@ const DRAG_TOOLS = new Set([
   'ice',
   'metal',
   'glass',
+  'polygon',
   'ball',
   'metalBall',
   'gear',
@@ -328,6 +331,8 @@ class KineticLabApp {
       materialStatic: false,
       materialRestitution: 0.15,
       iceTemp: -18,
+      polyMaterial: 'wood', // 'wood' | 'metal' | 'ice' | 'glass' | 'wall'
+      polyDrawMode: 'freehand', // 'freehand' | 'vertex'
       ballRestitution: 0.94,
       metalBallRestitution: 0.22,
       metalBallTemp: 20,
@@ -424,6 +429,7 @@ class KineticLabApp {
     this.wireStartPort = null;
     this.mountHostBody = null;
     this.beltStartGear = null;
+    this.polyDraftPoints = [];
     this.boxSelectStart = null;
     this.boxSelectEnd = null;
     this.grabConstraint = null;
@@ -1657,6 +1663,7 @@ class KineticLabApp {
     if (!found) return;
     this._cancelKeyRecording();
     this.activeTool = toolId;
+    this.polyDraftPoints = [];
     if (switchTab && this.activeCategory !== found.cat) {
       this.activeCategory = found.cat;
       document.querySelectorAll('.tab-btn').forEach((t) => {
@@ -1978,6 +1985,45 @@ class KineticLabApp {
         this.toolOpts.waterRate,
         (v) => (this.toolOpts.waterRate = v)
       );
+    } else if (t === 'polygon') {
+      addChips(
+        '素材',
+        [
+          { val: 'wood', label: '木' },
+          { val: 'metal', label: '鉄' },
+          { val: 'ice', label: '氷' },
+          { val: 'glass', label: 'ガラス' },
+          { val: 'wall', label: '固定壁' },
+        ],
+        this.toolOpts.polyMaterial,
+        (v) => (this.toolOpts.polyMaterial = v)
+      );
+      addChips(
+        '描き方',
+        [
+          { val: 'freehand', label: 'フリーハンド' },
+          { val: 'vertex', label: '頂点クリック' },
+        ],
+        this.toolOpts.polyDrawMode,
+        (v) => {
+          this.toolOpts.polyDrawMode = v;
+          this.polyDraftPoints = [];
+        }
+      );
+      if (this.toolOpts.polyMaterial !== 'wall') {
+        addToggle('固定 (Static)', this.toolOpts.materialStatic, (v) => {
+          this.toolOpts.materialStatic = v;
+        });
+        if (this.toolOpts.polyMaterial === 'ice') {
+          addRange('初期温度', -80, -2, 2, this.toolOpts.iceTemp, (v) => `${Math.round(v)}℃`, (v) => {
+            this.toolOpts.iceTemp = v;
+          });
+        } else {
+          addRange('反発', 0, 1, 0.05, this.toolOpts.materialRestitution, (v) => v.toFixed(2), (v) => {
+            this.toolOpts.materialRestitution = v;
+          });
+        }
+      }
     } else if (t === 'wood' || t === 'ice' || t === 'metal' || t === 'glass') {
       addToggle('固定 (Static)', this.toolOpts.materialStatic, (v) => {
         this.toolOpts.materialStatic = v;
@@ -3014,7 +3060,10 @@ class KineticLabApp {
           '全ON',
           () => {
             for (const b of list) {
-              if (['wood', 'ice', 'metal', 'glass', 'domino', 'tnt'].includes(b.sb.kind)) {
+              if (
+                ['wood', 'ice', 'metal', 'glass', 'domino', 'tnt'].includes(b.sb.kind) ||
+                (b.sb.kind === 'polygon' && b.sb.polyMaterial !== 'wall')
+              ) {
                 b.sb.destructible = true;
                 if (!Number.isFinite(b.sb.maxHp)) {
                   b.sb.maxHp = 80;
@@ -3028,7 +3077,10 @@ class KineticLabApp {
           '全OFF',
           () => {
             for (const b of list) {
-              if (['wood', 'ice', 'metal', 'glass', 'domino', 'tnt'].includes(b.sb.kind)) {
+              if (
+                ['wood', 'ice', 'metal', 'glass', 'domino', 'tnt'].includes(b.sb.kind) ||
+                (b.sb.kind === 'polygon' && b.sb.polyMaterial !== 'wall')
+              ) {
                 b.sb.destructible = false;
               }
             }
@@ -3262,7 +3314,10 @@ class KineticLabApp {
     }
 
     // Destructible toggle & HP bar for destructible-capable shapes
-    if (['wood', 'ice', 'metal', 'glass', 'domino', 'tnt'].includes(sb.kind)) {
+    if (
+      ['wood', 'ice', 'metal', 'glass', 'domino', 'tnt'].includes(sb.kind) ||
+      (sb.kind === 'polygon' && sb.polyMaterial !== 'wall')
+    ) {
       addToggleRow('破壊可能', sb.destructible, (next) => {
         sb.destructible = next;
         if (next && !Number.isFinite(sb.maxHp)) {
@@ -3507,7 +3562,9 @@ class KineticLabApp {
       const qBtns = document.createElement('div');
       qBtns.style.display = 'flex';
       qBtns.style.gap = '4px';
-      const isMeltableMetal = ['metal', 'metalBall', 'gear'].includes(sb.kind);
+      const isMeltableMetal =
+        ['metal', 'metalBall', 'gear'].includes(sb.kind) ||
+        (sb.kind === 'polygon' && sb.polyMaterial === 'metal');
       const presets = sb.burning
         ? [
             ['消火', () => { sb.burning = false; setBodyUniformTemp(body, 20); }],
@@ -5710,6 +5767,13 @@ class KineticLabApp {
         return;
       }
 
+      if (e.code === 'Enter' && this.activeTool === 'polygon' && this.polyDraftPoints.length >= 3) {
+        e.preventDefault();
+        this.sound.unlock();
+        this._commitPolygonDraft(this.polyDraftPoints);
+        return;
+      }
+
       if (e.code === 'Space') {
         e.preventDefault();
         this.sound.unlock();
@@ -5731,11 +5795,23 @@ class KineticLabApp {
         this.sound.unlock();
         this.duplicateSelected();
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (this.activeTool === 'polygon' && this.polyDraftPoints.length > 0) {
+          e.preventDefault();
+          this.polyDraftPoints.pop();
+          this.sound.playClick();
+          return;
+        }
         if (this.selectedWire || this.selectedConstraint || this.selectedBodies.size > 0) {
           e.preventDefault();
           this.deleteSelected();
         }
       } else if (e.key === 'Escape') {
+        if (this.polyDraftPoints.length > 0) {
+          this.polyDraftPoints = [];
+          this.sound.playClick();
+          this.showToast('多角形作図をキャンセルしました');
+          return;
+        }
         this.closeGravityPopover();
         this.closeWindPopover();
         this.closeSnapPopover();
@@ -5840,14 +5916,22 @@ class KineticLabApp {
         return;
       }
 
-      // Middle click or (non-grab tool + Shift + Left click) -> Pan camera
-      if (e.button === 1 || (e.button === 0 && this.shiftDown)) {
+      // Middle click or (non-grab tool + Shift + Left click) -> Pan camera (except while snapping CAD polygon edges!)
+      if (
+        e.button === 1 ||
+        (e.button === 0 && this.shiftDown && !(this.activeTool === 'polygon' && this.polyDraftPoints.length > 0))
+      ) {
         this._startPan(sx, sy, false);
         return;
       }
 
-      // Right click -> hold & drag for continuous erase / cutting!
+      // Right click -> undo last vertex during CAD vertex polygon drawing, otherwise continuous erase!
       if (e.button === 2) {
+        if (this.activeTool === 'polygon' && this.toolOpts.polyDrawMode === 'vertex' && this.polyDraftPoints.length > 0) {
+          this.polyDraftPoints.pop();
+          this.sound.playClick();
+          return;
+        }
         this.isRightErasing = true;
         this.canvas.style.cursor = 'not-allowed';
         this._eraseAt(worldPt);
@@ -6095,6 +6179,15 @@ class KineticLabApp {
           const dy = rawDy / this.renderer.camera.zoom;
           this.renderer.camera.x = this.panStartCam.x - dx;
           this.renderer.camera.y = this.panStartCam.y - dy;
+        }
+        return;
+      }
+
+      if (this.isPointerDown && this.activeTool === 'polygon' && this.toolOpts.polyDrawMode === 'freehand' && this.polyDraftPoints.length > 0) {
+        const last = this.polyDraftPoints[this.polyDraftPoints.length - 1];
+        const minStep = Math.max(5, 8 / Math.max(0.5, this.renderer.camera.zoom));
+        if (Math.hypot(worldPt.x - last.x, worldPt.y - last.y) >= minStep) {
+          this.polyDraftPoints.push({ x: worldPt.x, y: worldPt.y });
         }
         return;
       }
@@ -6626,6 +6719,32 @@ class KineticLabApp {
       return;
     }
 
+    if (tool === 'polygon') {
+      if (this.toolOpts.polyDrawMode === 'vertex') {
+        const z = Math.max(0.4, this.renderer.camera.zoom);
+        const snapped = this._snapPt(pt);
+        const curPt =
+          this.polyDraftPoints.length > 0
+            ? this._applyVertexAngleSnap(this.polyDraftPoints[this.polyDraftPoints.length - 1], snapped).pt
+            : snapped;
+        if (this.polyDraftPoints.length >= 3) {
+          const first = this.polyDraftPoints[0];
+          const prev = this.polyDraftPoints[this.polyDraftPoints.length - 1];
+          if (Math.hypot(curPt.x - first.x, curPt.y - first.y) <= 18 / z || Math.hypot(curPt.x - prev.x, curPt.y - prev.y) <= 9 / z) {
+            this._commitPolygonDraft(this.polyDraftPoints);
+            return;
+          }
+        }
+        this.polyDraftPoints.push({ x: curPt.x, y: curPt.y });
+        this.sound.playClick();
+        return;
+      }
+      // Freehand stroke start
+      this.polyDraftPoints = [{ x: pt.x, y: pt.y }];
+      this.dragStartWorld = { x: pt.x, y: pt.y };
+      return;
+    }
+
     if (DRAG_TOOLS.has(tool)) {
       if (tool === 'belt') {
         const g = this._queryPulleyAt(pt);
@@ -6713,7 +6832,56 @@ class KineticLabApp {
     this._spawnDirect(tool, this._snapPt(pt));
   }
 
+  _applyVertexAngleSnap(prevPt, rawPt) {
+    if (!this.shiftDown || !prevPt) return { pt: rawPt, snapped: false };
+    const dx = rawPt.x - prevPt.x;
+    const dy = rawPt.y - prevPt.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 4) return { pt: rawPt, snapped: false };
+    const step = Math.PI / 12; // 15°
+    const ang = Math.round(Math.atan2(dy, dx) / step) * step;
+    return {
+      pt: { x: prevPt.x + Math.cos(ang) * dist, y: prevPt.y + Math.sin(ang) * dist },
+      snapped: true,
+    };
+  }
+
+  _commitPolygonDraft(rawPts) {
+    const pts = Array.isArray(rawPts) ? rawPts.slice() : [];
+    this.polyDraftPoints = [];
+    if (pts.length < 3) {
+      this.showToast('多角形は3点以上で囲んで描いてください');
+      return null;
+    }
+    const mat = this.toolOpts.polyMaterial || 'wood';
+    const created = createFreehandPolygon(pts, {
+      polyMaterial: mat,
+      isStatic: mat === 'wall' ? true : this.toolOpts.materialStatic,
+      restitution: mat === 'ice' || mat === 'wall' ? undefined : this.toolOpts.materialRestitution,
+      temp: mat === 'ice' ? this.toolOpts.iceTemp : undefined,
+    });
+    if (!created) {
+      this.showToast('面積が小さすぎるため、もう少し大きく囲んで描いてください');
+      return null;
+    }
+    this.pushUndoCheckpoint();
+    Composite.add(this.engine.world, created);
+    this.sound.playSpawn();
+    this.vfx.spawnRing(created.position.x, created.position.y, '#38bdf8', 28);
+    const partCount = created.parts.length > 1 ? created.parts.length - 1 : 1;
+    this.showToast(
+      `${created.sb.label}を生成（${created.sb.localOutline.length}頂点 / ${partCount}凸パーツ）`
+    );
+    return created;
+  }
+
   _onPrimaryUp(rawPt) {
+    if (this.activeTool === 'polygon') {
+      if (this.toolOpts.polyDrawMode === 'freehand' && this.polyDraftPoints.length > 0) {
+        this._commitPolygonDraft(this.polyDraftPoints);
+      }
+      return;
+    }
     if (!this.dragStartWorld) return;
     const start = this.dragStartWorld;
     const tool = this.activeTool;
@@ -7526,6 +7694,34 @@ class KineticLabApp {
     const beltEndGear =
       this.isPointerDown && this.activeTool === 'belt' ? this._queryPulleyAt(this.mouseWorld) : null;
 
+    const polyDraft = (() => {
+      if (this.activeTool !== 'polygon' || this.polyDraftPoints.length === 0) return null;
+      const mode = this.toolOpts.polyDrawMode;
+      const z = Math.max(0.4, this.renderer.camera.zoom);
+      let cursorPt = this._snapPt(this.mouseWorld);
+      let shiftSnapped = false;
+      if (mode === 'vertex' && this.polyDraftPoints.length > 0) {
+        const res = this._applyVertexAngleSnap(
+          this.polyDraftPoints[this.polyDraftPoints.length - 1],
+          cursorPt
+        );
+        cursorPt = res.pt;
+        shiftSnapped = res.snapped;
+      }
+      const closeReady =
+        mode === 'vertex' &&
+        this.polyDraftPoints.length >= 3 &&
+        Math.hypot(cursorPt.x - this.polyDraftPoints[0].x, cursorPt.y - this.polyDraftPoints[0].y) <= 18 / z;
+      return {
+        points: this.polyDraftPoints,
+        mode,
+        material: this.toolOpts.polyMaterial,
+        cursorPt,
+        closeReady,
+        shiftSnapped,
+      };
+    })();
+
     const uiState = {
       tool: this.activeTool,
       mouseWorld: this.mouseWorld,
@@ -7539,6 +7735,7 @@ class KineticLabApp {
       worldTheme: this.worldTheme,
       paused: this.paused,
       followBody: this.followBody,
+      polyDraft,
       thermalMode: this.toolOpts.thermalMode,
       fanMode: this.toolOpts.fanMode,
       fanWidth: this.toolOpts.fanWidth,

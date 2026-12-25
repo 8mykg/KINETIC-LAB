@@ -36,6 +36,7 @@ import {
   createVoidBlock,
   createBlackHole,
   createWall,
+  createFreehandPolygon,
   createBattery,
   createSwitch,
   createRelay,
@@ -73,6 +74,8 @@ const SERIALIZABLE_SB_KEYS = [
   'color',
   'accent',
   'customColor',
+  'polyMaterial',
+  'localOutline',
   'groupId',
   'groupName',
   'zIndex',
@@ -190,7 +193,11 @@ export function serializeScene(engine, water = null, meta = {}) {
     for (let k = 0; k < SERIALIZABLE_SB_KEYS.length; k++) {
       const key = SERIALIZABLE_SB_KEYS[k];
       if (sb[key] !== undefined && typeof sb[key] !== 'function') {
-        sbOut[key] = Array.isArray(sb[key]) ? [...sb[key]] : sb[key];
+        if (key === 'localOutline' && Array.isArray(sb[key])) {
+          sbOut[key] = sb[key].map((p) => ({ x: r2(p.x), y: r2(p.y) }));
+        } else {
+          sbOut[key] = Array.isArray(sb[key]) ? [...sb[key]] : sb[key];
+        }
       }
     }
     // Preserve finite vs Infinite HP explicitly (JSON turns Infinity into null!)
@@ -363,6 +370,24 @@ function buildBodyFromSnapshot(world, snap) {
     case 'wall':
       body = createWall(x, y, sb.w, sb.h, 0);
       break;
+    case 'polygon': {
+      const worldPts = Array.isArray(sb.localOutline)
+        ? sb.localOutline.map((p) => ({ x: x + p.x, y: y + p.y }))
+        : null;
+      body = worldPts
+        ? createFreehandPolygon(worldPts, {
+            polyMaterial: sb.polyMaterial || 'wood',
+            isStatic: false,
+            friction: snap.friction,
+            restitution: snap.restitution,
+            density: Number.isFinite(snap.density) && snap.density > 0 ? snap.density : undefined,
+            destructible: sb.destructible,
+            temp: sb.temp ?? AMBIENT_TEMP,
+            alreadySimplified: true,
+          })
+        : null;
+      break;
+    }
     case 'bouncer':
       body = createBouncer(x, y, sb.w, sb.h, 0, sb.bounceStrength ?? 18);
       break;
@@ -602,7 +627,11 @@ export function deserializeScene(data, engine, sim, water, arenaW = 1400, arenaH
     for (let k = 0; k < SERIALIZABLE_SB_KEYS.length; k++) {
       const key = SERIALIZABLE_SB_KEYS[k];
       if (sb[key] !== undefined && key !== 'tNx' && key !== 'tNy') {
-        body.sb[key] = Array.isArray(sb[key]) ? [...sb[key]] : sb[key];
+        if (key === 'localOutline' && Array.isArray(sb[key])) {
+          body.sb[key] = sb[key].map((p) => ({ x: Number(p.x) || 0, y: Number(p.y) || 0 }));
+        } else {
+          body.sb[key] = Array.isArray(sb[key]) ? [...sb[key]] : sb[key];
+        }
       }
     }
     body.sb.maxHp = Number.isFinite(sb.maxHp) ? sb.maxHp : Infinity;

@@ -55,6 +55,7 @@ export const ICONS = {
   wall: svg('<line x1="3" y1="18" x2="21" y2="6" stroke-width="4"/><line x1="3" y1="18" x2="21" y2="6" stroke="#0f172a" stroke-width="1"/>'),
   water: svg('<path d="M12 3.2C12 3.2 5.5 10.2 5.5 14.5a6.5 6.5 0 0 0 13 0C18.5 10.2 12 3.2 12 3.2z"/><path d="M9 14.8a3.2 3.2 0 0 0 2.5 2.6"/>'),
   ice: svg('<polygon points="12 2.5 20 7.2 20 16.8 12 21.5 4 16.8 4 7.2"/><line x1="12" y1="2.5" x2="12" y2="21.5"/><line x1="4" y1="7.2" x2="20" y2="16.8"/><line x1="20" y1="7.2" x2="4" y2="16.8"/>'),
+  polygon: svg('<polygon points="5 4 19 6 15 13 20 19 8 20 3 12"/><circle cx="5" cy="4" r="1.4" fill="currentColor"/><circle cx="19" cy="6" r="1.4" fill="currentColor"/><circle cx="20" cy="19" r="1.4" fill="currentColor"/><circle cx="8" cy="20" r="1.4" fill="currentColor"/>'),
 
   // Tools - Explosives
   tnt: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="15" y1="4" x2="15" y2="20"/>'),

@@ -2612,6 +2612,446 @@ export function createWall(x, y, w, h, angle = 0) {
   });
 }
 
+// ============================================================================
+// Freehand / CAD Arbitrary Concave Polygon Engine (Self-contained Zero-Dep!)
+// - Ramer-Douglas-Peucker simplification + self-crossing repair
+// - Ear-Clipping Triangulation + Hertel-Mehlhorn Greedy Convex Merge
+// - Produces exact multi-part Matter.js compound bodies with smooth localOutline
+// ============================================================================
+
+function polySignedArea(pts) {
+  let a = 0;
+  for (let i = 0, n = pts.length; i < n; i++) {
+    const p = pts[i];
+    const q = pts[(i + 1) % n];
+    a += p.x * q.y - q.x * p.y;
+  }
+  return a * 0.5;
+}
+
+function polyCross(o, a, b) {
+  return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+}
+
+function pointInTriangleCW(p, a, b, c) {
+  // In screen Y-down space, CW triangle has cross >= 0 for all three edges
+  const c1 = polyCross(a, b, p);
+  const c2 = polyCross(b, c, p);
+  const c3 = polyCross(c, a, p);
+  return c1 >= -1e-4 && c2 >= -1e-4 && c3 >= -1e-4;
+}
+
+function segmentsProperlyIntersect(a, b, c, d) {
+  const d1 = polyCross(c, d, a);
+  const d2 = polyCross(c, d, b);
+  const d3 = polyCross(a, b, c);
+  const d4 = polyCross(a, b, d);
+  return ((d1 > 1e-4 && d2 < -1e-4) || (d1 < -1e-4 && d2 > 1e-4)) &&
+    ((d3 > 1e-4 && d4 < -1e-4) || (d3 < -1e-4 && d4 > 1e-4));
+}
+
+function hasSelfIntersection(pts) {
+  const n = pts.length;
+  if (n < 4) return false;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const c = pts[j];
+      const d = pts[(j + 1) % n];
+      if (segmentsProperlyIntersect(a, b, c, d)) return true;
+    }
+  }
+  return false;
+}
+
+function rdpOpen(pts, eps) {
+  if (pts.length <= 2) return pts.slice();
+  const a = pts[0];
+  const b = pts[pts.length - 1];
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  let maxDist = -1;
+  let idx = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    let d;
+    if (lenSq < 1e-6) {
+      d = Math.hypot(pts[i].x - a.x, pts[i].y - a.y);
+    } else {
+      const t = Math.max(0, Math.min(1, ((pts[i].x - a.x) * dx + (pts[i].y - a.y) * dy) / lenSq));
+      d = Math.hypot(pts[i].x - (a.x + dx * t), pts[i].y - (a.y + dy * t));
+    }
+    if (d > maxDist) {
+      maxDist = d;
+      idx = i;
+    }
+  }
+  if (maxDist > eps) {
+    const left = rdpOpen(pts.slice(0, idx + 1), eps);
+    const right = rdpOpen(pts.slice(idx), eps);
+    return left.slice(0, -1).concat(right);
+  }
+  return [a, b];
+}
+
+export function simplifyFreehandPolygon(rawPts, maxVerts = 36, minSpacing = 6) {
+  if (!Array.isArray(rawPts) || rawPts.length < 3) return null;
+
+  // 1. Distance deduplication
+  const dedup = [];
+  for (let i = 0; i < rawPts.length; i++) {
+    const p = rawPts[i];
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+    if (dedup.length === 0) {
+      dedup.push({ x: p.x, y: p.y });
+    } else {
+      const prev = dedup[dedup.length - 1];
+      if (Math.hypot(p.x - prev.x, p.y - prev.y) >= minSpacing) {
+        dedup.push({ x: p.x, y: p.y });
+      }
+    }
+  }
+  while (dedup.length > 2 && Math.hypot(dedup[0].x - dedup[dedup.length - 1].x, dedup[0].y - dedup[dedup.length - 1].y) < minSpacing) {
+    dedup.pop();
+  }
+  if (dedup.length < 3) return null;
+
+  // 2. Closed-loop RDP simplification (split at farthest vertex from index 0)
+  let farIdx = 1;
+  let farDist = -1;
+  for (let i = 1; i < dedup.length; i++) {
+    const d = Math.hypot(dedup[i].x - dedup[0].x, dedup[i].y - dedup[0].y);
+    if (d > farDist) {
+      farDist = d;
+      farIdx = i;
+    }
+  }
+
+  let eps = 4.2;
+  let simplified = dedup;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const half1 = rdpOpen(dedup.slice(0, farIdx + 1), eps);
+    const half2 = rdpOpen(dedup.slice(farIdx).concat([dedup[0]]), eps);
+    const merged = half1.slice(0, -1).concat(half2.slice(0, -1));
+    if (merged.length >= 3) simplified = merged;
+    if (simplified.length <= maxVerts) break;
+    eps *= 1.45;
+  }
+
+  // 3. Remove nearly-collinear redundant vertices
+  const clean = [];
+  const n = simplified.length;
+  for (let i = 0; i < n; i++) {
+    const prev = simplified[(i - 1 + n) % n];
+    const curr = simplified[i];
+    const next = simplified[(i + 1) % n];
+    const l1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    const l2 = Math.hypot(next.x - curr.x, next.y - curr.y);
+    if (l1 < 2 || l2 < 2) continue;
+    const sinA = Math.abs(polyCross(prev, curr, next)) / (l1 * l2);
+    if (sinA > 0.035 || n <= 4) {
+      clean.push({ x: curr.x, y: curr.y });
+    }
+  }
+  const out = clean.length >= 3 ? clean : simplified;
+  if (out.length < 3) return null;
+
+  // Check self-intersection BEFORE signed-area rejection (symmetric figure-8 scribbles have net signed area ≈ 0!)
+  if (hasSelfIntersection(out)) {
+    const hull = Vertices.hull(out.map((p) => ({ x: p.x, y: p.y })));
+    if (!hull || hull.length < 3 || Math.abs(polySignedArea(hull)) < 90) return null;
+    if (polySignedArea(hull) < 0) hull.reverse();
+    return hull.map((p) => ({ x: p.x, y: p.y }));
+  }
+
+  // Ensure CW winding in screen Y-down coordinates (positive signed area)
+  const area = polySignedArea(out);
+  if (Math.abs(area) < 90) return null;
+  if (area < 0) out.reverse();
+  return out;
+}
+
+function isStrictlyConvexCW(pts) {
+  const n = pts.length;
+  if (n < 3) return false;
+  for (let i = 0; i < n; i++) {
+    const c = polyCross(pts[i], pts[(i + 1) % n], pts[(i + 2) % n]);
+    if (c < -1e-4) return false;
+  }
+  return polySignedArea(pts) > 10;
+}
+
+export function decomposeConcavePolygon(rawCwPts) {
+  const pts = rawCwPts.map((p) => ({ x: p.x, y: p.y }));
+  if (polySignedArea(pts) < 0) pts.reverse();
+  if (pts.length <= 3) return [pts];
+  if (isStrictlyConvexCW(pts) && pts.length <= 8) return [pts];
+
+  // Ear-Clipping triangulation in screen Y-down CW winding
+  const indices = pts.map((_, i) => i);
+  const triangles = [];
+  let guard = indices.length * indices.length + 32;
+
+  while (indices.length > 3 && guard-- > 0) {
+    const m = indices.length;
+    let clipped = false;
+    for (let i = 0; i < m; i++) {
+      const iPrev = indices[(i - 1 + m) % m];
+      const iCurr = indices[i];
+      const iNext = indices[(i + 1) % m];
+      const a = pts[iPrev];
+      const b = pts[iCurr];
+      const c = pts[iNext];
+      if (polyCross(a, b, c) <= 1e-4) continue; // Reflex or collinear corner
+
+      let containsAny = false;
+      for (let j = 0; j < m; j++) {
+        const idx = indices[j];
+        if (idx === iPrev || idx === iCurr || idx === iNext) continue;
+        if (pointInTriangleCW(pts[idx], a, b, c)) {
+          containsAny = true;
+          break;
+        }
+      }
+      if (!containsAny) {
+        triangles.push([iPrev, iCurr, iNext]);
+        indices.splice(i, 1);
+        clipped = true;
+        break;
+      }
+    }
+    if (!clipped) break;
+  }
+
+  if (indices.length === 3) {
+    triangles.push([indices[0], indices[1], indices[2]]);
+  } else if (indices.length > 3) {
+    // Safety fallback to convex hull if numerical degeneracy blocked ear-clipping
+    const hull = Vertices.hull(pts);
+    if (hull && hull.length >= 3) {
+      if (polySignedArea(hull) < 0) hull.reverse();
+      return [hull.map((p) => ({ x: p.x, y: p.y }))];
+    }
+    return null;
+  }
+
+  // Hertel-Mehlhorn greedy convex merge: dramatically reduces sub-part count while keeping strict convexity!
+  const polys = triangles.slice();
+  let merged = true;
+  while (merged) {
+    merged = false;
+    outer: for (let i = 0; i < polys.length; i++) {
+      const pA = polys[i];
+      for (let j = i + 1; j < polys.length; j++) {
+        const pB = polys[j];
+        if (pA.length + pB.length - 2 > 8) continue;
+        // Find shared directed edge: pA has (u -> v) and pB has (v -> u)
+        for (let ea = 0; ea < pA.length; ea++) {
+          const u = pA[ea];
+          const v = pA[(ea + 1) % pA.length];
+          for (let eb = 0; eb < pB.length; eb++) {
+            if (pB[eb] === v && pB[(eb + 1) % pB.length] === u) {
+              // Build candidate merged polygon
+              const candIdx = [];
+              for (let k = 0; k <= ea; k++) candIdx.push(pA[k]);
+              for (let k = 2; k < pB.length; k++) candIdx.push(pB[(eb + k) % pB.length]);
+              for (let k = ea + 1; k < pA.length; k++) candIdx.push(pA[k]);
+              const candPts = candIdx.map((id) => pts[id]);
+              if (isStrictlyConvexCW(candPts)) {
+                polys[i] = candIdx;
+                polys.splice(j, 1);
+                merged = true;
+                break outer;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const result = [];
+  for (let i = 0; i < polys.length; i++) {
+    const polyPts = polys[i].map((id) => ({ x: pts[id].x, y: pts[id].y }));
+    if (polySignedArea(polyPts) >= 14) {
+      result.push(polyPts);
+    }
+  }
+  return result.length > 0 ? result : null;
+}
+
+const POLY_MATERIAL_PRESETS = {
+  wood: {
+    label: '木ポリゴン',
+    material: 'wood',
+    density: 0.0014,
+    friction: 0.55,
+    restitution: 0.15,
+    destructible: true,
+    hpFactor: 0.017,
+    conductive: false,
+    color: '#c88a4b',
+    accent: '#8a5624',
+  },
+  metal: {
+    label: '鉄ポリゴン',
+    material: 'metal',
+    density: 0.0045,
+    friction: 0.4,
+    restitution: 0.12,
+    destructible: false,
+    hpFactor: Infinity,
+    conductive: true,
+    color: '#64748b',
+    accent: '#cbd5e1',
+  },
+  ice: {
+    label: '氷ポリゴン',
+    material: 'ice',
+    density: 0.0011,
+    friction: 0.025,
+    restitution: 0.08,
+    destructible: true,
+    hpFactor: 0.012,
+    conductive: false,
+    color: '#bae6fd',
+    accent: '#e0f2fe',
+    defaultTemp: -18,
+  },
+  glass: {
+    label: 'ガラスポリゴン',
+    material: 'glass',
+    density: 0.0016,
+    friction: 0.25,
+    restitution: 0.1,
+    destructible: true,
+    hpFactor: 0.006,
+    conductive: false,
+    color: '#7dd3fc',
+    accent: '#e0f2fe',
+  },
+  wall: {
+    label: '固定壁ポリゴン',
+    material: 'stone',
+    density: 0.004,
+    friction: 0.7,
+    restitution: 0.15,
+    destructible: false,
+    hpFactor: Infinity,
+    conductive: false,
+    color: '#1e293b',
+    accent: '#475569',
+    forceStatic: true,
+  },
+};
+
+export function createFreehandPolygon(worldPts, opts = {}) {
+  const matKey = POLY_MATERIAL_PRESETS[opts.polyMaterial] ? opts.polyMaterial : 'wood';
+  const preset = POLY_MATERIAL_PRESETS[matKey];
+
+  const outline = opts.alreadySimplified
+    ? worldPts && worldPts.length >= 3
+      ? worldPts.map((p) => ({ x: p.x, y: p.y }))
+      : null
+    : simplifyFreehandPolygon(worldPts);
+  if (!outline || outline.length < 3) return null;
+  if (polySignedArea(outline) < 0) outline.reverse();
+  const totalArea = polySignedArea(outline);
+  if (totalArea < 90) return null;
+
+  const convexParts = decomposeConcavePolygon(outline);
+  if (!convexParts || convexParts.length === 0) return null;
+
+  const density = opts.density ?? preset.density;
+  const friction = opts.friction ?? preset.friction;
+  const restitution = opts.restitution ?? preset.restitution;
+
+  // Build exact convex Matter.js sub-parts centered at each piece's true centroid
+  const subBodies = [];
+  for (let i = 0; i < convexParts.length; i++) {
+    const piece = convexParts[i];
+    const verts = Vertices.create(piece.map((p) => ({ x: p.x, y: p.y })));
+    const center = Vertices.centre(verts);
+    const localVerts = verts.map((v) => ({ x: v.x - center.x, y: v.y - center.y }));
+    const part = Body.create({
+      position: { x: center.x, y: center.y },
+      vertices: localVerts,
+      density,
+      friction,
+      restitution,
+      frictionAir: 0.003,
+    });
+    if (part && Number.isFinite(part.mass) && part.mass > 0 && Number.isFinite(part.inertia) && part.inertia > 0) {
+      subBodies.push(part);
+    }
+  }
+  if (subBodies.length === 0) return null;
+
+  // Construct as dynamic first so Matter.js computes exact composite mass, inertia & center of mass!
+  const body =
+    subBodies.length === 1
+      ? subBodies[0]
+      : Body.create({
+          parts: subBodies,
+          density,
+          friction,
+          restitution,
+          frictionAir: 0.003,
+        });
+
+  const cx = body.position.x;
+  const cy = body.position.y;
+  const localOutline = outline.map((p) => ({
+    x: Math.round((p.x - cx) * 100) / 100,
+    y: Math.round((p.y - cy) * 100) / 100,
+  }));
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < localOutline.length; i++) {
+    const p = localOutline[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const w = Math.max(16, maxX - minX);
+  const h = Math.max(16, maxY - minY);
+  const destructible = opts.destructible !== undefined ? Boolean(opts.destructible) : preset.destructible;
+  const maxHp = destructible
+    ? Number.isFinite(preset.hpFactor)
+      ? Math.max(16, Math.min(260, Math.round(totalArea * preset.hpFactor)))
+      : 80
+    : Infinity;
+
+  tagBody(body, {
+    kind: 'polygon',
+    polyMaterial: matKey,
+    label: preset.label,
+    material: preset.material,
+    w,
+    h,
+    initW: w,
+    initH: h,
+    localOutline,
+    destructible,
+    maxHp,
+    conductive: preset.conductive,
+    temp: opts.temp ?? preset.defaultTemp ?? AMBIENT_TEMP,
+    color: preset.color,
+    accent: preset.accent,
+  });
+
+  if (preset.forceStatic || opts.isStatic) {
+    setBodyStaticSafe(body, true);
+  }
+  return body;
+}
+
 export const GROUND_WIDTH = 200000;
 export const GROUND_THICKNESS = 400;
 export const DEFAULT_WORLD_BOUNDS = Object.freeze({
@@ -2813,6 +3253,27 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
     case 'wall':
       created = createWall(x, y, sb.w, sb.h, body.angle);
       break;
+    case 'polygon': {
+      const outlineWorld = (sb.localOutline || []).map((p) => {
+        const cos = Math.cos(body.angle);
+        const sin = Math.sin(body.angle);
+        return {
+          x: x + p.x * cos - p.y * sin,
+          y: y + p.x * sin + p.y * cos,
+        };
+      });
+      created = createFreehandPolygon(outlineWorld, {
+        polyMaterial: sb.polyMaterial || 'wood',
+        isStatic: body.isStatic,
+        friction: body.friction,
+        restitution: body.restitution,
+        destructible: sb.destructible,
+        temp: sb.temp,
+        alreadySimplified: true,
+      });
+      if (created && sb.customColor) created.sb.customColor = sb.customColor;
+      break;
+    }
     case 'bouncer':
       created = createBouncer(x, y, sb.w, sb.h, body.angle);
       break;

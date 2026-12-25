@@ -1056,7 +1056,13 @@ export class ElectricSystem {
       // C. High-Voltage Overcurrent Joule Heating in Metal Conductors (>= 24V directly on body)
       //    Note: Wiring directly to an Axle Pin (port === 'pin') feeds sb.axleVoltage ONLY (sb.voltage stays 0)
       //    so axle-pin motor power NEVER overheats gears or metal beams!
-      if ((sb.kind === 'metal' || sb.kind === 'metalBall' || sb.kind === 'gear') && v >= 24) {
+      if (
+        (sb.kind === 'metal' ||
+          sb.kind === 'metalBall' ||
+          sb.kind === 'gear' ||
+          (sb.kind === 'polygon' && sb.polyMaterial === 'metal')) &&
+        v >= 24
+      ) {
         const excess = (v - 18) / 12; // 24V -> 0.5, 48V -> 2.5
         const targetCap = Math.min(1360, 120 + excess * 490);
         if ((sb.temp ?? 20) < targetCap) {
@@ -1130,6 +1136,7 @@ export class ElectricSystem {
         sb.kind === 'metal' ||
         sb.kind === 'metalBall' ||
         sb.kind === 'gear' ||
+        (sb.kind === 'polygon' && sb.polyMaterial === 'metal') ||
         sb.kind === 'electromagnet' ||
         sb.kind === 'piston' ||
         sb.kind === 'pistonHead' ||

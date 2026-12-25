@@ -1370,7 +1370,8 @@ export class SandboxSimulation {
     this._radiateHeatFromBody(body, bodies, dt);
 
     // 6. Ice Melting (> 0°C on any local cell -> drips cold 2°C real SPH water!)
-    if (sb.kind === 'ice' && sb.maxTemp > 0) {
+    const isIceBody = sb.kind === 'ice' || (sb.kind === 'polygon' && sb.polyMaterial === 'ice');
+    if (isIceBody && sb.maxTemp > 0) {
       let hotSum = 0;
       let hotCount = 0;
       let hottestIdx = 0;
@@ -1419,6 +1420,12 @@ export class SandboxSimulation {
         Body.scale(body, factor, factor);
         sb.w *= factor;
         sb.h *= factor;
+        if (Array.isArray(sb.localOutline)) {
+          for (let li = 0; li < sb.localOutline.length; li++) {
+            sb.localOutline[li].x *= factor;
+            sb.localOutline[li].y *= factor;
+          }
+        }
       }
 
       if (sb.meltProgress >= 1.0) {
@@ -1442,7 +1449,10 @@ export class SandboxSimulation {
 
     // 7. Metal Melting (>= 1280°C -> melts into flowing glowing Molten Metal fluid!)
     const canMeltMetal =
-      (sb.kind === 'metal' || sb.kind === 'metalBall' || sb.kind === 'gear') &&
+      (sb.kind === 'metal' ||
+        sb.kind === 'metalBall' ||
+        sb.kind === 'gear' ||
+        (sb.kind === 'polygon' && sb.polyMaterial === 'metal')) &&
       !body.isStatic &&
       sb.maxTemp >= 1280;
     if (canMeltMetal) {
@@ -1495,6 +1505,12 @@ export class SandboxSimulation {
           Body.scale(body, factor, factor);
           sb.w *= factor;
           sb.h *= factor;
+          if (Array.isArray(sb.localOutline)) {
+            for (let li = 0; li < sb.localOutline.length; li++) {
+              sb.localOutline[li].x *= factor;
+              sb.localOutline[li].y *= factor;
+            }
+          }
         }
       }
 
@@ -1518,7 +1534,8 @@ export class SandboxSimulation {
     }
 
     // 8. Glass thermal shock shatter (>720°C or extreme thermal gradient inside single pane!)
-    if (sb.kind === 'glass' && sb.destructible && (sb.maxTemp > 720 || sb.maxTemp - sb.minTemp > 420)) {
+    const isGlassBody = sb.kind === 'glass' || (sb.kind === 'polygon' && sb.polyMaterial === 'glass');
+    if (isGlassBody && sb.destructible && (sb.maxTemp > 720 || sb.maxTemp - sb.minTemp > 420)) {
       this.shatterBody(body);
     }
   }
