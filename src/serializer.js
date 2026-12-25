@@ -30,6 +30,9 @@ import {
   createConveyor,
   createGear,
   createLaserEmitter,
+  createMirror,
+  createPrism,
+  createPhotoSensor,
   createThermalEmitter,
   createSpawner,
   createThruster,
@@ -104,8 +107,20 @@ const SERIALIZABLE_SB_KEYS = [
   'beltOffset',
   'activeSpeed',
   'bounceStrength',
+  'prismSize',
   'laserActive',
   'laserRange',
+  'laserColor',
+  'laserPower',
+  'mirrorMode',
+  'reflectivity',
+  'refractiveIndex',
+  'dispersion',
+  'sensorTrigger',
+  'sensorFilter',
+  'sensorLit',
+  'sensorActiveOut',
+  'sensorHitColor',
   'thermalMode',
   'thermalPower',
   'thermalRange',
@@ -414,7 +429,32 @@ function buildBodyFromSnapshot(world, snap) {
       body = createLaserEmitter(x, y, 0, {
         isStatic: Boolean(snap.isStatic),
         laserActive: sb.laserActive ?? true,
+        laserRange: sb.laserRange,
+        laserColor: sb.laserColor,
+        laserPower: sb.laserPower,
         keyActivate: sb.keyActivate,
+      });
+      break;
+    case 'mirror':
+      body = createMirror(x, y, sb.w, sb.h, 0, {
+        isStatic: Boolean(snap.isStatic),
+        mirrorMode: sb.mirrorMode,
+        reflectivity: sb.reflectivity,
+      });
+      break;
+    case 'prism':
+      body = createPrism(x, y, sb.prismSize || 58, 0, {
+        isStatic: Boolean(snap.isStatic),
+        refractiveIndex: sb.refractiveIndex,
+        dispersion: sb.dispersion,
+      });
+      break;
+    case 'photoSensor':
+      body = createPhotoSensor(x, y, 0, {
+        isStatic: Boolean(snap.isStatic),
+        sensorTrigger: sb.sensorTrigger,
+        sensorFilter: sb.sensorFilter,
+        voltageOut: sb.voltageOut,
       });
       break;
     case 'thermal':

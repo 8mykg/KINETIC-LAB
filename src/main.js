@@ -47,6 +47,10 @@ import {
   createConveyor,
   createGear,
   createLaserEmitter,
+  createMirror,
+  createPrism,
+  createPhotoSensor,
+  LASER_COLOR_PRESETS,
   createThermalEmitter,
   createSpawner,
   createThruster,
@@ -109,8 +113,11 @@ const TOOLS = [
   { id: 'bomb', cat: 'explosives', name: '時限爆弾', hint: 'クリックで配置・ドラッグで視点移動 / 事前バーでタイマー＆威力設定可' },
   { id: 'mine', cat: 'explosives', name: '感圧地雷', hint: 'クリックで配置・ドラッグで視点移動 / 接触を検知して即起爆' },
 
-  // Energy & Fields (beams, thermal jets, gravity wells, void drains)
-  { id: 'laser', cat: 'energy', name: 'レーザー砲', hint: 'ドラッグで照射角度を指定（物体上からドラッグで自動ボルト取付・Shiftで15°）' },
+  // Energy & Fields (beams, optics, thermal jets, gravity wells, void drains)
+  { id: 'laser', cat: 'energy', name: 'レーザー砲', hint: 'ドラッグで照射角度を指定（白色光はプリズムで虹分光・物体上ドラッグで自動ボルト取付・Shiftで15°）' },
+  { id: 'mirror', cat: 'energy', name: '反射鏡', hint: 'ドラッグで長さ・角度を指定（全反射鏡 / ハーフミラー分岐・物体上ドラッグでボルト取付・Shiftで15°）' },
+  { id: 'prism', cat: 'energy', name: 'プリズム', hint: 'ドラッグでサイズ・向きを指定（スネルの法則屈折・全反射・白色レーザーの7色虹分光・Shiftで15°）' },
+  { id: 'photoSensor', cat: 'energy', name: '光センサー', hint: 'クリック/ドラッグで配置（レーザー受光/遮断で電気出力・色フィルタ対応・物体上ドラッグでボルト取付）' },
   { id: 'thermal', cat: 'energy', name: '熱源 / 冷却', hint: 'ドラッグで噴射方向を指定（バーナー加熱/金属融解・冷却消火/氷結・物体上ドラッグでボルト取付）' },
   { id: 'blackhole', cat: 'energy', name: '重力特異点', hint: 'クリックで配置・ドラッグで視点移動 / 吸引または反発する重力場' },
   { id: 'void', cat: 'energy', name: '消滅ブロック', hint: 'ドラッグで長さ・角度を指定 / 触れた水や物体を消去（排水口・処理機）' },
@@ -164,6 +171,9 @@ const DRAG_TOOLS = new Set([
   'bouncer',
   'void',
   'laser',
+  'mirror',
+  'prism',
+  'photoSensor',
   'thermal',
   'spawner',
   'thruster',
@@ -316,6 +326,17 @@ class KineticLabApp {
       tntSize: 48,
       tntKey: '',
       laserKey: '',
+      laserColor: 'red',
+      laserPower: 1.0,
+      mirrorMode: 'mirror', // 'mirror' | 'splitter'
+      mirrorStatic: true,
+      prismIOR: 1.52,
+      prismDispersion: 1.0,
+      prismStatic: true,
+      sensorTrigger: 'lit', // 'lit' | 'blocked'
+      sensorVoltage: 12,
+      sensorFilter: 'any',
+      sensorStatic: true,
       thermalMode: 'burner', // 'burner' | 'cooler'
       thermalPower: 1.3,
       thermalKey: '',
@@ -1918,10 +1939,70 @@ class KineticLabApp {
         this._renderSubOptions();
       });
     } else if (t === 'laser') {
+      addChips(
+        '光色',
+        [
+          { val: 'red', label: '赤' },
+          { val: 'white', label: '白(分光)' },
+          { val: 'green', label: '緑' },
+          { val: 'cyan', label: 'シアン' },
+          { val: 'blue', label: '青' },
+          { val: 'violet', label: '紫' },
+        ],
+        this.toolOpts.laserColor,
+        (v) => (this.toolOpts.laserColor = v)
+      );
+      addRange('出力', 0.2, 3.0, 0.1, this.toolOpts.laserPower, (v) => `${v.toFixed(1)}x`, (v) => {
+        this.toolOpts.laserPower = v;
+      });
       addKey('照射キー', this.toolOpts.laserKey, (v) => {
         this.toolOpts.laserKey = v;
         this._renderSubOptions();
       });
+    } else if (t === 'mirror') {
+      addChips(
+        'タイプ',
+        [
+          { val: 'mirror', label: '全反射鏡' },
+          { val: 'splitter', label: 'ハーフミラー' },
+        ],
+        this.toolOpts.mirrorMode,
+        (v) => (this.toolOpts.mirrorMode = v)
+      );
+      addToggle('固定 (Static)', this.toolOpts.mirrorStatic, (v) => (this.toolOpts.mirrorStatic = v));
+    } else if (t === 'prism') {
+      addRange('屈折率', 1.1, 2.4, 0.02, this.toolOpts.prismIOR, (v) => v.toFixed(2), (v) => {
+        this.toolOpts.prismIOR = v;
+      });
+      addRange('分光', 0.0, 2.0, 0.1, this.toolOpts.prismDispersion, (v) => `${v.toFixed(1)}x`, (v) => {
+        this.toolOpts.prismDispersion = v;
+      });
+      addToggle('固定 (Static)', this.toolOpts.prismStatic, (v) => (this.toolOpts.prismStatic = v));
+    } else if (t === 'photoSensor') {
+      addChips(
+        '反応',
+        [
+          { val: 'lit', label: '照射で出力' },
+          { val: 'blocked', label: '遮断で出力' },
+        ],
+        this.toolOpts.sensorTrigger,
+        (v) => (this.toolOpts.sensorTrigger = v)
+      );
+      addRange('出力電圧', 6, 72, 2, this.toolOpts.sensorVoltage, (v) => `${Math.round(v)}V`, (v) => {
+        this.toolOpts.sensorVoltage = v;
+      });
+      addChips(
+        'フィルタ',
+        [
+          { val: 'any', label: '全色' },
+          { val: 'red', label: '赤' },
+          { val: 'green', label: '緑' },
+          { val: 'blue', label: '青' },
+        ],
+        this.toolOpts.sensorFilter,
+        (v) => (this.toolOpts.sensorFilter = v)
+      );
+      addToggle('固定 (Static)', this.toolOpts.sensorStatic, (v) => (this.toolOpts.sensorStatic = v));
     } else if (t === 'thermal') {
       addChips(
         'モード',
@@ -3788,12 +3869,213 @@ class KineticLabApp {
       if (!sb.keyActivate) {
         addToggleRow('レーザー照射', sb.laserActive, (next) => {
           sb.laserActive = next;
+          if (this.paused) this.sim.computeLaserPreview();
         });
       }
+      const cRow = document.createElement('div');
+      cRow.className = 'insp-row';
+      cRow.innerHTML = '<div class="insp-row-head"><span class="insp-label">レーザー光色</span></div>';
+      const cBtns = document.createElement('div');
+      cBtns.style.display = 'flex';
+      cBtns.style.flexWrap = 'wrap';
+      cBtns.style.gap = '4px';
+      for (const [ck, cp] of Object.entries(LASER_COLOR_PRESETS)) {
+        const cb = document.createElement('button');
+        cb.type = 'button';
+        cb.className = `insp-toggle${(sb.laserColor || 'red') === ck ? ' on' : ''}`;
+        cb.textContent = cp.label;
+        cb.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          this.pushUndoCheckpoint();
+          sb.laserColor = ck;
+          sb.accent = cp.hex;
+          if (this.paused) this.sim.computeLaserPreview();
+          this._renderInspector();
+        });
+        cBtns.appendChild(cb);
+      }
+      cRow.appendChild(cBtns);
+      bodyEl.appendChild(cRow);
+
+      addRangeRow(
+        '出力パワー (0.2xは安全信号光)',
+        0.2,
+        3.0,
+        0.1,
+        sb.laserPower ?? 1.0,
+        (v) => `${v.toFixed(1)}x`,
+        (v) => {
+          sb.laserPower = v;
+          if (this.paused) this.sim.computeLaserPreview();
+        }
+      );
       addSection('キー操作');
       addKeyRow('照射キー', sb.keyActivate, (code) => {
         sb.keyActivate = code;
       });
+    }
+
+    if (sb.kind === 'mirror') {
+      addSection('光学ミラー設定');
+      const mRow = document.createElement('div');
+      mRow.className = 'insp-row-inline';
+      mRow.innerHTML = '<span class="insp-label">ミラー種別</span>';
+      const mBtns = document.createElement('div');
+      mBtns.style.display = 'flex';
+      mBtns.style.gap = '4px';
+      for (const [mVal, mLbl] of [
+        ['mirror', '全反射鏡'],
+        ['splitter', 'ハーフミラー'],
+      ]) {
+        const mb = document.createElement('button');
+        mb.type = 'button';
+        mb.className = `insp-toggle${(sb.mirrorMode || 'mirror') === mVal ? ' on' : ''}`;
+        mb.textContent = mLbl;
+        mb.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          this.pushUndoCheckpoint();
+          sb.mirrorMode = mVal;
+          sb.label = mVal === 'splitter' ? 'ハーフミラー' : '反射鏡';
+          sb.reflectivity = mVal === 'splitter' ? 0.5 : 0.98;
+          if (this.paused) this.sim.computeLaserPreview();
+          this._renderInspector();
+        });
+        mBtns.appendChild(mb);
+      }
+      mRow.appendChild(mBtns);
+      bodyEl.appendChild(mRow);
+
+      addRangeRow(
+        '反射率',
+        0.1,
+        1.0,
+        0.02,
+        sb.reflectivity ?? (sb.mirrorMode === 'splitter' ? 0.5 : 0.98),
+        (v) => `${Math.round(v * 100)}%`,
+        (v) => {
+          sb.reflectivity = v;
+          if (this.paused) this.sim.computeLaserPreview();
+        }
+      );
+    }
+
+    if (sb.kind === 'prism') {
+      addSection('光学プリズム設定');
+      addRangeRow(
+        '屈折率 (IOR)',
+        1.1,
+        2.4,
+        0.02,
+        sb.refractiveIndex ?? 1.52,
+        (v) => v.toFixed(2),
+        (v) => {
+          sb.refractiveIndex = v;
+          if (this.paused) this.sim.computeLaserPreview();
+        }
+      );
+      addRangeRow(
+        '虹分光強度 (白色光用)',
+        0.0,
+        2.0,
+        0.05,
+        sb.dispersion ?? 1.0,
+        (v) => `${v.toFixed(2)}x`,
+        (v) => {
+          sb.dispersion = v;
+          if (this.paused) this.sim.computeLaserPreview();
+        }
+      );
+    }
+
+    if (sb.kind === 'photoSensor') {
+      addSection('光センサー設定');
+      const stRow = document.createElement('div');
+      stRow.className = 'insp-row-inline';
+      const stTxt = sb.sensorLit
+        ? sb.sensorActiveOut
+          ? `受光中 · 出力ON (${Math.round(sb.voltageOut || 12)}V)`
+          : '受光中 · 待機(0V)'
+        : sb.sensorActiveOut
+        ? `遮断検知 · 出力ON (${Math.round(sb.voltageOut || 12)}V)`
+        : '待機中 (0V)';
+      stRow.innerHTML = `<span class="insp-label">検知ステータス</span><span class="insp-val" data-sensor-status="1">${stTxt}</span>`;
+      bodyEl.appendChild(stRow);
+
+      const tRow = document.createElement('div');
+      tRow.className = 'insp-row-inline';
+      tRow.innerHTML = '<span class="insp-label">動作モード</span>';
+      const tBtns = document.createElement('div');
+      tBtns.style.display = 'flex';
+      tBtns.style.gap = '4px';
+      for (const [tVal, tLbl] of [
+        ['lit', '照射で出力'],
+        ['blocked', '遮断で出力'],
+      ]) {
+        const tb = document.createElement('button');
+        tb.type = 'button';
+        tb.className = `insp-toggle${(sb.sensorTrigger || 'lit') === tVal ? ' on' : ''}`;
+        tb.textContent = tLbl;
+        tb.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          this.pushUndoCheckpoint();
+          sb.sensorTrigger = tVal;
+          sb.sensorActiveOut = tVal === 'blocked' ? !sb.sensorLit : Boolean(sb.sensorLit);
+          if (this.paused) this.sim.computeLaserPreview();
+          this._renderInspector();
+        });
+        tBtns.appendChild(tb);
+      }
+      tRow.appendChild(tBtns);
+      bodyEl.appendChild(tRow);
+
+      addRangeRow(
+        '出力電圧',
+        6,
+        72,
+        2,
+        sb.voltageOut ?? 12,
+        (v) => `${Math.round(v)}V`,
+        (v) => {
+          sb.voltageOut = v;
+        }
+      );
+
+      const fRow = document.createElement('div');
+      fRow.className = 'insp-row';
+      fRow.innerHTML = '<div class="insp-row-head"><span class="insp-label">色フィルタ (プリズム分光パズル用)</span></div>';
+      const fBtns = document.createElement('div');
+      fBtns.style.display = 'flex';
+      fBtns.style.flexWrap = 'wrap';
+      fBtns.style.gap = '4px';
+      for (const [fVal, fLbl] of [
+        ['any', '全色'],
+        ['red', '赤'],
+        ['orange', '橙'],
+        ['yellow', '黄'],
+        ['green', '緑'],
+        ['cyan', 'シアン'],
+        ['blue', '青'],
+        ['violet', '紫'],
+      ]) {
+        const fb = document.createElement('button');
+        fb.type = 'button';
+        fb.className = `insp-toggle${(sb.sensorFilter || 'any') === fVal ? ' on' : ''}`;
+        fb.textContent = fLbl;
+        fb.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          this.pushUndoCheckpoint();
+          sb.sensorFilter = fVal;
+          if (this.paused) this.sim.computeLaserPreview();
+          this._renderInspector();
+        });
+        fBtns.appendChild(fb);
+      }
+      fRow.appendChild(fBtns);
+      bodyEl.appendChild(fRow);
     }
 
     if (sb.kind === 'thermal') {
@@ -6317,7 +6599,23 @@ class KineticLabApp {
     }
 
     // Holding Shift while dragging beams/gizmos snaps angle cleanly to 15-degree increments!
-    if (['wall', 'conveyor', 'bouncer', 'void', 'laser', 'thermal', 'spawner', 'thruster', 'piston', 'fan'].includes(tool)) {
+    if (
+      [
+        'wall',
+        'conveyor',
+        'bouncer',
+        'void',
+        'laser',
+        'mirror',
+        'prism',
+        'photoSensor',
+        'thermal',
+        'spawner',
+        'thruster',
+        'piston',
+        'fan',
+      ].includes(tool)
+    ) {
       const dist = Math.hypot(dx, dy);
       if (dist < 4) return { pt: rawEnd, constrained: false };
       const step = Math.PI / 12; // 15 degrees
@@ -6600,7 +6898,12 @@ class KineticLabApp {
         if (unique.length >= 2) {
           this.pushUndoCheckpoint();
           const [b0, b1] = unique;
-          const isMountable = (b) => b.sb?.kind === 'spawner' || b.sb?.kind === 'laser' || b.sb?.kind === 'thermal';
+          const isMountable = (b) =>
+            b.sb?.kind === 'spawner' ||
+            b.sb?.kind === 'laser' ||
+            b.sb?.kind === 'mirror' ||
+            b.sb?.kind === 'photoSensor' ||
+            b.sb?.kind === 'thermal';
           let autoUnfroze = null;
           if (b0.isStatic && isMountable(b0) && !b1.isStatic) {
             setBodyStaticSafe(b0, false);
@@ -6810,6 +7113,8 @@ class KineticLabApp {
         tool === 'thruster' ||
         tool === 'spawner' ||
         tool === 'laser' ||
+        tool === 'mirror' ||
+        tool === 'photoSensor' ||
         tool === 'thermal' ||
         tool === 'piston' ||
         tool === 'fan'
@@ -7250,8 +7555,11 @@ class KineticLabApp {
     if (tool === 'laser') {
       this.pushUndoCheckpoint();
       const host = this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
+      const colorKey = this.toolOpts.laserColor || 'red';
       const created = createLaserEmitter(start.x, start.y, angle, {
         isStatic: !host,
+        laserColor: colorKey,
+        laserPower: this.toolOpts.laserPower,
         keyActivate: this.toolOpts.laserKey,
       });
       Composite.add(this.engine.world, created);
@@ -7262,8 +7570,68 @@ class KineticLabApp {
       } else {
         this.sound.playSpawn();
       }
-      this.vfx.spawnRing(start.x, start.y, '#ff2e63', 34);
+      this.vfx.spawnRing(start.x, start.y, LASER_COLOR_PRESETS[colorKey]?.hex || '#ff2e63', 34);
       this._renderControlsHUD();
+      return;
+    }
+
+    if (tool === 'mirror') {
+      this.pushUndoCheckpoint();
+      const host = this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
+      const len = dist > 24 ? Math.max(44, Math.min(600, dist)) : 130;
+      const cx = dist > 24 ? (start.x + pt.x) / 2 : start.x;
+      const cy = dist > 24 ? (start.y + pt.y) / 2 : start.y;
+      const mode = this.toolOpts.mirrorMode === 'splitter' ? 'splitter' : 'mirror';
+      const created = createMirror(cx, cy, len, 14, angle, {
+        isStatic: host ? false : this.toolOpts.mirrorStatic,
+        mirrorMode: mode,
+      });
+      Composite.add(this.engine.world, created);
+      if (host) {
+        mountBodyWithBolt(this.engine.world, host, created, start.x, start.y);
+        this.sound.playAttach();
+        this.showToast(`${created.sb.label}を ${host.sb?.label || '物体'} にボルト取付しました`);
+      } else {
+        this.sound.playSpawn();
+      }
+      this.vfx.spawnRing(cx, cy, '#38bdf8', 32);
+      return;
+    }
+
+    if (tool === 'prism') {
+      this.pushUndoCheckpoint();
+      const r = dist < 12 ? 58 : Math.max(26, Math.min(200, dist));
+      const pAngle = dist < 12 ? 0 : Math.atan2(dy, dx) + Math.PI * 0.5;
+      const created = createPrism(start.x, start.y, r, pAngle, {
+        isStatic: this.toolOpts.prismStatic,
+        refractiveIndex: this.toolOpts.prismIOR,
+        dispersion: this.toolOpts.prismDispersion,
+      });
+      Composite.add(this.engine.world, created);
+      this.sound.playSpawn();
+      this.vfx.spawnRing(start.x, start.y, '#7dd3fc', 36);
+      return;
+    }
+
+    if (tool === 'photoSensor') {
+      this.pushUndoCheckpoint();
+      const host = this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
+      const sAngle = dist > 12 ? angle : 0;
+      const created = createPhotoSensor(start.x, start.y, sAngle, {
+        isStatic: host ? false : this.toolOpts.sensorStatic,
+        sensorTrigger: this.toolOpts.sensorTrigger,
+        voltageOut: this.toolOpts.sensorVoltage,
+        sensorFilter: this.toolOpts.sensorFilter,
+      });
+      Composite.add(this.engine.world, created);
+      if (host) {
+        mountBodyWithBolt(this.engine.world, host, created, start.x, start.y);
+        this.sound.playAttach();
+        this.showToast(`光センサーを ${host.sb?.label || '物体'} にボルト取付しました`);
+      } else {
+        this.sound.playSpawn();
+      }
+      this.vfx.spawnRing(start.x, start.y, '#38bdf8', 32);
       return;
     }
 
@@ -7736,6 +8104,8 @@ class KineticLabApp {
       paused: this.paused,
       followBody: this.followBody,
       polyDraft,
+      laserColor: this.toolOpts.laserColor,
+      mirrorMode: this.toolOpts.mirrorMode,
       thermalMode: this.toolOpts.thermalMode,
       fanMode: this.toolOpts.fanMode,
       fanWidth: this.toolOpts.fanWidth,
@@ -7781,6 +8151,8 @@ class KineticLabApp {
           this.activeTool === 'thruster' ||
           this.activeTool === 'spawner' ||
           this.activeTool === 'laser' ||
+          this.activeTool === 'mirror' ||
+          this.activeTool === 'photoSensor' ||
           this.activeTool === 'thermal' ||
           this.activeTool === 'piston' ||
           this.activeTool === 'fan')
@@ -7880,6 +8252,16 @@ class KineticLabApp {
     const glReadout = document.querySelector('#insp-body span[data-genload-readout="1"]');
     if (glReadout && b.sb?.powerMode === 'generator') {
       glReadout.textContent = `${(b.sb.genLoad || 0).toFixed(2)} load`;
+    }
+    const sensStatus = document.querySelector('#insp-body span[data-sensor-status="1"]');
+    if (sensStatus && b.sb?.kind === 'photoSensor') {
+      sensStatus.textContent = b.sb.sensorLit
+        ? b.sb.sensorActiveOut
+          ? `受光中 · 出力ON (${Math.round(b.sb.voltageOut || 12)}V)`
+          : '受光中 · 待機(0V)'
+        : b.sb.sensorActiveOut
+        ? `遮断検知 · 出力ON (${Math.round(b.sb.voltageOut || 12)}V)`
+        : '待機中 (0V)';
     }
   }
 

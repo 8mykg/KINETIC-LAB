@@ -21,9 +21,11 @@ import {
   createRagdoll,
   createGlassPane,
   createHeavyBall,
+  LASER_COLOR_PRESETS,
+  SPECTRUM_BANDS,
 } from './entities.js';
 
-const { Body, Composite, Constraint, Events } = window.Matter;
+const { Body, Composite, Constraint, Events, Vertices } = window.Matter;
 
 const MAX_DYNAMIC_BODIES = 220;
 const VEL_TO_60HZ = FIXED_HZ / 60; // 2.0 at 120Hz
@@ -537,6 +539,20 @@ export class SandboxSimulation {
     this.laserBeams.length = 0;
     const bodies = Composite.allBodies(this.world);
 
+    // Pre-step optical reset so photoSensors & prisms are order-independent across all laser emitters
+    for (let i = 0; i < bodies.length; i++) {
+      const sb = bodies[i].sb;
+      if (!sb || sb._removed) continue;
+      if (sb.kind === 'photoSensor') {
+        sb.sensorHitIntensity = 0;
+        sb.sensorHitColor = '';
+        if (!sb.sensorHitColors) sb.sensorHitColors = new Set();
+        else sb.sensorHitColors.clear();
+      } else if (sb.kind === 'prism') {
+        sb.prismGlow = 0;
+      }
+    }
+
     for (let i = bodies.length - 1; i >= 0; i--) {
       const body = bodies[i];
       const sb = body.sb;
@@ -812,6 +828,18 @@ export class SandboxSimulation {
       }
     }
 
+    // Finalize photoSensor states from all reflected/refracted laser beams BEFORE electrical solver runs!
+    for (let i = 0; i < bodies.length; i++) {
+      const sb = bodies[i].sb;
+      if (!sb || sb._removed || sb.kind !== 'photoSensor') continue;
+      const filter = sb.sensorFilter || 'any';
+      const matched =
+        (sb.sensorHitIntensity || 0) >= 0.05 &&
+        (filter === 'any' || (sb.sensorHitColors && sb.sensorHitColors.has(filter)));
+      sb.sensorLit = matched;
+      sb.sensorActiveOut = sb.sensorTrigger === 'blocked' ? !matched : matched;
+    }
+
     // Step Electrical & Circuit solver BEFORE clearing edge-triggered keys (so toggle switches see justPressedKeys!)
     this.electric?.stepFrom120Hz(this, dt);
 
@@ -865,10 +893,22 @@ export class SandboxSimulation {
     }
   }
 
-  // Used while paused to keep laser beam preview accurate
+  // Used while paused to keep laser beam preview (reflections, refractions, dispersion & sensor aim) accurate
   computeLaserPreview() {
     this.laserBeams.length = 0;
     const bodies = Composite.allBodies(this.world);
+    for (let i = 0; i < bodies.length; i++) {
+      const sb = bodies[i].sb;
+      if (!sb || sb._removed) continue;
+      if (sb.kind === 'photoSensor') {
+        sb.sensorHitIntensity = 0;
+        sb.sensorHitColor = '';
+        if (!sb.sensorHitColors) sb.sensorHitColors = new Set();
+        else sb.sensorHitColors.clear();
+      } else if (sb.kind === 'prism') {
+        sb.prismGlow = 0;
+      }
+    }
     for (const emitter of bodies) {
       if (
         emitter.sb?.kind === 'laser' &&
@@ -876,9 +916,18 @@ export class SandboxSimulation {
           ? (emitter.sb.voltage || 0) >= 3.0
           : emitter.sb.laserActive && !emitter.sb.keyActivate)
       ) {
-        const res = this._castLaser(emitter, bodies);
-        this.laserBeams.push(res.beam);
+        this._traceLaserEmitter(emitter, bodies, 0, false);
       }
+    }
+    for (let i = 0; i < bodies.length; i++) {
+      const sb = bodies[i].sb;
+      if (!sb || sb._removed || sb.kind !== 'photoSensor') continue;
+      const filter = sb.sensorFilter || 'any';
+      const matched =
+        (sb.sensorHitIntensity || 0) >= 0.05 &&
+        (filter === 'any' || (sb.sensorHitColors && sb.sensorHitColors.has(filter)));
+      sb.sensorLit = matched;
+      sb.sensorActiveOut = sb.sensorTrigger === 'blocked' ? !matched : matched;
     }
   }
 
@@ -1068,109 +1117,485 @@ export class SandboxSimulation {
     }
   }
 
-  _castLaser(emitter, bodies) {
-    const dirX = Math.cos(emitter.angle);
-    const dirY = Math.sin(emitter.angle);
-    const startX = emitter.position.x + dirX * 26;
-    const startY = emitter.position.y + dirY * 26;
-    const maxRange = emitter.sb.laserRange || 2200;
-    const endX = startX + dirX * maxRange;
-    const endY = startY + dirY * maxRange;
+  _getOpticalProps(body) {
+    const sb = body?.sb;
+    if (!sb) return { type: 'opaque' };
+    if (sb.kind === 'mirror') {
+      const mode = sb.mirrorMode === 'splitter' ? 'splitter' : 'mirror';
+      return {
+        type: 'mirror',
+        mode,
+        reflectivity: Math.max(0.1, Math.min(1.0, sb.reflectivity ?? (mode === 'splitter' ? 0.5 : 0.98))),
+      };
+    }
+    if (sb.kind === 'prism') {
+      return {
+        type: 'refractive',
+        isPrism: true,
+        ior: Math.max(1.1, Math.min(2.4, sb.refractiveIndex ?? 1.52)),
+        dispersion: Math.max(0, Math.min(2.0, sb.dispersion ?? 1.0)),
+        loss: 0.02,
+      };
+    }
+    if (sb.kind === 'glass' || (sb.kind === 'polygon' && sb.polyMaterial === 'glass')) {
+      return {
+        type: 'refractive',
+        isPrism: false,
+        ior: 1.5,
+        dispersion: 0,
+        loss: 0.05,
+      };
+    }
+    if (sb.kind === 'ice' || (sb.kind === 'polygon' && sb.polyMaterial === 'ice')) {
+      return {
+        type: 'refractive',
+        isPrism: false,
+        ior: 1.31,
+        dispersion: 0,
+        loss: 0.08,
+      };
+    }
+    return { type: 'opaque' };
+  }
 
-    let closestT = 1.0;
+  _castRaySegment(ox, oy, dx, dy, maxDist, bodies, opts) {
+    const endX = ox + dx * maxDist;
+    const endY = oy + dy * maxDist;
+    const minX = ox < endX ? ox : endX;
+    const maxX = ox > endX ? ox : endX;
+    const minY = oy < endY ? oy : endY;
+    const maxY = oy > endY ? oy : endY;
+
+    const { emitter, ignoreBody, insideBody, depth } = opts;
+    const emitterIgnore = depth === 0 ? emitter?.collisionFilter?.sbIgnore : null;
+    const emitterGroup = depth === 0 ? emitter?.collisionFilter?.group : 0;
+
+    let closestT = 1.000001;
     let hitBody = null;
-    let hitPoint = { x: endX, y: endY };
+    let hitX = endX;
+    let hitY = endY;
+    let hitNx = -dx;
+    let hitNy = -dy;
 
-    const emitterIgnore = emitter.collisionFilter?.sbIgnore;
-    const emitterGroup = emitter.collisionFilter?.group;
-
-    for (const body of bodies) {
-      if (body === emitter || body.isSensor || body.sb?._removed) continue;
+    for (let bi = 0; bi < bodies.length; bi++) {
+      const body = bodies[bi];
+      if (body.isSensor || body.sb?._removed) continue;
+      if (depth === 0 && body === emitter) continue;
+      if (body === ignoreBody) continue;
       if (emitterIgnore && body.sb?.id && emitterIgnore.has(body.sb.id)) continue;
       if (emitterGroup < 0 && body.collisionFilter?.group === emitterGroup) continue;
 
       const b = body.bounds;
-      const minX = Math.min(startX, endX);
-      const maxX = Math.max(startX, endX);
-      const minY = Math.min(startY, endY);
-      const maxY = Math.max(startY, endY);
       if (b.max.x < minX || b.min.x > maxX || b.max.y < minY || b.min.y > maxY) continue;
 
       const parts = body.parts.length > 1 ? body.parts.slice(1) : [body];
-      for (const part of parts) {
+      const isCompoundInside = body === insideBody && parts.length > 1;
+
+      for (let pi = 0; pi < parts.length; pi++) {
+        const part = parts[pi];
         const verts = part.vertices;
         const len = verts.length;
         for (let i = 0; i < len; i++) {
           const v1 = verts[i];
           const v2 = verts[(i + 1) % len];
           const t = raySegmentIntersect(
-            startX,
-            startY,
-            endX - startX,
-            endY - startY,
+            ox,
+            oy,
+            endX - ox,
+            endY - oy,
             v1.x,
             v1.y,
             v2.x,
             v2.y
           );
-          if (t !== null && t < closestT) {
-            closestT = t;
-            hitBody = body;
-            hitPoint = {
-              x: startX + (endX - startX) * t,
-              y: startY + (endY - startY) * t,
-            };
+          if (t === null || t <= 1e-6 || t >= closestT) continue;
+
+          const hx = ox + (endX - ox) * t;
+          const hy = oy + (endY - oy) * t;
+
+          // Ignore internal shared triangulation seams when traveling inside a compound concave glass polygon!
+          if (isCompoundInside) {
+            const probe = { x: hx + dx * 1.6, y: hy + dy * 1.6 };
+            let stillInside = false;
+            for (let oi = 0; oi < parts.length; oi++) {
+              if (oi === pi) continue;
+              if (Vertices.contains(parts[oi].vertices, probe)) {
+                stillInside = true;
+                break;
+              }
+            }
+            if (stillInside) continue;
           }
+
+          const ex = v2.x - v1.x;
+          const ey = v2.y - v1.y;
+          const elen = Math.hypot(ex, ey);
+          if (elen < 1e-6) continue;
+          let nx = -ey / elen;
+          let ny = ex / elen;
+          const midX = (v1.x + v2.x) * 0.5;
+          const midY = (v1.y + v2.y) * 0.5;
+          if (nx * (midX - part.position.x) + ny * (midY - part.position.y) < 0) {
+            nx = -nx;
+            ny = -ny;
+          }
+
+          closestT = t;
+          hitBody = body;
+          hitX = hx;
+          hitY = hy;
+          hitNx = nx;
+          hitNy = ny;
         }
       }
     }
 
+    if (!hitBody) return null;
     return {
-      beam: {
-        x1: startX,
-        y1: startY,
-        x2: hitPoint.x,
-        y2: hitPoint.y,
-        hit: Boolean(hitBody),
-      },
-      hitBody,
-      hitPoint,
-      dirX,
-      dirY,
+      body: hitBody,
+      x: hitX,
+      y: hitY,
+      nx: hitNx,
+      ny: hitNy,
+      dist: closestT * maxDist,
     };
   }
 
-  _updateLaser(emitter, bodies, dt) {
-    const { beam, hitBody, hitPoint, dirX, dirY } = this._castLaser(emitter, bodies);
-    this.laserBeams.push(beam);
+  _traceLaserEmitter(emitter, bodies, dt, applyEffects) {
+    const sb = emitter.sb;
+    const dirX = Math.cos(emitter.angle);
+    const dirY = Math.sin(emitter.angle);
+    const startX = emitter.position.x + dirX * 26;
+    const startY = emitter.position.y + dirY * 26;
+    const maxRange = sb.laserRange || 2400;
+    const colorKey = LASER_COLOR_PRESETS[sb.laserColor] ? sb.laserColor : 'red';
+    const preset = LASER_COLOR_PRESETS[colorKey];
+    const power = Math.max(0.2, Math.min(3.0, sb.laserPower ?? 1.0));
 
-    if (hitBody && hitBody.sb) {
-      if (Math.random() < 0.35) {
-        this.vfx.spawnLaserSparks(hitPoint.x, hitPoint.y);
+    const MAX_BOUNCES = 14;
+    const MAX_SEGMENTS = 96;
+    const MIN_INTENSITY = 0.06;
+    const EPS = 0.65;
+
+    const queue = [
+      {
+        x: startX,
+        y: startY,
+        dx: dirX,
+        dy: dirY,
+        rangeLeft: maxRange,
+        intensity: 1.0,
+        power,
+        colorKey,
+        colorHex: preset.hex,
+        dn: preset.dn || 0,
+        isWhite: Boolean(preset.spectral),
+        depth: 0,
+        insideBody: null,
+        ignoreBody: null,
+      },
+    ];
+
+    let emitted = 0;
+    let head = 0;
+
+    while (head < queue.length && emitted < MAX_SEGMENTS) {
+      const ray = queue[head++];
+      if (ray.rangeLeft < 2 || ray.intensity < MIN_INTENSITY) continue;
+
+      const hit = this._castRaySegment(ray.x, ray.y, ray.dx, ray.dy, ray.rangeLeft, bodies, {
+        emitter,
+        ignoreBody: ray.ignoreBody,
+        insideBody: ray.insideBody,
+        depth: ray.depth,
+      });
+
+      if (!hit) {
+        this.laserBeams.push({
+          x1: ray.x,
+          y1: ray.y,
+          x2: ray.x + ray.dx * ray.rangeLeft,
+          y2: ray.y + ray.dy * ray.rangeLeft,
+          color: ray.colorHex,
+          intensity: ray.intensity,
+          power: ray.power,
+          hit: false,
+          hitType: 'none',
+        });
+        emitted++;
+        continue;
       }
-      if (!hitBody.sb.isBoundary) {
-        this.sound.playLaserTick(hitPoint.x, hitPoint.y);
+
+      const hitBody = hit.body;
+      const hx = hit.x;
+      const hy = hit.y;
+      const nx = hit.nx;
+      const ny = hit.ny;
+      const remRange = ray.rangeLeft - hit.dist;
+      const opt = this._getOpticalProps(hitBody);
+
+      if (opt.type === 'mirror') {
+        this.laserBeams.push({
+          x1: ray.x,
+          y1: ray.y,
+          x2: hx,
+          y2: hy,
+          color: ray.colorHex,
+          intensity: ray.intensity,
+          power: ray.power,
+          hit: true,
+          hitType: 'reflect',
+        });
+        emitted++;
+
+        if (ray.depth < MAX_BOUNCES && remRange > 6) {
+          const dDotN = ray.dx * nx + ray.dy * ny;
+          const fnx = dDotN > 0 ? -nx : nx;
+          const fny = dDotN > 0 ? -ny : ny;
+          const dn = ray.dx * fnx + ray.dy * fny;
+          let rx = ray.dx - 2 * dn * fnx;
+          let ry = ray.dy - 2 * dn * fny;
+          const rLen = Math.hypot(rx, ry) || 1;
+          rx /= rLen;
+          ry /= rLen;
+
+          const reflI = ray.intensity * opt.reflectivity;
+          if (reflI >= MIN_INTENSITY) {
+            queue.push({
+              x: hx + rx * EPS + fnx * 0.4,
+              y: hy + ry * EPS + fny * 0.4,
+              dx: rx,
+              dy: ry,
+              rangeLeft: remRange,
+              intensity: reflI,
+              power: ray.power,
+              colorKey: ray.colorKey,
+              colorHex: ray.colorHex,
+              dn: ray.dn,
+              isWhite: ray.isWhite,
+              depth: ray.depth + 1,
+              insideBody: null,
+              ignoreBody: null,
+            });
+          }
+
+          if (opt.mode === 'splitter') {
+            const transI = ray.intensity * (1 - opt.reflectivity) * 0.96;
+            if (transI >= MIN_INTENSITY) {
+              queue.push({
+                x: hx + ray.dx * EPS,
+                y: hy + ray.dy * EPS,
+                dx: ray.dx,
+                dy: ray.dy,
+                rangeLeft: remRange,
+                intensity: transI,
+                power: ray.power,
+                colorKey: ray.colorKey,
+                colorHex: ray.colorHex,
+                dn: ray.dn,
+                isWhite: ray.isWhite,
+                depth: ray.depth + 1,
+                insideBody: null,
+                ignoreBody: hitBody,
+              });
+            }
+          }
+        }
+        continue;
+      }
+
+      if (opt.type === 'refractive') {
+        this.laserBeams.push({
+          x1: ray.x,
+          y1: ray.y,
+          x2: hx,
+          y2: hy,
+          color: ray.colorHex,
+          intensity: ray.intensity,
+          power: ray.power,
+          hit: true,
+          hitType: 'refract',
+        });
+        emitted++;
+
+        if (opt.isPrism && hitBody.sb) {
+          hitBody.sb.prismGlow = Math.min(1, (hitBody.sb.prismGlow || 0) + ray.intensity * 0.7);
+        }
+
+        // Only very high-power (>1.7x) lasers slightly warm regular glass/ice; prisms stay crisp optical crystal
+        if (applyEffects && !opt.isPrism && ray.power > 1.7 && hitBody.sb?.tGrid) {
+          const eff = ray.intensity * (ray.power - 1.5);
+          addHeatAtWorld(hitBody, hx, hy, 210 * eff * dt, -220, 1200);
+        }
+
+        if (ray.depth < MAX_BOUNCES && remRange > 6) {
+          const dDotOut = ray.dx * nx + ray.dy * ny;
+          const entering = dDotOut < 0;
+          const fnx = entering ? nx : -nx;
+          const fny = entering ? ny : -ny;
+          const cosI = Math.max(0, Math.min(1, -(ray.dx * fnx + ray.dy * fny)));
+
+          if (entering && opt.isPrism && ray.isWhite && opt.dispersion > 0.05) {
+            // Split white light into 7 vivid spectral rainbow rays via wavelength-dependent Snell's Law!
+            const bandInt = Math.max(0.32, ray.intensity * 0.56);
+            for (let bi = 0; bi < SPECTRUM_BANDS.length; bi++) {
+              const band = SPECTRUM_BANDS[bi];
+              const bandIOR = Math.max(1.06, Math.min(2.85, opt.ior + band.dn * opt.dispersion));
+              const eta = 1.0 / bandIOR;
+              const k = 1 - eta * eta * (1 - cosI * cosI);
+              if (k < 0) continue;
+              const c = eta * cosI - Math.sqrt(k);
+              let tx = eta * ray.dx + c * fnx;
+              let ty = eta * ray.dy + c * fny;
+              const tLen = Math.hypot(tx, ty) || 1;
+              tx /= tLen;
+              ty /= tLen;
+              queue.push({
+                x: hx + tx * EPS - fnx * 0.3,
+                y: hy + ty * EPS - fny * 0.3,
+                dx: tx,
+                dy: ty,
+                rangeLeft: remRange,
+                intensity: bandInt,
+                power: ray.power,
+                colorKey: band.key,
+                colorHex: band.hex,
+                dn: band.dn,
+                isWhite: false,
+                depth: ray.depth + 1,
+                insideBody: hitBody,
+                ignoreBody: null,
+              });
+            }
+          } else {
+            const matIOR = Math.max(1.05, Math.min(2.85, opt.ior + (opt.isPrism ? ray.dn * opt.dispersion : 0)));
+            const eta = entering ? 1.0 / matIOR : matIOR;
+            const k = 1 - eta * eta * (1 - cosI * cosI);
+            const nextI = ray.intensity * (1 - opt.loss);
+            if (nextI >= MIN_INTENSITY) {
+              if (k < 0) {
+                // True Total Internal Reflection (TIR) inside prism / glass / ice!
+                let rx = ray.dx + 2 * cosI * fnx;
+                let ry = ray.dy + 2 * cosI * fny;
+                const rLen = Math.hypot(rx, ry) || 1;
+                rx /= rLen;
+                ry /= rLen;
+                queue.push({
+                  x: hx + rx * EPS + fnx * 0.35,
+                  y: hy + ry * EPS + fny * 0.35,
+                  dx: rx,
+                  dy: ry,
+                  rangeLeft: remRange,
+                  intensity: nextI,
+                  power: ray.power,
+                  colorKey: ray.colorKey,
+                  colorHex: ray.colorHex,
+                  dn: ray.dn,
+                  isWhite: ray.isWhite,
+                  depth: ray.depth + 1,
+                  insideBody: hitBody,
+                  ignoreBody: null,
+                });
+              } else {
+                const c = eta * cosI - Math.sqrt(k);
+                let tx = eta * ray.dx + c * fnx;
+                let ty = eta * ray.dy + c * fny;
+                const tLen = Math.hypot(tx, ty) || 1;
+                tx /= tLen;
+                ty /= tLen;
+                queue.push({
+                  x: hx + tx * EPS - fnx * 0.3,
+                  y: hy + ty * EPS - fny * 0.3,
+                  dx: tx,
+                  dy: ty,
+                  rangeLeft: remRange,
+                  intensity: nextI,
+                  power: ray.power,
+                  colorKey: ray.colorKey,
+                  colorHex: ray.colorHex,
+                  dn: ray.dn,
+                  isWhite: ray.isWhite,
+                  depth: ray.depth + 1,
+                  insideBody: entering ? hitBody : null,
+                  ignoreBody: null,
+                });
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      // Opaque target hit!
+      this.laserBeams.push({
+        x1: ray.x,
+        y1: ray.y,
+        x2: hx,
+        y2: hy,
+        color: ray.colorHex,
+        intensity: ray.intensity,
+        power: ray.power,
+        hit: true,
+        hitType: 'stop',
+      });
+      emitted++;
+
+      const hitSb = hitBody.sb;
+      if (!hitSb) continue;
+
+      if (hitSb.kind === 'photoSensor') {
+        const strength = ray.intensity * ray.power;
+        if (strength > (hitSb.sensorHitIntensity || 0)) {
+          hitSb.sensorHitIntensity = strength;
+          hitSb.sensorHitColor = ray.colorHex;
+        }
+        if (!hitSb.sensorHitColors) hitSb.sensorHitColors = new Set();
+        if (ray.isWhite) {
+          hitSb.sensorHitColors.add('white');
+          for (let bi = 0; bi < SPECTRUM_BANDS.length; bi++) {
+            hitSb.sensorHitColors.add(SPECTRUM_BANDS[bi].key);
+          }
+        } else {
+          hitSb.sensorHitColors.add(ray.colorKey);
+        }
+        continue;
+      }
+
+      if (!applyEffects) continue;
+
+      const effPower = ray.intensity * ray.power;
+      if (effPower >= 0.28 && Math.random() < Math.min(0.45, 0.35 * effPower)) {
+        this.vfx.spawnLaserSparks(hx, hy, ray.colorHex);
+      }
+      if (!hitSb.isBoundary && effPower >= 0.3) {
+        this.sound.playLaserTick(hx, hy);
       }
       // Intense focused laser heating right at hitPoint (can heat metal past 1280°C to melt!)
-      if (!hitBody.sb.isBoundary && hitBody.sb.tGrid) {
-        const cw = hitBody.sb.tCellW || 24;
-        const ch = hitBody.sb.tCellH || 24;
+      if (!hitSb.isBoundary && hitSb.tGrid && effPower >= 0.28) {
+        const cw = hitSb.tCellW || 24;
+        const ch = hitSb.tCellH || 24;
         const megaSpotScale = Math.min(2.8, Math.max(1.0, Math.sqrt((cw * ch) / 576)));
-        addHeatAtWorld(hitBody, hitPoint.x, hitPoint.y, 1650 * megaSpotScale * dt, -220, 1620);
+        addHeatAtWorld(hitBody, hx, hy, 1650 * effPower * megaSpotScale * dt, -220, 1620);
       }
-      if (hitBody.sb.explosive) {
-        this.igniteExplosive(hitBody, 0.06);
-      } else if (hitBody.sb.destructible) {
-        this.damageBody(hitBody, 48 * dt, hitPoint);
+      if (effPower >= 0.28) {
+        if (hitSb.explosive) {
+          this.igniteExplosive(hitBody, 0.06);
+        } else if (hitSb.destructible) {
+          this.damageBody(hitBody, 48 * effPower * dt, { x: hx, y: hy });
+        }
       }
-      if (!hitBody.isStatic && !hitBody.sb._removed) {
-        const push = 4.2 * dt * STEP_SCALE;
+      if (!hitBody.isStatic && !hitSb._removed && effPower >= 0.28) {
+        const push = 4.2 * effPower * dt * STEP_SCALE;
         Body.setVelocity(hitBody, {
-          x: hitBody.velocity.x + dirX * push,
-          y: hitBody.velocity.y + dirY * push,
+          x: hitBody.velocity.x + ray.dx * push,
+          y: hitBody.velocity.y + ray.dy * push,
         });
       }
     }
+  }
+
+  _updateLaser(emitter, bodies, dt) {
+    this._traceLaserEmitter(emitter, bodies, dt, true);
   }
 
   _diffuseBodyGrid(body, dt) {

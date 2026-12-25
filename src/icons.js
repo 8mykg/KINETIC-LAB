@@ -62,6 +62,9 @@ export const ICONS = {
   bomb: svg('<circle cx="11" cy="14" r="7"/><path d="M15 8l2-2"/><path d="M18 3l1 2 2 1-2 1-1 2-1-2-2-1 2-1z" fill="currentColor" stroke="none"/>'),
   mine: svg('<path d="M3 18h18v-3a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v3z"/><rect x="8" y="9" width="8" height="4" rx="1"/><line x1="12" y1="5" x2="12" y2="7"/>'),
   laser: svg('<rect x="2" y="8" width="9" height="8" rx="1.5"/><line x1="11" y1="12" x2="22" y2="12" stroke="#ff2e63" stroke-width="2.4"/><circle cx="21" cy="12" r="1.8" fill="#ff2e63" stroke="none"/>'),
+  mirror: svg('<line x1="6" y1="20" x2="18" y2="4" stroke-width="3.2"/><line x1="10" y1="20" x2="20" y2="6.5" stroke-width="1.2" opacity="0.55"/><polyline points="4 8 10.5 11.5 5 15" stroke="#38bdf8" stroke-width="1.6"/>'),
+  prism: svg('<polygon points="12 3.5 21 19.5 3 19.5"/><line x1="1.5" y1="13" x2="7.5" y2="13" stroke="#f8fafc" stroke-width="1.6"/><line x1="16.5" y1="12" x2="22.5" y2="9.5" stroke="#ff2e63" stroke-width="1.4"/><line x1="17" y1="14" x2="22.5" y2="14" stroke="#22c55e" stroke-width="1.4"/><line x1="17.5" y1="16" x2="22.5" y2="18.5" stroke="#3b82f6" stroke-width="1.4"/>'),
+  photoSensor: svg('<rect x="8" y="6" width="12" height="12" rx="2"/><path d="M8 8.5a4 4 0 0 0 0 7" fill="currentColor" fill-opacity="0.22"/><line x1="2" y1="12" x2="5.5" y2="12" stroke="#38bdf8" stroke-width="2"/><polyline points="14.5 9.5 12.5 12 15 12 13.5 14.5"/>'),
   thermal: svg('<path d="M12 2.8c1.5 3 4.8 5.2 4.8 9.2a4.8 4.8 0 0 1-9.6 0c0-1.9.9-3.6 1.9-5 0 1.4.8 2.2 1.7 2.2-.2-2.2.4-4.5 1.2-6.4z"/><path d="M12 16.5a2 2 0 0 1-2-2c0-1.1 1.1-2.2 2-3.2.9 1 2 2.1 2 3.2a2 2 0 0 1-2 2z" fill="currentColor" stroke="none"/>'),
   blackhole: svg('<circle cx="12" cy="12" r="3.5" fill="currentColor"/><path d="M12 3a9 9 0 0 1 8.5 6"/><path d="M21 12a9 9 0 0 1-6 8.5"/><path d="M12 21a9 9 0 0 1-8.5-6"/><path d="M3 12a9 9 0 0 1 6-8.5"/>'),
 

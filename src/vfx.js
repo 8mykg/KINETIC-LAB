@@ -266,10 +266,11 @@ export class VFXSystem {
     });
   }
 
-  spawnLaserSparks(x, y) {
+  spawnLaserSparks(x, y, color = '#ff3b6b') {
     if (this.fxLevel === 'minimal') return;
     if (this.fxLevel === 'low' && Math.random() > 0.35) return;
     const n = this.fxLevel === 'low' ? 1 : 2;
+    const sparkCol = color || '#ff3b6b';
     for (let i = 0; i < n; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 70 + Math.random() * 170;
@@ -279,7 +280,7 @@ export class VFXSystem {
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd,
         size: 1.6 + Math.random() * 1.6,
-        color: Math.random() > 0.4 ? '#ff3b6b' : '#fff0b3',
+        color: Math.random() > 0.35 ? sparkCol : '#fff7ed',
         life: 0.12 + Math.random() * 0.14,
         maxLife: 0.26,
         gravity: 260,

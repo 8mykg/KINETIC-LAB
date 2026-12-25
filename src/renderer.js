@@ -1,7 +1,7 @@
 // Custom high-polish Canvas 2D renderer for Kinetic Lab 2D
 // Uses Matter.js Constraint.pointAWorld / pointBWorld for zero-drift attachment rendering
 
-import { computeGearGeometry, computeBeltLoopPoints } from './entities.js';
+import { computeGearGeometry, computeBeltLoopPoints, LASER_COLOR_PRESETS } from './entities.js';
 
 const { Composite, Constraint } = window.Matter;
 
@@ -606,43 +606,87 @@ export class SandboxRenderer {
   }
 
   _drawLaserBeams(ctx) {
-    for (const beam of this.sim.laserBeams) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(255, 46, 99, 0.28)';
-      ctx.lineWidth = 12;
-      ctx.lineCap = 'round';
+    const beams = this.sim.laserBeams;
+    if (!beams || beams.length === 0) return;
+    const preset = this.worldTheme?.preset || 'dark_lab';
+    const isLightTheme = preset === 'light_lab' || preset === 'daylight';
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    if (!isLightTheme) {
+      ctx.globalCompositeOperation = 'lighter';
+    }
+
+    for (let i = 0; i < beams.length; i++) {
+      const beam = beams[i];
+      const col = beam.color || '#ff2e63';
+      const intensity = Math.max(0.12, Math.min(1.15, beam.intensity ?? 1.0));
+      const pwr = Math.max(0.35, Math.min(2.2, beam.power ?? 1.0));
+      const widthScale = Math.max(0.6, Math.min(1.6, 0.72 + pwr * 0.28)) * (0.65 + intensity * 0.35);
+      const isWhiteBeam = col.toLowerCase() === '#f8fafc' || col.toLowerCase() === '#ffffff';
+      const glowCol = isWhiteBeam ? '#bae6fd' : col;
+
+      // On bright backgrounds, draw a subtle contrasting shadow under white beams so they pop clearly
+      if (isLightTheme && isWhiteBeam) {
+        ctx.strokeStyle = `rgba(15, 23, 42, ${(0.24 * intensity).toFixed(3)})`;
+        ctx.lineWidth = 7.5 * widthScale;
+        ctx.beginPath();
+        ctx.moveTo(beam.x1, beam.y1);
+        ctx.lineTo(beam.x2, beam.y2);
+        ctx.stroke();
+      }
+
+      // Soft wide outer bloom
+      ctx.strokeStyle = shadeHex(glowCol, 1.0, Math.min(0.42, (isLightTheme ? 0.22 : 0.28) * intensity));
+      ctx.lineWidth = 11.5 * widthScale;
       ctx.beginPath();
       ctx.moveTo(beam.x1, beam.y1);
       ctx.lineTo(beam.x2, beam.y2);
       ctx.stroke();
 
-      ctx.strokeStyle = '#ff2e63';
-      ctx.lineWidth = 4.5;
+      // Vibrant saturated beam body
+      ctx.strokeStyle = shadeHex(col, 1.06, Math.min(0.96, 0.42 + intensity * 0.56));
+      ctx.lineWidth = 4.2 * widthScale;
       ctx.beginPath();
       ctx.moveTo(beam.x1, beam.y1);
       ctx.lineTo(beam.x2, beam.y2);
       ctx.stroke();
 
-      ctx.strokeStyle = '#fff1f5';
-      ctx.lineWidth = 1.6;
+      // Crisp luminous inner filament
+      ctx.strokeStyle = `rgba(255, 255, 255, ${Math.min(0.95, 0.38 + intensity * 0.58).toFixed(3)})`;
+      ctx.lineWidth = 1.5 * widthScale;
       ctx.beginPath();
       ctx.moveTo(beam.x1, beam.y1);
       ctx.lineTo(beam.x2, beam.y2);
       ctx.stroke();
 
       if (beam.hit) {
-        const pulse = 7 + Math.sin(this.time * 45) * 2.5;
-        const grad = ctx.createRadialGradient(beam.x2, beam.y2, 1, beam.x2, beam.y2, pulse * 2.1);
-        grad.addColorStop(0, '#ffffff');
-        grad.addColorStop(0.35, 'rgba(255, 59, 107, 0.9)');
-        grad.addColorStop(1, 'rgba(255, 59, 107, 0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(beam.x2, beam.y2, pulse * 2.1, 0, Math.PI * 2);
-        ctx.fill();
+        if (beam.hitType === 'reflect' || beam.hitType === 'refract') {
+          // Crisp optical bounce/refraction glint
+          const r = (5.5 + intensity * 4.5) * Math.min(1.3, widthScale);
+          const grad = ctx.createRadialGradient(beam.x2, beam.y2, 0.5, beam.x2, beam.y2, r);
+          grad.addColorStop(0, `rgba(255, 255, 255, ${(0.75 * intensity).toFixed(3)})`);
+          grad.addColorStop(0.45, shadeHex(glowCol, 1.15, 0.55 * intensity));
+          grad.addColorStop(1, shadeHex(glowCol, 1.0, 0));
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(beam.x2, beam.y2, r, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          // Opaque target impact flare
+          const pulse = (6.2 + Math.sin(this.time * 45 + i) * 2.1) * Math.min(1.4, widthScale);
+          const grad = ctx.createRadialGradient(beam.x2, beam.y2, 1, beam.x2, beam.y2, pulse * 2.1);
+          grad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(1, 0.55 + intensity * 0.45).toFixed(3)})`);
+          grad.addColorStop(0.38, shadeHex(col, 1.1, Math.min(0.92, 0.4 + intensity * 0.55)));
+          grad.addColorStop(1, shadeHex(col, 1.0, 0));
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(beam.x2, beam.y2, pulse * 2.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
-      ctx.restore();
     }
+    ctx.restore();
   }
 
   _drawWorldBoundaries(ctx, viewW, viewH, themeCfg = DEFAULT_WORLD_THEME, darkOverride = false) {
@@ -907,7 +951,17 @@ export class SandboxRenderer {
   _drawVoltageOverlay(ctx, bodies, electric, uiState) {
     const z = this.camera.zoom;
     const fontSize = Math.max(9.5, Math.min(12.5, 11 / Math.sqrt(z)));
-    const elecKinds = new Set(['battery', 'switch', 'relay', 'electromagnet', 'piston', 'pistonHead', 'lamp', 'fan']);
+    const elecKinds = new Set([
+      'battery',
+      'switch',
+      'relay',
+      'electromagnet',
+      'piston',
+      'pistonHead',
+      'lamp',
+      'fan',
+      'photoSensor',
+    ]);
 
     ctx.save();
     for (let i = 0; i < bodies.length; i++) {
@@ -1116,6 +1170,15 @@ export class SandboxRenderer {
       case 'laser':
         this._drawLaserEmitter(ctx, sb);
         break;
+      case 'mirror':
+        this._drawMirror(ctx, sb);
+        break;
+      case 'prism':
+        this._drawPrism(ctx, sb);
+        break;
+      case 'photoSensor':
+        this._drawPhotoSensor(ctx, sb);
+        break;
       case 'thermal':
         this._drawThermalEmitter(ctx, sb);
         break;
@@ -1249,7 +1312,7 @@ export class SandboxRenderer {
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 2;
       ctx.setLineDash([5, 4]);
-      if (sb.kind === 'polygon' && sb.localOutline?.length >= 3) {
+      if ((sb.kind === 'polygon' || sb.kind === 'prism') && sb.localOutline?.length >= 3) {
         this._traceLocalOutline(ctx, sb.localOutline);
         ctx.stroke();
       } else if (sb.radius) {
@@ -1265,7 +1328,7 @@ export class SandboxRenderer {
     if (isHoveredErase) {
       ctx.strokeStyle = '#ff3b5c';
       ctx.lineWidth = 2.6;
-      if (sb.kind === 'polygon' && sb.localOutline?.length >= 3) {
+      if ((sb.kind === 'polygon' || sb.kind === 'prism') && sb.localOutline?.length >= 3) {
         this._traceLocalOutline(ctx, sb.localOutline);
         ctx.stroke();
       } else if (sb.radius) {
@@ -1423,7 +1486,7 @@ export class SandboxRenderer {
     }
 
     const traceShape = (pad = 0) => {
-      if (sb.kind === 'polygon' && sb.localOutline?.length >= 3) {
+      if ((sb.kind === 'polygon' || sb.kind === 'prism') && sb.localOutline?.length >= 3) {
         this._traceLocalOutline(ctx, sb.localOutline);
       } else if (isCircle) {
         ctx.beginPath();
@@ -2082,6 +2145,7 @@ export class SandboxRenderer {
 
   _drawLaserEmitter(ctx, sb) {
     const { w, h } = sb;
+    const beamHex = LASER_COLOR_PRESETS[sb.laserColor]?.hex || sb.accent || '#ff2e63';
     this._roundRect(ctx, -w / 2, -h / 2, w, h, 5);
     ctx.fillStyle = '#1e293b';
     ctx.fill();
@@ -2094,17 +2158,226 @@ export class SandboxRenderer {
 
     const active = sb.isFiring !== undefined ? sb.isFiring : sb.laserActive;
     if (active) {
-      ctx.shadowColor = '#ff2e63';
+      ctx.shadowColor = beamHex;
       ctx.shadowBlur = 14;
     }
-    ctx.fillStyle = active ? '#ff2e63' : '#475569';
+    ctx.fillStyle = active ? beamHex : '#475569';
     ctx.beginPath();
     ctx.arc(w / 2 + 3, 0, 5, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.shadowBlur = 0;
-    ctx.fillStyle = active ? '#fb7185' : '#64748b';
+    ctx.fillStyle = active ? shadeHex(beamHex, 1.12, 0.92) : '#64748b';
     ctx.fillRect(-w / 2 + 8, -3, w * 0.45, 6);
+  }
+
+  _drawMirror(ctx, sb) {
+    const { w, h, customColor } = sb;
+    const isSplitter = sb.mirrorMode === 'splitter';
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+
+    ctx.save();
+    if (isSplitter) {
+      // Translucent 50/50 Optical Beam Splitter (Half-Mirror)
+      this._roundRect(ctx, -hw, -hh, w, h, 3);
+      const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
+      grad.addColorStop(0, customColor ? shadeHex(customColor, 1.35, 0.52) : 'rgba(186, 230, 253, 0.52)');
+      grad.addColorStop(0.5, customColor ? shadeHex(customColor, 1.0, 0.24) : 'rgba(56, 189, 248, 0.22)');
+      grad.addColorStop(1, customColor ? shadeHex(customColor, 1.25, 0.48) : 'rgba(125, 211, 252, 0.48)');
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.strokeStyle = customColor ? shadeHex(customColor, 1.4, 0.9) : '#7dd3fc';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Dashed semi-reflective optical coating line down the center
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(-hw + 8, 0);
+      ctx.lineTo(hw - 8, 0);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Sleek metallic mount end-caps
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(-hw, -hh, 6, h);
+      ctx.fillRect(hw - 6, -hh, 6, h);
+    } else {
+      // High-Reflectance Optical Mirror (Silvered Glass + Anodized Core)
+      this._roundRect(ctx, -hw, -hh, w, h, 3);
+      const grad = ctx.createLinearGradient(0, -hh, 0, hh);
+      if (customColor) {
+        grad.addColorStop(0, shadeHex(customColor, 1.45));
+        grad.addColorStop(0.22, '#ffffff');
+        grad.addColorStop(0.5, shadeHex(customColor, 0.65));
+        grad.addColorStop(0.78, '#ffffff');
+        grad.addColorStop(1, shadeHex(customColor, 1.35));
+      } else {
+        grad.addColorStop(0, '#e0f2fe');
+        grad.addColorStop(0.2, '#ffffff');
+        grad.addColorStop(0.5, '#64748b');
+        grad.addColorStop(0.8, '#ffffff');
+        grad.addColorStop(1, '#bae6fd');
+      }
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.clip();
+
+      // Crisp diagonal specular glints along the mirrored face
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      for (let x = -hw - h; x <= hw + h; x += 28) {
+        ctx.moveTo(x, hh + 2);
+        ctx.lineTo(x + h * 1.1, -hh - 2);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      this._roundRect(ctx, -hw, -hh, w, h, 3);
+      ctx.strokeStyle = customColor ? shadeHex(customColor, 1.5) : '#38bdf8';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Precision end-cap brackets
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(-hw, -hh, 5, h);
+      ctx.fillRect(hw - 5, -hh, 5, h);
+    }
+    ctx.restore();
+  }
+
+  _drawPrism(ctx, sb) {
+    const pts = sb.localOutline;
+    if (!pts || pts.length < 3) return;
+    const r = sb.prismSize || 58;
+    const glow = Math.min(1, sb.prismGlow || 0);
+    const customColor = sb.customColor;
+
+    ctx.save();
+    this._traceLocalOutline(ctx, pts);
+    const grad = ctx.createLinearGradient(-r * 0.85, -r, r * 0.85, r * 0.55);
+    if (customColor) {
+      grad.addColorStop(0, shadeHex(customColor, 1.45, 0.52));
+      grad.addColorStop(0.5, shadeHex(customColor, 1.0, 0.24));
+      grad.addColorStop(1, shadeHex(customColor, 1.25, 0.48));
+    } else {
+      grad.addColorStop(0, 'rgba(224, 247, 255, 0.50)');
+      grad.addColorStop(0.48, 'rgba(125, 211, 252, 0.22)');
+      grad.addColorStop(1, 'rgba(196, 181, 253, 0.42)');
+    }
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.clip();
+
+    // Active optical prism rainbow sheen when a laser passes through!
+    if (glow > 0.04) {
+      const rg = ctx.createLinearGradient(-r * 0.7, -r * 0.4, r * 0.7, r * 0.45);
+      rg.addColorStop(0, `rgba(255, 46, 99, ${(0.22 * glow).toFixed(3)})`);
+      rg.addColorStop(0.35, `rgba(250, 204, 21, ${(0.2 * glow).toFixed(3)})`);
+      rg.addColorStop(0.68, `rgba(34, 197, 94, ${(0.2 * glow).toFixed(3)})`);
+      rg.addColorStop(1, `rgba(139, 92, 246, ${(0.26 * glow).toFixed(3)})`);
+      ctx.fillStyle = rg;
+      ctx.fillRect(-r, -r, r * 2, r * 2);
+    }
+
+    // Internal bevel highlight & glass glints
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x * 0.68, pts[0].y * 0.68);
+    ctx.lineTo(pts[1].x * 0.68, pts[1].y * 0.68);
+    ctx.lineTo(pts[2].x * 0.68, pts[2].y * 0.68);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.35, -r * 0.15);
+    ctx.lineTo(r * 0.12, -r * 0.62);
+    ctx.stroke();
+    ctx.restore();
+
+    // Luminous crystal outer edge
+    ctx.save();
+    if (glow > 0.05) {
+      ctx.shadowColor = '#7dd3fc';
+      ctx.shadowBlur = 10 + glow * 10;
+    }
+    this._traceLocalOutline(ctx, pts);
+    ctx.strokeStyle = customColor ? shadeHex(customColor, 1.55, 0.92) : glow > 0.05 ? '#e0f2fe' : '#bae6fd';
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawPhotoSensor(ctx, sb) {
+    const { w, h } = sb;
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const isBlockedMode = sb.sensorTrigger === 'blocked';
+    const isLit = Boolean(sb.sensorLit);
+    const activeOut = Boolean(sb.sensorActiveOut);
+    const hitCol = sb.sensorHitColor || '#38bdf8';
+    const filterKey = sb.sensorFilter || 'any';
+    const filterHex = filterKey !== 'any' ? LASER_COLOR_PRESETS[filterKey]?.hex || '#f59e0b' : null;
+
+    ctx.save();
+    // Main optical detector housing
+    this._roundRect(ctx, -hw, -hh, w, h, 6);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = activeOut ? (isBlockedMode ? '#fb7185' : hitCol) : '#475569';
+    ctx.lineWidth = activeOut ? 2.2 : 1.6;
+    ctx.stroke();
+
+    // Copper electrical terminal lugs on top/bottom edges
+    ctx.fillStyle = activeOut ? '#facc15' : '#b45309';
+    ctx.fillRect(-5, -hh - 2.5, 10, 3.5);
+    ctx.fillRect(-5, hh - 1, 10, 3.5);
+
+    // Central 360-degree photodiode crystal dome
+    const domeR = Math.min(hw, hh) * 0.66;
+    const domeCol = isLit
+      ? hitCol
+      : activeOut && isBlockedMode
+      ? '#f43f5e'
+      : '#334155';
+
+    if (isLit || activeOut) {
+      ctx.shadowColor = domeCol;
+      ctx.shadowBlur = 14;
+    }
+    const dg = ctx.createRadialGradient(-2, -2, 1, 0, 0, domeR);
+    dg.addColorStop(0, isLit || activeOut ? '#ffffff' : '#94a3b8');
+    dg.addColorStop(0.55, domeCol);
+    dg.addColorStop(1, '#0f172a');
+    ctx.fillStyle = dg;
+    ctx.beginPath();
+    ctx.arc(0, 0, domeR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // Color-filter optical ring when a specific wavelength filter is set
+    if (filterHex) {
+      ctx.strokeStyle = filterHex;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, domeR + 2.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Small mode badge on the side: inverted tripwire dot or standard lit indicator
+    ctx.fillStyle = isBlockedMode ? (activeOut ? '#ff2e63' : '#22c55e') : activeOut ? '#facc15' : '#64748b';
+    ctx.beginPath();
+    ctx.arc(hw - 6, -hh + 6, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   _drawThermalEmitter(ctx, sb) {
@@ -4232,35 +4505,69 @@ export class SandboxRenderer {
           ctx.fill();
           this._drawDimensionTag(ctx, start.x, start.y - 16, `歯車${hostTag}`);
         }
-      } else if (tool === 'wall' || tool === 'conveyor' || tool === 'bouncer' || tool === 'void') {
+      } else if (tool === 'wall' || tool === 'conveyor' || tool === 'bouncer' || tool === 'void' || tool === 'mirror') {
         const dx = end.x - start.x;
         const dy = end.y - start.y;
         const len = Math.max(40, Math.hypot(dx, dy));
         const angle = Math.atan2(dy, dx);
         const cx = (start.x + end.x) / 2;
         const cy = (start.y + end.y) / 2;
+        const isSplitter = tool === 'mirror' && uiState.mirrorMode === 'splitter';
+        const barH = tool === 'mirror' ? 14 : 22;
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(angle);
         ctx.fillStyle =
-          tool === 'conveyor'
+          tool === 'mirror'
+            ? isSplitter
+              ? 'rgba(125, 211, 252, 0.36)'
+              : 'rgba(226, 232, 240, 0.56)'
+            : tool === 'conveyor'
             ? 'rgba(59, 130, 246, 0.35)'
             : tool === 'bouncer'
             ? 'rgba(16, 185, 129, 0.38)'
             : tool === 'void'
             ? 'rgba(244, 63, 94, 0.34)'
             : 'rgba(148, 163, 184, 0.32)';
-        ctx.strokeStyle = tool === 'void' ? '#fda4af' : '#e2e8f0';
+        ctx.strokeStyle = tool === 'mirror' ? '#38bdf8' : tool === 'void' ? '#fda4af' : '#e2e8f0';
         ctx.lineWidth = 1.6;
         ctx.setLineDash([5, 4]);
-        ctx.fillRect(-len / 2, -11, len, 22);
-        ctx.strokeRect(-len / 2, -11, len, 22);
+        ctx.fillRect(-len / 2, -barH / 2, len, barH);
+        ctx.strokeRect(-len / 2, -barH / 2, len, barH);
         ctx.restore();
         const deg = Math.round((angle * 180) / Math.PI);
         const snapTag = uiState.shiftConstrained ? ' (15°)' : '';
-        this._drawDimensionTag(ctx, cx, cy - 12, `${Math.round(len)}px  ${deg}°${snapTag}`);
+        const hostTag = uiState.mountHostBody ? ' · ボルト取付' : '';
+        this._drawDimensionTag(ctx, cx, cy - 12, `${Math.round(len)}px  ${deg}°${snapTag}${hostTag}`);
+      } else if (tool === 'prism') {
+        const dx = end.x - start.x;
+        const dy = end.y - start.y;
+        const dist = Math.hypot(dx, dy);
+        const r = dist < 12 ? 58 : Math.max(26, Math.min(200, dist));
+        const angle = dist < 12 ? 0 : Math.atan2(dy, dx) + Math.PI * 0.5;
+        const halfW = r * 0.8660254;
+        const halfH = r * 0.5;
+        ctx.save();
+        ctx.translate(start.x, start.y);
+        ctx.rotate(angle);
+        ctx.fillStyle = 'rgba(186, 230, 253, 0.32)';
+        ctx.strokeStyle = '#7dd3fc';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(0, -r);
+        ctx.lineTo(halfW, halfH);
+        ctx.lineTo(-halfW, halfH);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        const deg = Math.round((angle * 180) / Math.PI);
+        const snapTag = uiState.shiftConstrained ? ' (15°)' : '';
+        this._drawDimensionTag(ctx, start.x, start.y - r - 8, `プリズム R=${Math.round(r)}  ${deg}°${snapTag}`);
       } else if (
         tool === 'laser' ||
+        tool === 'photoSensor' ||
         tool === 'spawner' ||
         tool === 'thruster' ||
         tool === 'thermal' ||
@@ -4270,9 +4577,12 @@ export class SandboxRenderer {
         const angle = Math.atan2(end.y - start.y, end.x - start.x);
         const isCoolerPreview = tool === 'thermal' && uiState.thermalMode === 'cooler';
         const isFanSuck = tool === 'fan' && uiState.fanMode === 'suck';
+        const laserPreviewHex = LASER_COLOR_PRESETS[uiState.laserColor]?.hex || '#ff2e63';
         const col =
           tool === 'laser'
-            ? 'rgba(255, 46, 99, 0.75)'
+            ? shadeHex(laserPreviewHex, 1.0, 0.85)
+            : tool === 'photoSensor'
+            ? 'rgba(56, 189, 248, 0.85)'
             : tool === 'thruster'
             ? 'rgba(251, 146, 60, 0.9)'
             : tool === 'piston'
@@ -4286,11 +4596,6 @@ export class SandboxRenderer {
               ? 'rgba(56, 189, 248, 0.9)'
               : 'rgba(249, 115, 22, 0.9)'
             : 'rgba(129, 140, 248, 0.85)';
-        ctx.strokeStyle = col;
-        ctx.lineWidth = 2.4;
-        ctx.setLineDash([8, 6]);
-        ctx.beginPath();
-        ctx.moveTo(start.x, start.y);
         const rayLen =
           tool === 'fan'
             ? uiState.fanRange || 380
@@ -4301,9 +4606,26 @@ export class SandboxRenderer {
             : tool === 'thermal'
             ? 210
             : 260;
-        ctx.lineTo(start.x + Math.cos(angle) * rayLen, start.y + Math.sin(angle) * rayLen);
-        ctx.stroke();
-        ctx.setLineDash([]);
+        if (tool !== 'photoSensor') {
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 2.4;
+          ctx.setLineDash([8, 6]);
+          ctx.beginPath();
+          ctx.moveTo(start.x, start.y);
+          ctx.lineTo(start.x + Math.cos(angle) * rayLen, start.y + Math.sin(angle) * rayLen);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else {
+          ctx.save();
+          ctx.translate(start.x, start.y);
+          ctx.rotate(angle);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 1.8;
+          ctx.fillRect(-21, -15, 42, 30);
+          ctx.strokeRect(-21, -15, 42, 30);
+          ctx.restore();
+        }
 
         if (tool === 'fan') {
           // Fan duct & synced full-range front (+ optional rear) airflow cone outline
@@ -4401,7 +4723,9 @@ export class SandboxRenderer {
 
         ctx.fillStyle =
           tool === 'laser'
-            ? '#ff2e63'
+            ? laserPreviewHex
+            : tool === 'photoSensor'
+            ? '#38bdf8'
             : tool === 'thruster'
             ? '#fb923c'
             : tool === 'thermal'

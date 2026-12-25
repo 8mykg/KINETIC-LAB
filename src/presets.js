@@ -16,6 +16,9 @@ import {
   createConveyor,
   createGear,
   createLaserEmitter,
+  createMirror,
+  createPrism,
+  createPhotoSensor,
   createThermalEmitter,
   createSpawner,
   createThruster,
@@ -38,6 +41,7 @@ const { Composite, Body } = window.Matter;
 
 export const PRESETS = [
   { id: 'empty', name: '新規キャンバス（まっさら）', desc: 'ゼロから自由に設計・実験する' },
+  { id: 'optics_lab', name: 'サンプル: 光学プリズム＆レーザー迷路', desc: '白色レーザーの7色虹分光・ハーフミラー分岐・鏡面リレー光発電＆遮断警報センサー' },
   { id: 'wind_lab', name: 'サンプル: 風力発電＆空力ラボ', desc: 'F電動ファン風力発電→蓄電池・上昇気流風洞（翼/ボール浮遊 vs 鉄球）・水しぶき＆吸引ファン' },
   { id: 'electric_lab', name: 'サンプル: 電気回路＆電磁石ラボ', desc: '水車発電＋蓄電池レーザー・感圧→遅延リレー→ピストン・K電磁石・H電熱水沸騰' },
   { id: 'thermal_lab', name: 'サンプル: 1000℃鉄球＆溶融鉄ラボ', desc: '赤熱鉄球の氷融解・Fバーナー延焼＆鉄棒伝導・M鉄融解＆再凝固・C冷却氷結（Tサーモ）' },
@@ -54,6 +58,114 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null, electr
   const cx = arenaW / 2;
 
   if (presetId === 'empty') {
+    return;
+  }
+
+  if (presetId === 'optics_lab') {
+    // 1. Center-Left: White Laser -> Crystal Prism 7-Color Rainbow Dispersion!
+    const whiteLaser = createLaserEmitter(cx - 430, floorY - 350, -0.06, {
+      isStatic: true,
+      laserColor: 'white',
+      laserPower: 1.0,
+    });
+    const mainPrism = createPrism(cx - 190, floorY - 340, 82, 0, {
+      isStatic: true,
+      refractiveIndex: 1.54,
+      dispersion: 1.3,
+    });
+    // Backstop wall & angled mirror catching part of the rainbow spectrum
+    const rainbowMirror = createMirror(cx + 120, floorY - 210, 145, 14, -0.52, {
+      isStatic: true,
+      mirrorMode: 'mirror',
+    });
+
+    // 2. Upper-Right: Cyan Laser -> 45° Half-Mirror Splitter -> Mirror Periscope -> PhotoSensor powering Electric Gear + LEDs!
+    const cyanLaser = createLaserEmitter(cx + 20, floorY - 530, 0, {
+      isStatic: true,
+      laserColor: 'cyan',
+      laserPower: 0.75,
+    });
+    const halfMirror = createMirror(cx + 225, floorY - 530, 110, 14, Math.PI / 4, {
+      isStatic: true,
+      mirrorMode: 'splitter',
+      reflectivity: 0.5,
+    });
+    const cornerMirror = createMirror(cx + 425, floorY - 530, 110, 14, Math.PI / 4, {
+      isStatic: true,
+      mirrorMode: 'mirror',
+    });
+    const lowerMirror = createMirror(cx + 225, floorY - 360, 110, 14, Math.PI / 4, {
+      isStatic: true,
+      mirrorMode: 'mirror',
+    });
+
+    const sensRight = createPhotoSensor(cx + 425, floorY - 320, 0, {
+      isStatic: true,
+      sensorTrigger: 'lit',
+      voltageOut: 18,
+    });
+    const sensMid = createPhotoSensor(cx + 40, floorY - 360, 0, {
+      isStatic: true,
+      sensorTrigger: 'lit',
+      voltageOut: 14,
+    });
+    const ledRight = createLamp(cx + 495, floorY - 320, 0, {
+      lampMode: 'led',
+      lampColor: '#06b6d4',
+      isStatic: true,
+    });
+    const ledMid = createLamp(cx + 40, floorY - 425, 0, {
+      lampMode: 'led',
+      lampColor: '#22c55e',
+      isStatic: true,
+    });
+    const optGear = createGear(world, cx + 425, floorY - 175, 58, 12, 4.2, {
+      mountType: 'pin',
+      electricControlled: true,
+    });
+
+    // 3. Lower-Left: Safe 0.2x Red Laser Tripwire (遮断で出力!) + Movable Box to test breaking the beam
+    const tripLaser = createLaserEmitter(cx - 430, floorY - 82, 0, {
+      isStatic: true,
+      laserColor: 'red',
+      laserPower: 0.2,
+    });
+    const tripSensor = createPhotoSensor(cx - 100, floorY - 82, 0, {
+      isStatic: true,
+      sensorTrigger: 'blocked',
+      voltageOut: 18,
+    });
+    const alarmLed = createLamp(cx - 100, floorY - 150, 0, {
+      lampMode: 'led',
+      lampColor: '#ff2e63',
+      isStatic: true,
+    });
+    const testCrate = createWoodBox(cx - 265, floorY - 26, 50, 50);
+
+    Composite.add(world, [
+      whiteLaser,
+      mainPrism,
+      rainbowMirror,
+      cyanLaser,
+      halfMirror,
+      cornerMirror,
+      lowerMirror,
+      sensRight,
+      sensMid,
+      ledRight,
+      ledMid,
+      tripLaser,
+      tripSensor,
+      alarmLed,
+      testCrate,
+    ]);
+
+    if (electric) {
+      electric.addWire(sensRight, sensRight.position, ledRight, ledRight.position);
+      electric.addWire(sensRight, sensRight.position, optGear.body, optGear.body.position, { portB: 'pin' });
+      electric.addWire(sensMid, sensMid.position, ledMid, ledMid.position);
+      electric.addWire(tripSensor, tripSensor.position, alarmLed, alarmLed.position);
+    }
     return;
   }
 

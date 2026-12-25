@@ -633,6 +633,11 @@ export class ElectricSystem {
         const vOut = sb.powerMode === 'generator' ? sb.generatedVoltage || 0 : isActive ? sb.voltageOut || 12 : 0;
         sb.isFiring = vOut >= 1.5;
         if (vOut >= 1.0) seedInto(extVoltMap, extQueue, sb.id, vOut);
+      } else if (sb.kind === 'photoSensor') {
+        const active = Boolean(sb.sensorActiveOut);
+        const vOut = active ? sb.voltageOut || 12 : 0;
+        sb.isFiring = active;
+        if (vOut >= 1.0) seedInto(extVoltMap, extQueue, sb.id, vOut);
       } else if (sb.kind === 'relay' && sb.relayOutputOn && (sb.relayOutputV || 0) >= 2.0) {
         for (let e = 0; e < relayOutEdges.length; e++) {
           if (relayOutEdges[e].relayId === sb.id) {

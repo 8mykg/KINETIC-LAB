@@ -226,6 +226,9 @@ const DEFAULT_DENSITY_TABLE = {
   bouncer: 0.003,
   void: 0.003,
   laser: 0.002,
+  mirror: 0.0024,
+  prism: 0.0022,
+  photoSensor: 0.0024,
   thermal: 0.002,
   spawner: 0.0018,
   thruster: 0.0014,
@@ -453,6 +456,7 @@ const CONDUCTIVE_KINDS = new Set([
   'pistonHead',
   'lamp',
   'fan',
+  'photoSensor',
 ]);
 
 function tagBody(body, meta) {
@@ -533,6 +537,9 @@ const DEFAULT_DENSITY_BY_KIND = {
   bouncer: 0.003,
   void: 0.003,
   laser: 0.002,
+  mirror: 0.0024,
+  prism: 0.0022,
+  photoSensor: 0.0024,
   thermal: 0.002,
   spawner: 0.0018,
   thruster: 0.0014,
@@ -1331,27 +1338,163 @@ export function createGear(world, x, y, radius = 48, teeth = null, motorRadPerSe
   return { body: gear, constraint, generator, hostBody: host, mountType };
 }
 
+export const LASER_COLOR_PRESETS = Object.freeze({
+  red: { label: '赤', hex: '#ff2e63', dn: -0.095 },
+  white: { label: '白 (分光)', hex: '#f8fafc', dn: 0.0, spectral: true },
+  amber: { label: '橙', hex: '#f59e0b', dn: -0.055 },
+  green: { label: '緑', hex: '#22c55e', dn: 0.0 },
+  cyan: { label: 'シアン', hex: '#06b6d4', dn: 0.036 },
+  blue: { label: '青', hex: '#3b82f6', dn: 0.074 },
+  violet: { label: '紫', hex: '#a855f7', dn: 0.115 },
+});
+
+export const SPECTRUM_BANDS = Object.freeze([
+  { key: 'red', hex: '#ff2e55', dn: -0.095 },
+  { key: 'orange', hex: '#ff7a18', dn: -0.062 },
+  { key: 'yellow', hex: '#facc15', dn: -0.03 },
+  { key: 'green', hex: '#22c55e', dn: 0.0 },
+  { key: 'cyan', hex: '#06b6d4', dn: 0.036 },
+  { key: 'blue', hex: '#3b82f6', dn: 0.074 },
+  { key: 'violet', hex: '#a855f7', dn: 0.115 },
+]);
+
 export function createLaserEmitter(x, y, angle = 0, opts = {}) {
   const w = 48;
   const h = 28;
+  const colorKey = LASER_COLOR_PRESETS[opts.laserColor] ? opts.laserColor : 'red';
+  const preset = LASER_COLOR_PRESETS[colorKey];
+  const power = Math.max(0.2, Math.min(3.0, Number(opts.laserPower ?? 1.0)));
   const body = Bodies.rectangle(x, y, w, h, {
-    isStatic: opts.isStatic ?? true,
+    isStatic: false,
     angle,
     density: 0.002,
   });
-  return tagBody(body, {
+  tagBody(body, {
     kind: 'laser',
     label: 'レーザー砲',
     material: 'metal',
     w,
     h,
     laserActive: opts.laserActive ?? true,
-    laserRange: 2200,
+    laserRange: opts.laserRange ?? 2400,
+    laserColor: colorKey,
+    laserPower: power,
     keyActivate: opts.keyActivate || '',
     isFiring: opts.laserActive ?? true,
     color: '#1e293b',
-    accent: '#ff2e63',
+    accent: preset.hex,
   });
+  if (opts.isStatic ?? true) setBodyStaticSafe(body, true);
+  return body;
+}
+
+// Optical Mirror & 50/50 Beam Splitter (Half-Mirror)
+export function createMirror(x, y, w = 130, h = 14, angle = 0, opts = {}) {
+  const width = Math.max(36, Math.min(600, Number(w) || 130));
+  const height = Math.max(10, Math.min(28, Number(h) || 14));
+  const mode = opts.mirrorMode === 'splitter' ? 'splitter' : 'mirror';
+  const defaultRefl = mode === 'splitter' ? 0.5 : 0.98;
+  const reflectivity = Math.max(0.1, Math.min(1.0, Number(opts.reflectivity ?? defaultRefl)));
+  const body = Bodies.rectangle(x, y, width, height, {
+    isStatic: false,
+    angle,
+    density: 0.0024,
+    friction: 0.35,
+    restitution: 0.2,
+  });
+  tagBody(body, {
+    kind: 'mirror',
+    label: mode === 'splitter' ? 'ハーフミラー' : '反射鏡',
+    material: 'glass',
+    w: width,
+    h: height,
+    mirrorMode: mode,
+    reflectivity,
+    destructible: false,
+    color: mode === 'splitter' ? '#38bdf8' : '#e2e8f0',
+    accent: '#38bdf8',
+  });
+  if (opts.isStatic ?? true) setBodyStaticSafe(body, true);
+  return body;
+}
+
+// Optical Crystal Prism (Equilateral Triangle — True Snell's Law Refraction, TIR & Rainbow Dispersion!)
+export function createPrism(x, y, radius = 58, angle = 0, opts = {}) {
+  const r = Math.max(24, Math.min(200, Number(radius) || 58));
+  const halfW = r * 0.86602540378;
+  const halfH = r * 0.5;
+  const localVerts = [
+    { x: 0, y: -r },
+    { x: halfW, y: halfH },
+    { x: -halfW, y: halfH },
+  ];
+  const body = Body.create({
+    position: { x, y },
+    vertices: Vertices.create(localVerts),
+    isStatic: false,
+    density: 0.0022,
+    friction: 0.2,
+    restitution: 0.25,
+    frictionAir: 0.003,
+  });
+  if (angle) Body.setAngle(body, angle);
+  const ior = Math.max(1.1, Math.min(2.4, Number(opts.refractiveIndex ?? 1.52)));
+  const dispersion = Math.max(0.0, Math.min(2.0, Number(opts.dispersion ?? 1.0)));
+  tagBody(body, {
+    kind: 'prism',
+    label: '光学プリズム',
+    material: 'glass',
+    prismSize: r,
+    w: halfW * 2,
+    h: r + halfH,
+    localMinX: -halfW,
+    localMinY: -r,
+    localOutline: localVerts,
+    refractiveIndex: ior,
+    dispersion,
+    destructible: false,
+    color: '#bae6fd',
+    accent: '#38bdf8',
+  });
+  if (opts.isStatic ?? true) setBodyStaticSafe(body, true);
+  return body;
+}
+
+// Optical Photo-Sensor (Laser Detector -> Electrical Circuit Trigger / Tripwire!)
+export function createPhotoSensor(x, y, angle = 0, opts = {}) {
+  const w = 42;
+  const h = 30;
+  const trigger = opts.sensorTrigger === 'blocked' ? 'blocked' : 'lit';
+  const filter = opts.sensorFilter || 'any';
+  const voltageOut = Math.max(6, Math.min(72, Number(opts.voltageOut ?? 12)));
+  const body = Bodies.rectangle(x, y, w, h, {
+    isStatic: false,
+    angle,
+    density: 0.0024,
+    friction: 0.4,
+    restitution: 0.2,
+  });
+  tagBody(body, {
+    kind: 'photoSensor',
+    label: '光センサー',
+    material: 'metal',
+    w,
+    h,
+    conductive: true,
+    sensorTrigger: trigger, // 'lit' | 'blocked'
+    sensorFilter: filter, // 'any' | 'red' | 'orange' | 'yellow' | 'green' | 'cyan' | 'blue' | 'violet'
+    voltageOut,
+    sensorLit: false,
+    sensorActiveOut: trigger === 'blocked',
+    sensorHitIntensity: 0,
+    sensorHitColor: '',
+    sensorHitColors: new Set(),
+    destructible: false,
+    color: '#1e293b',
+    accent: '#38bdf8',
+  });
+  if (opts.isStatic ?? true) setBodyStaticSafe(body, true);
+  return body;
 }
 
 // Dual-mode Thermal Emitter: Burner (intense flame heating) or Cryo Cooler (deep freeze & extinguish)
@@ -3293,7 +3436,32 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
       created = createLaserEmitter(x, y, body.angle, {
         isStatic: body.isStatic,
         laserActive: sb.laserActive,
+        laserRange: sb.laserRange,
+        laserColor: sb.laserColor,
+        laserPower: sb.laserPower,
         keyActivate: sb.keyActivate,
+      });
+      break;
+    case 'mirror':
+      created = createMirror(x, y, sb.w, sb.h, body.angle, {
+        isStatic: body.isStatic,
+        mirrorMode: sb.mirrorMode,
+        reflectivity: sb.reflectivity,
+      });
+      break;
+    case 'prism':
+      created = createPrism(x, y, sb.prismSize || 58, body.angle, {
+        isStatic: body.isStatic,
+        refractiveIndex: sb.refractiveIndex,
+        dispersion: sb.dispersion,
+      });
+      break;
+    case 'photoSensor':
+      created = createPhotoSensor(x, y, body.angle, {
+        isStatic: body.isStatic,
+        sensorTrigger: sb.sensorTrigger,
+        sensorFilter: sb.sensorFilter,
+        voltageOut: sb.voltageOut,
       });
       break;
     case 'thermal':
