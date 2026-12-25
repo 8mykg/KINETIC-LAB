@@ -1220,19 +1220,28 @@ export class SandboxRenderer {
     // Damage cracks
     if (sb.destructible && sb.maxHp < Infinity && sb.hp < sb.maxHp * 0.72 && sb.w && sb.h) {
       const dmgRatio = 1 - Math.max(0, sb.hp / sb.maxHp);
+      const isPoly = sb.kind === 'polygon' && sb.localOutline?.length >= 3;
+      const crackCx = isPoly ? (sb.localMinX ?? -sb.w * 0.5) + sb.w * 0.5 : 0;
+      const crackCy = isPoly ? (sb.localMinY ?? -sb.h * 0.5) + sb.h * 0.5 : 0;
+      ctx.save();
+      if (isPoly) {
+        this._traceLocalOutline(ctx, sb.localOutline);
+        ctx.clip();
+      }
       ctx.strokeStyle =
         sb.kind === 'glass' || sb.polyMaterial === 'glass' ? 'rgba(255,255,255,0.85)' : 'rgba(20,12,6,0.65)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.moveTo(-sb.w * 0.24, -sb.h * 0.2);
-      ctx.lineTo(0, 0);
-      ctx.lineTo(sb.w * 0.22, sb.h * 0.16);
+      ctx.moveTo(crackCx - sb.w * 0.24, crackCy - sb.h * 0.2);
+      ctx.lineTo(crackCx, crackCy);
+      ctx.lineTo(crackCx + sb.w * 0.22, crackCy + sb.h * 0.16);
       if (dmgRatio > 0.5) {
-        ctx.moveTo(sb.w * 0.18, -sb.h * 0.22);
-        ctx.lineTo(0, 0);
-        ctx.lineTo(-sb.w * 0.2, sb.h * 0.24);
+        ctx.moveTo(crackCx + sb.w * 0.18, crackCy - sb.h * 0.22);
+        ctx.lineTo(crackCx, crackCy);
+        ctx.lineTo(crackCx - sb.w * 0.2, crackCy + sb.h * 0.24);
       }
       ctx.stroke();
+      ctx.restore();
     }
 
     // Selection highlight (Algodoo style dashed cyan frame)
@@ -1388,9 +1397,30 @@ export class SandboxRenderer {
     const nx = sb.tNx || 1;
     const ny = sb.tNy || 1;
     const isCircle = Boolean(sb.radius);
-    const w = sb.w || (sb.radius ? sb.radius * 2 : 0);
-    const h = sb.h || (sb.radius ? sb.radius * 2 : 0);
+    let w = sb.w || (sb.radius ? sb.radius * 2 : 0);
+    let h = sb.h || (sb.radius ? sb.radius * 2 : 0);
     if (!isCircle && (!w || !h)) return;
+
+    // Asymmetric concave polygons have center-of-mass != bbox center; use true localMinX/localMinY!
+    let ox = sb.localMinX ?? -w * 0.5;
+    let oy = sb.localMinY ?? -h * 0.5;
+    if (sb.kind === 'polygon' && sb.localOutline?.length >= 3 && (sb.localMinX === undefined || sb.localMinY === undefined)) {
+      let mnX = Infinity;
+      let mxX = -Infinity;
+      let mnY = Infinity;
+      let mxY = -Infinity;
+      const pts = sb.localOutline;
+      for (let i = 0; i < pts.length; i++) {
+        if (pts[i].x < mnX) mnX = pts[i].x;
+        if (pts[i].x > mxX) mxX = pts[i].x;
+        if (pts[i].y < mnY) mnY = pts[i].y;
+        if (pts[i].y > mxY) mxY = pts[i].y;
+      }
+      ox = mnX;
+      oy = mnY;
+      w = Math.max(8, mxX - mnX);
+      h = Math.max(8, mxY - mnY);
+    }
 
     const traceShape = (pad = 0) => {
       if (sb.kind === 'polygon' && sb.localOutline?.length >= 3) {
@@ -1412,19 +1442,19 @@ export class SandboxRenderer {
       ctx.clip();
       if (!g || g.length === 1 || (sb.maxTemp ?? 20) - (sb.minTemp ?? 20) < 6) {
         ctx.fillStyle = tempToThermoColor(sb.temp ?? 20, 0.86);
-        ctx.fillRect(-w / 2 - 1, -h / 2 - 1, w + 2, h + 2);
+        ctx.fillRect(ox - 2, oy - 2, w + 4, h + 4);
       } else {
         // Fill base with cooler side temp, then blend smooth radial thermal patches ONLY on differing cells!
         const baseT = sb.minTemp ?? sb.temp ?? 20;
         ctx.fillStyle = tempToThermoColor(baseT, 0.85);
-        ctx.fillRect(-w / 2 - 1, -h / 2 - 1, w + 2, h + 2);
+        ctx.fillRect(ox - 2, oy - 2, w + 4, h + 4);
         const rad = Math.max(cw, ch) * 0.96;
         for (let cy = 0; cy < ny; cy++) {
-          const py = -h / 2 + (cy + 0.5) * ch;
+          const py = oy + (cy + 0.5) * ch;
           for (let cx = 0; cx < nx; cx++) {
             const t = g[cy * nx + cx];
             if (Math.abs(t - baseT) < 6) continue;
-            const px = -w / 2 + (cx + 0.5) * cw;
+            const px = ox + (cx + 0.5) * cw;
             const grad = ctx.createRadialGradient(px, py, rad * 0.12, px, py, rad);
             grad.addColorStop(0, tempToThermoColor(t, 0.92));
             grad.addColorStop(1, tempToThermoColor(t, 0));
@@ -1456,14 +1486,14 @@ export class SandboxRenderer {
       ctx.clip();
       if (!g || g.length === 1) {
         ctx.fillStyle = `rgba(18, 12, 10, ${charAmt.toFixed(2)})`;
-        ctx.fillRect(-w / 2, -h / 2, w, h);
+        ctx.fillRect(ox - 1, oy - 1, w + 2, h + 2);
       } else {
         for (let cy = 0; cy < ny; cy++) {
           for (let cx = 0; cx < nx; cx++) {
             const ct = g[cy * nx + cx];
             const localChar = ct > 160 ? charAmt : charAmt * Math.max(0.15, (ct - 20) / 180);
             ctx.fillStyle = `rgba(18, 12, 10, ${Math.min(0.86, localChar).toFixed(2)})`;
-            ctx.fillRect(-w / 2 + cx * cw - 0.5, -h / 2 + cy * ch - 0.5, cw + 1, ch + 1);
+            ctx.fillRect(ox + cx * cw - 0.5, oy + cy * ch - 0.5, cw + 1, ch + 1);
           }
         }
       }
@@ -1489,7 +1519,7 @@ export class SandboxRenderer {
       ctx.clip();
       const rad = Math.max(cw, ch) * 0.98;
       for (let cy = 0; cy < ny; cy++) {
-        const py = -h / 2 + (cy + 0.5) * ch;
+        const py = oy + (cy + 0.5) * ch;
         for (let cx = 0; cx < nx; cx++) {
           const ct = g ? g[cy * nx + cx] : maxT;
           if (ct <= 320) continue;
@@ -1500,9 +1530,9 @@ export class SandboxRenderer {
           const alpha = Math.min(0.92, 0.16 + heat * 0.76);
           if (!g || g.length === 1) {
             ctx.fillStyle = `rgba(${rr}, ${gg}, ${bb}, ${alpha.toFixed(2)})`;
-            ctx.fillRect(-w / 2 - 1, -h / 2 - 1, w + 2, h + 2);
+            ctx.fillRect(ox - 2, oy - 2, w + 4, h + 4);
           } else {
-            const px = -w / 2 + (cx + 0.5) * cw;
+            const px = ox + (cx + 0.5) * cw;
             const grad = ctx.createRadialGradient(px, py, rad * 0.15, px, py, rad);
             grad.addColorStop(0, `rgba(${rr}, ${gg}, ${bb}, ${alpha.toFixed(2)})`);
             grad.addColorStop(1, `rgba(${rr}, ${gg}, ${bb}, 0)`);
@@ -2480,16 +2510,27 @@ export class SandboxRenderer {
   _drawFreehandPolygon(ctx, sb) {
     const pts = sb.localOutline;
     if (!pts || pts.length < 3) return;
-    const { w, h, customColor } = sb;
+    const { customColor } = sb;
     const mat = sb.polyMaterial || 'wood';
-    const hw = Math.max(12, (w || 60) * 0.5);
-    const hh = Math.max(12, (h || 60) * 0.5);
+
+    // Exact local bounding box from vertices (center-of-mass != bbox center on asymmetric shapes!)
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const bh = Math.max(8, maxY - minY);
 
     ctx.save();
     this._traceLocalOutline(ctx, pts);
-    ctx.clip();
 
-    const grad = ctx.createLinearGradient(-hw, -hh, hw, hh);
+    const grad = ctx.createLinearGradient(minX, minY, maxX, maxY);
     if (mat === 'wood') {
       if (customColor) {
         grad.addColorStop(0, shadeHex(customColor, 1.15));
@@ -2499,14 +2540,15 @@ export class SandboxRenderer {
         grad.addColorStop(1, '#a96b34');
       }
       ctx.fillStyle = grad;
-      ctx.fillRect(-hw - 4, -hh - 4, (hw + 4) * 2, (hh + 4) * 2);
-      // Subtle wood grain streaks inside polygon silhouette
+      ctx.fill();
+      ctx.clip();
+      // Subtle wood grain streaks spanning the entire true silhouette
       ctx.strokeStyle = customColor ? shadeHex(customColor, 0.48, 0.24) : 'rgba(108, 66, 29, 0.25)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      for (let y = -hh; y <= hh; y += 11) {
-        ctx.moveTo(-hw - 4, y);
-        ctx.lineTo(hw + 4, y + 3);
+      for (let y = minY - 6; y <= maxY + 6; y += 11) {
+        ctx.moveTo(minX - 6, y);
+        ctx.lineTo(maxX + 6, y + 3);
       }
       ctx.stroke();
     } else if (mat === 'metal') {
@@ -2520,15 +2562,16 @@ export class SandboxRenderer {
         grad.addColorStop(1, '#475569');
       }
       ctx.fillStyle = grad;
-      ctx.fillRect(-hw - 4, -hh - 4, (hw + 4) * 2, (hh + 4) * 2);
-      // Brushed metal diagonal sheen
+      ctx.fill();
+      ctx.clip();
+      // Brushed metal diagonal sheen tiled across full true bounds
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
       ctx.lineWidth = 5;
       ctx.beginPath();
-      ctx.moveTo(-hw, -hh * 0.35);
-      ctx.lineTo(hw * 0.45, -hh);
-      ctx.moveTo(-hw * 0.4, hh);
-      ctx.lineTo(hw, -hh * 0.1);
+      for (let x = minX - bh; x <= maxX + bh; x += 56) {
+        ctx.moveTo(x, maxY + 6);
+        ctx.lineTo(x + bh * 0.72, minY - 6);
+      }
       ctx.stroke();
     } else if (mat === 'ice') {
       if (customColor) {
@@ -2541,14 +2584,16 @@ export class SandboxRenderer {
         grad.addColorStop(1, 'rgba(56, 189, 248, 0.58)');
       }
       ctx.fillStyle = grad;
-      ctx.fillRect(-hw - 4, -hh - 4, (hw + 4) * 2, (hh + 4) * 2);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.46)';
+      ctx.fill();
+      ctx.clip();
+      // Crystalline ice facets across full true bounds
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.44)';
       ctx.lineWidth = 1.3;
       ctx.beginPath();
-      ctx.moveTo(-hw * 0.55, -hh * 0.25);
-      ctx.lineTo(hw * 0.15, -hh * 0.65);
-      ctx.moveTo(-hw * 0.2, hh * 0.55);
-      ctx.lineTo(hw * 0.55, -hh * 0.1);
+      for (let x = minX - bh; x <= maxX + bh; x += 44) {
+        ctx.moveTo(x, maxY + 4);
+        ctx.lineTo(x + bh * 0.58, minY - 4);
+      }
       ctx.stroke();
     } else if (mat === 'glass') {
       if (customColor) {
@@ -2561,23 +2606,28 @@ export class SandboxRenderer {
         grad.addColorStop(1, 'rgba(125, 211, 252, 0.5)');
       }
       ctx.fillStyle = grad;
-      ctx.fillRect(-hw - 4, -hh - 4, (hw + 4) * 2, (hh + 4) * 2);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.48)';
+      ctx.fill();
+      ctx.clip();
+      // Translucent glass diagonal specular reflections across full true bounds
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.44)';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.moveTo(-hw * 0.45, -hh * 0.25);
-      ctx.lineTo(hw * 0.45, -hh * 0.55);
+      for (let x = minX - bh; x <= maxX + bh; x += 62) {
+        ctx.moveTo(x, maxY + 4);
+        ctx.lineTo(x + bh * 0.65, minY - 4);
+      }
       ctx.stroke();
     } else {
       // Static stone/wall polygon
       ctx.fillStyle = customColor || '#1e293b';
-      ctx.fillRect(-hw - 4, -hh - 4, (hw + 4) * 2, (hh + 4) * 2);
+      ctx.fill();
+      ctx.clip();
       ctx.strokeStyle = customColor ? shadeHex(customColor, 1.5, 0.16) : 'rgba(148, 163, 184, 0.12)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      for (let x = -hw - hh; x <= hw + hh; x += 18) {
-        ctx.moveTo(x, -hh);
-        ctx.lineTo(x + hh * 0.6, hh);
+      for (let x = minX - bh; x <= maxX + bh; x += 18) {
+        ctx.moveTo(x, minY - 4);
+        ctx.lineTo(x + bh * 0.6, maxY + 4);
       }
       ctx.stroke();
     }

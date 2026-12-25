@@ -12,7 +12,7 @@
 
 | ファイルパス | 担当領域・役割 |
 | :--- | :--- |
-| `index.html` | アプリケーション DOM 骨格（トップバー［重力・風/空気抵抗・空間枠 `#btn-bounds`・背景/地面テーマ `#btn-theme`＆ポップオーバー `#theme-popover`・スナップ間隔切替 `#btn-snap-size`・マルチ可視化 `#btn-thermo`・演出品質切替 `#btn-vfx` 含む］、カメラ追従ピル `#follow-pill`、Undo/Redo ＆ JSON 保存/読込ボタン、FPS/物体数 HUD、右インスペクタ、下部お気に入り＆6カテゴリツールバー［操作・接続 / 素材（フリーハンド/CAD多角形含む） / 爆薬 / エネルギー・場 / ギミック / 電気・回路］、左下ライブ操縦キー HUD、右下ショートカット一覧）および ES Modules `importmap`（現在 `?v=32` キャッシュバスター管理）。 |
+| `index.html` | アプリケーション DOM 骨格（トップバー［重力・風/空気抵抗・空間枠 `#btn-bounds`・背景/地面テーマ `#btn-theme`＆ポップオーバー `#theme-popover`・スナップ間隔切替 `#btn-snap-size`・マルチ可視化 `#btn-thermo`・演出品質切替 `#btn-vfx` 含む］、カメラ追従ピル `#follow-pill`、Undo/Redo ＆ JSON 保存/読込ボタン、FPS/物体数 HUD、右インスペクタ、下部お気に入り＆6カテゴリツールバー［操作・接続 / 素材（フリーハンド/CAD多角形含む） / 爆薬 / エネルギー・場 / ギミック / 電気・回路］、左下ライブ操縦キー HUD、右下ショートカット一覧）および ES Modules `importmap`（現在 `?v=33` キャッシュバスター管理）。 |
 | `style.css` | ダークラボ / CAD 風グラスモーフィズム UI スタイル。`.bottom-stack`（`width: max-content` と左右 HUD 非干渉 `max-width`）によるボトムドック自動整列、インスペクタ、サーモ切替、キー録音ボタン、JSON ドロップオーバーレイ（`body.json-dragover`）等のレイアウト定義。 |
 | `vendor/matter.min.js` | Matter.js `0.20.0` 本体（`window.Matter` としてグローバル公開）。 |
 | `src/main.js` | アプリ全体の統括コントローラ（`KineticLabApp`）。`requestAnimationFrame` ループと 120Hz 固定ステップアキュムレータ管理、マウス／ホイール／キーボード入力（張り付きゼロのドラッグ制御）、風・空気抵抗ポップオーバー（プリセット6種・風速・風向・乱流・空気抵抗・風線表示）、**可変グリッドスナップ (`gridStep: 5..100px`, `localStorage` 保存, `#snap-popover` ＆ `_snapSizeToGrid`)**、演出品質切替（`normal / low / minimal`）、Undo/Redo・全選択・シーン JSON 保存／読込／ドラッグ＆ドロップ、地面基準グリッドスナップ、キャンバス上マウス回転ハンドル、**描画順 Z-Order (`zIndex` 最背/-1/Z:0/+1/最前 & Z順ヒットテスト & 空洞ファン中心選択フォールバック)**、**全スライダー連動の数値直接入力欄 (`_bindRangeWithNumberInput`)**、**個別干渉回避リンクツール (`noCollide`)**、**爆破 / 長押し引力・斥力カーソルフォースフィールド (`boomMode: 'blast' | 'attract' | 'repel'`)**、モーター速度拡張 (`-60..+60 rad/s`・**一発 `0` リセットボタン**)＆トルク (`0.1x..5.0x`)・**ブレーキ強度個別設定 (`separateBrakeTorque`, `brakeTorque: 0.1x..5.0x`)**、**駆動車両の大型化（既定 `1.5x`・`0.8x..2.5x` 調整）＆非走行（フリー車輪）モード (`carDriveMode: 'none'`)**、歯車の初期フリー軸 (`0`)＆中心固定切替（`軸ピン / 発電機付 / ボルト / 固定なし`）、軸ピン電動モーター、発電機の歯車中心自動スナップ、導線の軸ピン端子ぴったりスナップ (`_findWirePinTarget`, `port: 'pin'`)、6カテゴリツール（`操作・接続 / 素材 / 爆薬 / エネルギー・場 / ギミック / 電気・回路`）、範囲選択、お気に入り、事前設定バー、インスペクタ、ワンクリックキー録音、ライブ操縦 HUD 更新を担当。 |
@@ -134,7 +134,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 | `material` | `string` | `'wood' \| 'ice' \| 'metal' \| 'gear' \| 'glass' \| 'stone' \| 'rubber'`（効果音・熱物性テーブルのキー）。 |
 | `w`, `h`, `radius` | `number?` | 矩形の幅・高さ、または円形オブジェクトの半径（px）。 |
 | `groupId`, `groupName` | `number?`, `string?` | グループ ID と名称。同一 `groupId` の物体はワンクリックで一括選択（再クリックで個別パーツへドリルダウン）。 |
-| `zIndex`, `customColor`, `polyMaterial`, `localOutline` | `number`, `string?`, `string?`, `Array<{x,y}>?` | 描画順、任意 HEX 外観色、および `kind === 'polygon'` 時の素材種別（`'wood' \| 'metal' \| 'ice' \| 'glass' \| 'wall'`）と重心基準外周輪郭座標列（シームレス描画・サーモクリップ・複製・JSON/Undo 復元用、保存時はディープクローン）。 |
+| `zIndex`, `customColor`, `polyMaterial`, `localMinX`, `localMinY`, `localOutline` | `number`, `string?`, `string?`, `number?`, `number?`, `Array<{x,y}>?` | 描画順、任意 HEX 外観色、および `kind === 'polygon'` 時の素材種別（`'wood' \| 'metal' \| 'ice' \| 'glass' \| 'wall'`）・ローカル外接矩形オフセット（重心と外接矩形中心が異なる非対称多角形でテクスチャや 2D 温度グリッドが端で途切れないよう厳密同期）・重心基準外周輪郭座標列（シームレス描画・サーモクリップ・複製・JSON/Undo 復元用、保存時はディープクローン）。 |
 | `layerMask` | `number` | 4bit 衝突レイヤーマスク（`A=1, B=2, C=4, D=8`、通常物体初期値 `0b0001`、地面 `0b1111`）。`setBodyLayerMask()` で `collisionFilter.sbLayerMask` と同期。 |
 | `customIgnoreIds` | `number[]?` | ユーザーが `干渉回避` ツールで明示的に結んだ不可視・無限長の個別干渉回避相手 `sb.id` 配列。ピン/ボルト解除時にも自動解除されず、再ドラッグ・インスペクタ「全解除」・相手削除時のみクリーンアップされる。 |
 | `destructible` | `boolean` | 衝撃・爆風・レーザーで破壊可能か。 |
@@ -260,7 +260,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 - **絵文字禁止（Zero-Emoji）**：HTML / Canvas / トースト / ラベルのすべてにおいて Unicode 絵文字を一切使用せず、`src/icons.js` のベクター SVG または図形描画を使用すること。
 - **初期状態**：起動時は必ず `empty`（まっさらな新規キャンバス）で開始し、右上 HUD は **`FPS` と `物体` の2項目のみ**とすること。
 - **ショートカット競合保護**：`Ctrl` / `Cmd` 修飾キー付きグローバル操作（`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`, `Ctrl+S`, `Ctrl+O`, `Ctrl+A`）を最優先で処理した上で、シミュレーション実行中（`!this.paused`）は、`sim.getBoundKeySummary()` に登録されている単キー操縦バインド（例: `WASD` や矢印キー）を単キーエディタショートカット（`D`, `R`, `V`, `G`, `T`, `E`, `1-6`, `Space` 等）より先に捕捉してギミック操作へ優先ルーティングすること。
-- **ES Module キャッシュバスター**：JS または CSS を更新した際は、`index.html` 内の `style.css?v=N`、`importmap` 内の全モジュール `?v=N`、および `src/main.js?v=N` のバージョン番号（現在 `?v=32`）を必ず同時にインクリメントすること。
+- **ES Module キャッシュバスター**：JS または CSS を更新した際は、`index.html` 内の `style.css?v=N`、`importmap` 内の全モジュール `?v=N`、および `src/main.js?v=N` のバージョン番号（現在 `?v=33`）を必ず同時にインクリメントすること。
 
 ### 4.9 シーン直列化・Undo/Redo の不変条件（地雷ポイント）
 - **`Infinity` の JSON `null` 化対策**：`JSON.stringify` は `Infinity` を `null` に変換する。復元時に `Number(null) === 0` と誤認すると非破壊剛体（`hp: Infinity`）が即座に耐久 0 で粉砕されるため、`maxHp: null` / `hp: null` は必ず `Infinity` へ戻し、`density` も `Static` 時の `Infinity` ではなく有限の `sb.baseDensity` を保存すること。

@@ -1420,6 +1420,8 @@ export class SandboxSimulation {
         Body.scale(body, factor, factor);
         sb.w *= factor;
         sb.h *= factor;
+        if (sb.localMinX !== undefined) sb.localMinX *= factor;
+        if (sb.localMinY !== undefined) sb.localMinY *= factor;
         if (Array.isArray(sb.localOutline)) {
           for (let li = 0; li < sb.localOutline.length; li++) {
             sb.localOutline[li].x *= factor;
@@ -1505,6 +1507,8 @@ export class SandboxSimulation {
           Body.scale(body, factor, factor);
           sb.w *= factor;
           sb.h *= factor;
+          if (sb.localMinX !== undefined) sb.localMinX *= factor;
+          if (sb.localMinY !== undefined) sb.localMinY *= factor;
           if (Array.isArray(sb.localOutline)) {
             for (let li = 0; li < sb.localOutline.length; li++) {
               sb.localOutline[li].x *= factor;

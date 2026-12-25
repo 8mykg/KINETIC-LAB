@@ -338,8 +338,10 @@ export function worldToThermalCell(body, wx, wy) {
 
   const w = sb.w || (sb.radius ? sb.radius * 2 : 40);
   const h = sb.h || (sb.radius ? sb.radius * 2 : 40);
-  const fx = (lx + w * 0.5) / Math.max(1, w);
-  const fy = (ly + h * 0.5) / Math.max(1, h);
+  const ox = sb.localMinX ?? -w * 0.5;
+  const oy = sb.localMinY ?? -h * 0.5;
+  const fx = (lx - ox) / Math.max(1, w);
+  const fy = (ly - oy) / Math.max(1, h);
   const cx = Math.max(0, Math.min(nx - 1, Math.floor(fx * nx)));
   const cy = Math.max(0, Math.min(ny - 1, Math.floor(fy * ny)));
   return { cx, cy, idx: cy * nx + cx };
@@ -398,8 +400,10 @@ export function thermalCellToWorld(body, cx, cy) {
   const ny = sb.tNy || 1;
   const w = sb.w || (sb.radius ? sb.radius * 2 : 40);
   const h = sb.h || (sb.radius ? sb.radius * 2 : 40);
-  const lx = ((cx + 0.5) / nx - 0.5) * w;
-  const ly = ((cy + 0.5) / ny - 0.5) * h;
+  const ox = sb.localMinX ?? -w * 0.5;
+  const oy = sb.localMinY ?? -h * 0.5;
+  const lx = ox + ((cx + 0.5) / nx) * w;
+  const ly = oy + ((cy + 0.5) / ny) * h;
   const cos = Math.cos(body.angle);
   const sin = Math.sin(body.angle);
   return {
@@ -3037,6 +3041,8 @@ export function createFreehandPolygon(worldPts, opts = {}) {
     h,
     initW: w,
     initH: h,
+    localMinX: minX,
+    localMinY: minY,
     localOutline,
     destructible,
     maxHp,

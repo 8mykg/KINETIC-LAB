@@ -75,6 +75,8 @@ const SERIALIZABLE_SB_KEYS = [
   'accent',
   'customColor',
   'polyMaterial',
+  'localMinX',
+  'localMinY',
   'localOutline',
   'groupId',
   'groupName',
