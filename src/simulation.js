@@ -620,8 +620,14 @@ export class SandboxSimulation {
               : 0
             : 1;
           const torque = Math.max(0.1, Math.min(5.0, sb.motorTorque ?? 1.0));
+          // Scale motor torque proportionally to supplied electrical voltage so dying generator trickles can't spin heavy loads!
+          const elecTorqueScale = sb.electricControlled
+            ? elecPower
+              ? Math.min(1.4, Math.max(0.18, axleV / 12))
+              : 0
+            : 1.0;
           const inertiaLoad = Math.max(0.4, Math.pow(Math.max(100, body.inertia || 2000) / 2200, 0.42));
-          const maxStepDelta = (0.048 * torque) / inertiaLoad;
+          const maxStepDelta = (0.048 * torque * elecTorqueScale) / inertiaLoad;
           const applyMotorOmega = (targetOmega, baseGain) => {
             const gain = Math.min(0.92, baseGain * torque);
             const rawDelta = (targetOmega - body.angularVelocity) * gain;

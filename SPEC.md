@@ -12,13 +12,13 @@
 
 | ファイルパス | 担当領域・役割 |
 | :--- | :--- |
-| `index.html` | アプリケーション DOM 骨格（トップバー［重力・風/空気抵抗・空間枠 `#btn-bounds`・背景/地面テーマ `#btn-theme`＆ポップオーバー `#theme-popover`・スナップ間隔切替 `#btn-snap-size`・マルチ可視化 `#btn-thermo`・演出品質切替 `#btn-vfx` 含む］、カメラ追従ピル `#follow-pill`、Undo/Redo ＆ JSON 保存/読込ボタン、FPS/物体数 HUD、右インスペクタ、下部お気に入り＆6カテゴリツールバー［操作・接続 / 素材（フリーハンド/CAD多角形含む） / 爆薬 / エネルギー・場 / ギミック / 電気・回路］、左下ライブ操縦キー HUD、右下ショートカット一覧）および ES Modules `importmap`（現在 `?v=35` キャッシュバスター管理）。 |
+| `index.html` | アプリケーション DOM 骨格（トップバー［重力・風/空気抵抗・空間枠 `#btn-bounds`・背景/地面テーマ `#btn-theme`＆ポップオーバー `#theme-popover`・スナップ間隔切替 `#btn-snap-size`・マルチ可視化 `#btn-thermo`・演出品質切替 `#btn-vfx` 含む］、カメラ追従ピル `#follow-pill`、Undo/Redo ＆ JSON 保存/読込ボタン、FPS/物体数 HUD、右インスペクタ、下部お気に入り＆6カテゴリツールバー［操作・接続 / 素材（フリーハンド/CAD多角形含む） / 爆薬 / エネルギー・場 / ギミック / 電気・回路］、左下ライブ操縦キー HUD、右下ショートカット一覧）および ES Modules `importmap`（現在 `?v=36` キャッシュバスター管理）。 |
 | `style.css` | ダークラボ / CAD 風グラスモーフィズム UI スタイル。`.bottom-stack`（`width: max-content` と左右 HUD 非干渉 `max-width`）によるボトムドック自動整列、インスペクタ、サーモ切替、キー録音ボタン、JSON ドロップオーバーレイ（`body.json-dragover`）等のレイアウト定義。 |
 | `vendor/matter.min.js` | Matter.js `0.20.0` 本体（`window.Matter` としてグローバル公開）。 |
 | `src/main.js` | アプリ全体の統括コントローラ（`KineticLabApp`）。`requestAnimationFrame` ループと 120Hz 固定ステップアキュムレータ管理、マウス／ホイール／キーボード入力（張り付きゼロのドラッグ制御）、風・空気抵抗ポップオーバー（プリセット6種・風速・風向・乱流・空気抵抗・風線表示）、**可変グリッドスナップ (`gridStep: 5..100px`, `localStorage` 保存, `#snap-popover` ＆ `_snapSizeToGrid`)**、演出品質切替（`normal / low / minimal`）、Undo/Redo・全選択・シーン JSON 保存／読込／ドラッグ＆ドロップ、地面基準グリッドスナップ、キャンバス上マウス回転ハンドル、**描画順 Z-Order (`zIndex` 最背/-1/Z:0/+1/最前 & Z順ヒットテスト & 空洞ファン中心選択フォールバック)**、**全スライダー連動の数値直接入力欄 (`_bindRangeWithNumberInput`)**、**個別干渉回避リンクツール (`noCollide`)**、**爆破 / 長押し引力・斥力カーソルフォースフィールド (`boomMode: 'blast' | 'attract' | 'repel'`)**、モーター速度拡張 (`-60..+60 rad/s`・**一発 `0` リセットボタン**)＆トルク (`0.1x..5.0x`)・**ブレーキ強度個別設定 (`separateBrakeTorque`, `brakeTorque: 0.1x..5.0x`)**、**駆動車両の大型化（既定 `1.5x`・`0.8x..2.5x` 調整）＆非走行（フリー車輪）モード (`carDriveMode: 'none'`)**、歯車の初期フリー軸 (`0`)＆中心固定切替（`軸ピン / 発電機付 / ボルト / 固定なし`）、軸ピン電動モーター、発電機の歯車中心自動スナップ、導線の軸ピン端子ぴったりスナップ (`_findWirePinTarget`, `port: 'pin'`)、6カテゴリツール（`操作・接続 / 素材 / 爆薬 / エネルギー・場 / ギミック / 電気・回路`）、範囲選択、お気に入り、事前設定バー、インスペクタ、ワンクリックキー録音、ライブ操縦 HUD 更新を担当。 |
 | `src/serializer.js` | 完全可逆シーンシリアライザ／デシリアライザ（`serializeScene`, `deserializeScene`, `SCENE_FORMAT_VERSION = 1`）および最大 50 世代の Undo/Redo 履歴マネージャ（`HistoryManager`）。全剛体・電気パーツ・送風機（`fan`: `fanWidth`, `fanOpenBack`）・`zIndex`・`motorTorque`/`separateBrakeTorque`/`brakeTorque`・`customIgnoreIds`・複合パーツ・接続制約・導線リスト `wires`（`port: 'pin'` 含む）・環境風設定 `wind`・**ワールド境界設定 `worldBounds`（床/天井/左右壁・幅/高さ）**・個別衝突除外 `sbIgnore`・衝突レイヤー・物体内 2D 温度グリッド `tGrid`・SPH 流体粒子を欠損ゼロで往復復元。 |
 | `src/entities.js` | 全剛体・ギミック・電気パーツ・**任意凹多角形エンジン（`simplifyFreehandPolygon`［RDP簡略化＋自己交差保護］・`decomposeConcavePolygon`［自前耳切り三角形分割＋Hertel-Mehlhorn 凸マージ］・`createFreehandPolygon`［木/鉄/氷/ガラス/固定壁対応の複合凸剛体＋滑らか外周 `localOutline`］）**・送風機・スラスター・長尺均等短節ロープ＆駆動ベルト・個別干渉回避リンクヘルパー・複合オブジェクト・接続制約のファクトリ関数群。加えてエンジン拡張フック＆共通ヘルパーを提供。 |
-| `src/electric.js` | 電気・回路シミュレーションエンジン（`ElectricSystem`）。非物理垂れ下がり導線（`wires`）管理＆曲線ヒットテスト（リレー `IN/OUT`・軸ピン `port: 'pin'`・**発電機の真ん中 `(0,0)` スナップ**）、120Hz サブステップごとのトグル＆キー専用スイッチ単押しキー捕捉＆電動ピストン（`pistonRod`）精密直動駆動、固定 60Hz（120Hz の2回に1回）の決定論的 2 パス回路ソルバ（Pass 1 外部電源＆発電機・Pass 2 蓄電池充放電分離・回路アイランド別消費負荷算出・負荷比例の蓄電池放電消費＆発電機レンツ電磁ブレーキ抵抗・絶縁軸ピン端子 `port === 'pin'` → `sb.axleVoltage` 給電・本体直通電 `24V+` 金属/歯車過電流発熱・**`30V+` 高電圧空気絶縁破壊アーク放電 (`_stepArcDischarges` / `activeArcs`：空中導通・両端局所アーク加熱/溶接・経路上着火・水面落雷)**・感圧/キー専用スイッチ・方向性 `IN->OUT` リレー・32px 粗グリッド水/溶融金属導電・間引き付き帯電衝突スパーク・電気起爆・LED/電熱コイル `tGrid` ジュール発熱・電磁石力適用）を担当。 |
+| `src/electric.js` | 電気・回路シミュレーションエンジン（`ElectricSystem`）。非物理垂れ下がり導線（`wires`: **距離無制限・伸び切れなし**）管理＆曲線ヒットテスト（リレー `IN/OUT`・軸ピン `port: 'pin'`・**発電機の真ん中 `(0,0)` スナップ**）、120Hz サブステップごとのトグル＆キー専用スイッチ単押しキー捕捉・電動ピストン（`pistonRod`）精密直動駆動・**発電機120Hz実トルク基準レンツ電磁ブレーキ（`_applyGeneratorLenz120Hz`：小歯車の低慣性 $R^4$ 悪用を防ぐエネルギー保存逆トルク）**、固定 60Hz の決定論的 2 パス回路ソルバ（Pass 1 外部電源＆負荷電圧降下付き発電機・Pass 2 蓄電池充放電分離＆モーター/発電機ループの熱力学第2法則収支決済［永久機関防止］・絶縁軸ピン端子 `port === 'pin'` → `sb.axleVoltage` 給電・本体直通電 `24V+` 金属/歯車過電流発熱・**`30V+` 露出金属導体間の空気絶縁破壊アーク放電 (`_stepArcDischarges`：定電圧電源/蓄電池筐体からの直接アーク禁止)**・感圧/キー専用スイッチ・方向性 `IN->OUT` リレー・32px 粗グリッド導電流体・帯電衝突スパーク・電気起爆・LED/電熱コイル `tGrid` ジュール発熱・電磁石力適用）を担当。 |
 | `src/wind.js` | 風・空気抵抗・電動ファン物理エンジン（`WindSystem`）。環境風（風速・風向・滑らかな三角関数乱流）および送風機（`fan`: 風力上限 `4000`・ダクト幅 `sb.h === sb.fanWidth` 1:1 連動・既定の片面送風と `fanOpenBack: true` 時の前面100%＋ダクト内貫通加速＋背面50%吸引の双方向気流モデル・送風/吸引切替・ボルト取付動的ファンへの反作用推力）による風速場を定義し、120Hz の2回に1回（固定 60Hz）で剛体の面積・傾きに応じた **法線抗力＆薄翼揚力**（グライダー・パラシュート挙動）、歯車4点リムサンプリングによる **風力発電トルク**、SPH 流体粒子・VFX 炎/煙パーティクルへの風流しを計算。固定長プール（72本・ゼロ GC）の風線ストリーム描画を担当。 |
 | `src/simulation.js` | 120Hz 固定タイムステップ物理拡張エンジン（`SandboxSimulation`）。衝突開始／継続イベント処理、`sb.electricControlled`＆`motorTorque` 対応のモーター軸／ブレーキ（絶縁軸ピン `sb.axleVoltage` 優先対応・`-60..+60 rad/s`・`0.1x..5.0x` 慣性負荷連動トルク）・長押しカーソルフォースフィールド（`applyCursorForceField`: 剛体＆SPH水の引力/斥力）・コンベア・スラスター・バーナー／冷却器・スポナー・重力特異点・**再帰2D光学レイトレースレーザー（`_traceLaserEmitter`: 鏡面反射・ハーフミラー50/50分岐・プリズム/ガラス/氷でのスネルの法則屈折＆全反射・白色レーザー7色虹分光・複合凹ガラス多角形内部シーム透過・光センサー受光/色フィルタ検知・低出力 `0.2x` 安全信号光対応）**、爆発・連鎖起爆、物体内 2D 熱拡散・非接触熱輻射＆上昇対流・燃焼・融解、破断制約チェック、および `electric.stepFrom120Hz()` / `water.stepFrom120Hz()` / `wind.stepFrom120Hz()` 呼び出しを担当。 |
 | `src/water.js` | ゼロアロケーション 2D 多相 SPH 粒子流体エンジン（`WaterSystem`）。**5種の物理流体（`water` 水・`oil` 軽質可燃絶縁油・`magma` 高粘性高温マグマ・`acid` 強腐食電解質酸・`moltenMetal` 溶融金属）**の密度差による自動層分離（質量重み DDR＋非混和浮力交換）、油着火炎上＆連鎖延焼、マグマ水冷による火山岩（`rock`）凝固、酸のガラス/固定壁/光学品以外の腐食溶解、および粒子ごとの個別温度 `p.temp`・帯電電圧 `p.voltage` を統合管理。 |
@@ -89,7 +89,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
  │           ├── B-3. 電気・回路ステップ (electric.stepFrom120Hz(this, dt)) [src/electric.js]:
  │           │     ├── [毎 120Hz] トグルスイッチの単押しキー判定 (justPressedKeys) & 電動ピストン直動制御 (_updatePistons)
  │           │     └── [2サブステップに1回 = 固定 60Hz] 回路グラフ＆流体導電ソルバ (_step60Hz):
- │           │           ├── 伸びすぎた導線の自動断線 & 発電機 RPM 電圧算出 & 感圧スイッチ検知（剛体＋水3粒以上）
+ │           │           ├── 削除済み端点の導線掃除（距離での自動断線なし）＆負荷電圧降下付き発電機 RPM 電圧算出＆感圧スイッチ検知（剛体＋水3粒以上）
  │           │           ├── 導電接触＋導線＋方向性リレー (IN->OUT) による多電源 BFS 電圧伝播
  │           │           ├── 32px 粗グリッド水／溶融金属フラッドフィル導電・漏電スパーク・水ジュール加熱・水中物体への再導電
  │           │           ├── 遅延/クロックリレー状態遷移・電気起爆 TNT/爆弾・LED/電熱コイル `tGrid` 加熱・24V+ 金属過電流発熱・電磁石力適用
@@ -213,7 +213,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 | `bodyA`, `bodyB` | `Matter.Body` | 両端の接続剛体（非物理・垂れ下がり 2 次ベジェ描画）。 |
 | `localA`, `localB` | `{ x: number, y: number }` | 各剛体のローカル座標系での端子位置（回転・移動に追従）。 |
 | `portA`, `portB` | `'any' \| 'in' \| 'out' \| 'pin'` | 端子種別。リレー接続時は左端 `'in'`・右端 `'out'` にスナップ、軸ピンへのスナップ接続時は `'pin'`（絶縁モーター端子：本体導体を通電・過電流発熱させず `sb.axleVoltage` へ直接給電）。 |
-| `maxLen` | `number` | 破断上限距離（px）。超過時はスパークと共に自動断線。 |
+| `maxLen` | `number` | 旧バージョン互換メタデータ（距離による自動断線は行わず無限伸縮）。 |
 | `voltage`, `active` | `number`, `boolean` | 現在ステップで導線に印加されている電圧（V）と通電表示状態（`>= 2.5V`）。 |
 
 ---
@@ -260,7 +260,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 - **絵文字禁止（Zero-Emoji）**：HTML / Canvas / トースト / ラベルのすべてにおいて Unicode 絵文字を一切使用せず、`src/icons.js` のベクター SVG または図形描画を使用すること。
 - **初期状態**：起動時は必ず `empty`（まっさらな新規キャンバス）で開始し、右上 HUD は **`FPS` と `物体` の2項目のみ**とすること。
 - **ショートカット競合保護**：`Ctrl` / `Cmd` 修飾キー付きグローバル操作（`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`, `Ctrl+S`, `Ctrl+O`, `Ctrl+A`）を最優先で処理した上で、シミュレーション実行中（`!this.paused`）は、`sim.getBoundKeySummary()` に登録されている単キー操縦バインド（例: `WASD` や矢印キー）を単キーエディタショートカット（`D`, `R`, `V`, `G`, `T`, `E`, `1-6`, `Space` 等）より先に捕捉してギミック操作へ優先ルーティングすること。
-- **ES Module キャッシュバスター**：JS または CSS を更新した際は、`index.html` 内の `style.css?v=N`、`importmap` 内の全モジュール `?v=N`、および `src/main.js?v=N` のバージョン番号（現在 `?v=35`）を必ず同時にインクリメントすること。
+- **ES Module キャッシュバスター**：JS または CSS を更新した際は、`index.html` 内の `style.css?v=N`、`importmap` 内の全モジュール `?v=N`、および `src/main.js?v=N` のバージョン番号（現在 `?v=36`）を必ず同時にインクリメントすること。
 
 ### 4.9 シーン直列化・Undo/Redo の不変条件（地雷ポイント）
 - **`Infinity` の JSON `null` 化対策**：`JSON.stringify` は `Infinity` を `null` に変換する。復元時に `Number(null) === 0` と誤認すると非破壊剛体（`hp: Infinity`）が即座に耐久 0 で粉砕されるため、`maxHp: null` / `hp: null` は必ず `Infinity` へ戻し、`density` も `Static` 時の `Infinity` ではなく有限の `sb.baseDensity` を保存すること。

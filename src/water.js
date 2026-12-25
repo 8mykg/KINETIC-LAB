@@ -493,12 +493,15 @@ export class WaterSystem {
       p.y += p.vy * dt;
     }
 
-    // 5. Mass-weighted Double Density Relaxation + Immiscible interface separation (zero-GC typed buffers)
+    // 5. Mass-weighted Double Density Relaxation + Boundary Ghost Density Compensation (zero-GC typed buffers)
+    //    Ghost boundary density eliminates the classic SPH boundary deficit so fluid directly touching
+    //    the floor or tank walls NEVER clumps/pancakes denser than the bulk liquid!
     const dtSq = dt * dt;
     const nbIdx = this.nbIdx;
     const nbNx = this.nbNx;
     const nbNy = this.nbNy;
     const nbQ = this.nbQ;
+    const { floorY: bFloorY, ceilingY: bCeilY, leftX: bLeftX, rightX: bRightX } = bounds;
 
     for (let i = 0; i < n; i++) {
       const pi = particles[i];
@@ -539,14 +542,82 @@ export class WaterSystem {
         }
       }
 
-      pi.rho = rho;
-      pi.rhoNear = rhoNear;
+      // Mirror/ghost boundary density + outward normal pressure for world floor/ceiling/walls & solid tank walls
+      let wallRho = 0;
+      let wallRhoNear = 0;
+      let ghostPushX = 0;
+      let ghostPushY = 0;
+      const wallReach = 18;
+      const invWallReach = 1 / wallReach;
+      if (bFloorY !== null) {
+        const d = bFloorY - pi.y;
+        if (d < H) {
+          const qb = Math.max(0, Math.min(1, 1 - d * INV_H));
+          wallRho += qb * qb * 1.1;
+          wallRhoNear += qb * qb * qb * 0.45;
+          if (d < wallReach) {
+            const qw = Math.max(0, 1 - d * invWallReach);
+            ghostPushY -= qw * qw * 1.15;
+          }
+        }
+      }
+      if (bCeilY !== null) {
+        const d = pi.y - bCeilY;
+        if (d < H) {
+          const qb = Math.max(0, Math.min(1, 1 - d * INV_H));
+          wallRho += qb * qb * 1.1;
+          wallRhoNear += qb * qb * qb * 0.45;
+          if (d < wallReach) {
+            const qw = Math.max(0, 1 - d * invWallReach);
+            ghostPushY += qw * qw * 1.15;
+          }
+        }
+      }
+      if (bLeftX !== null) {
+        const d = pi.x - bLeftX;
+        if (d < H) {
+          const qb = Math.max(0, Math.min(1, 1 - d * INV_H));
+          wallRho += qb * qb * 1.1;
+          wallRhoNear += qb * qb * qb * 0.45;
+          if (d < wallReach) {
+            const qw = Math.max(0, 1 - d * invWallReach);
+            ghostPushX += qw * qw * 1.15;
+          }
+        }
+      }
+      if (bRightX !== null) {
+        const d = bRightX - pi.x;
+        if (d < H) {
+          const qb = Math.max(0, Math.min(1, 1 - d * INV_H));
+          wallRho += qb * qb * 1.1;
+          wallRhoNear += qb * qb * qb * 0.45;
+          if (d < wallReach) {
+            const qw = Math.max(0, 1 - d * invWallReach);
+            ghostPushX -= qw * qw * 1.15;
+          }
+        }
+      }
+      const nearSolid = pi._nearSolid || 0;
+      if (nearSolid > 0.02) {
+        wallRho += nearSolid * 1.0;
+        wallRhoNear += nearSolid * 0.42;
+        ghostPushX += (pi._wallNx || 0) * nearSolid * 0.75;
+        ghostPushY += (pi._wallNy || 0) * nearSolid * 0.75;
+      }
 
-      const pressure = STIFFNESS * Math.max(-0.08, rho - REST_DENSITY);
-      const pressureNear = STIFFNESS_NEAR * rhoNear;
+      const effRho = rho + wallRho;
+      const effRhoNear = rhoNear + wallRhoNear;
+      pi.rho = effRho;
+      pi.rhoNear = effRhoNear;
 
-      let dispX = 0;
-      let dispY = 0;
+      // Eliminate negative tensile clumping whenever touching/near a boundary so floor & wall rows match bulk spacing!
+      const minP = wallRho > 0.04 ? 0 : -0.05;
+      const pressure = STIFFNESS * Math.max(minP, effRho - REST_DENSITY);
+      const pressureNear = STIFFNESS_NEAR * effRhoNear;
+
+      let dispX = ghostPushX;
+      let dispY = ghostPushY;
+      const minCore = pi.r * 1.48;
       for (let m = 0; m < nbCount; m++) {
         const pj = particles[nbIdx[m]];
         const propJ = FLUID_TYPES[pj.type] || FLUID_TYPES.water;
@@ -554,10 +625,13 @@ export class WaterSystem {
         const q = nbQ[m];
         const nx = nbNx[m];
         const ny = nbNy[m];
+        // Short-range hard-core separation prevents boundary drops from squishing 2x denser along floors & walls!
+        const dist = (1 - q) * H;
+        const corePush = dist < minCore ? (minCore - dist) * 0.34 : 0;
         // Apply immiscible sharpening ONLY when properly density-stratified (never lock inverted layers!)
         const stratified = gMag <= 10 || (nx * gnx + ny * gny) * (dJ - dI) >= -0.05;
         const immiscBoost = grpI !== propJ.immiscibleGroup && stratified ? 0.22 * q : 0;
-        const D = Math.min(4.2, Math.max(-0.75, dtSq * (pressure * q + pressureNear * q * q) + immiscBoost));
+        const D = Math.min(4.2, Math.max(-0.75, dtSq * (pressure * q + pressureNear * q * q) + immiscBoost + corePush));
         const invSumD = 1 / (dI + dJ);
         const wI = dJ * invSumD;
         const wJ = dI * invSumD;
@@ -851,6 +925,13 @@ export class WaterSystem {
     const toRemove = new Set();
     const dissolvedBodies = [];
 
+    // Decay per-particle solid-wall proximity flag before checking this step's contacts
+    for (let i = 0; i < n; i++) {
+      const ns = particles[i]._nearSolid || 0;
+      particles[i]._nearSolid = ns > 0.04 ? ns * 0.55 : 0;
+      particles[i]._inSolidContact = 0;
+    }
+
     // Configurable world boundary collisions
     if (floorY !== null || ceilingY !== null || leftX !== null || rightX !== null) {
       for (let i = 0; i < n; i++) {
@@ -935,6 +1016,12 @@ export class WaterSystem {
         if (!hit) continue;
 
         const { nx, ny, pen } = hit;
+        p._inSolidContact = 1;
+        if (body.isStatic) {
+          p._nearSolid = 1.0;
+          p._wallNx = nx;
+          p._wallNy = ny;
+        }
 
         // Void / Drain block consumes touching fluid drops when filterMode allows
         if (sb.kind === 'void' && sb.filterMode !== 'bodies') {
@@ -1075,7 +1162,13 @@ export class WaterSystem {
 
           const pvx = (p.x - p.px) / dt;
           const pvy = (p.y - p.py) / dt;
-          const relVn = (pvx - bvx) * nx + (pvy - bvy) * ny;
+          const rx = p.x - body.position.x;
+          const ry = p.y - body.position.y;
+          const bOmegaSec = body.angularVelocity * FIXED_HZ;
+          // True local surface velocity of the rigid body including rotation (provides authentic hydrodynamic rotational damping!)
+          const surfVx = bvx - bOmegaSec * ry;
+          const surfVy = bvy + bOmegaSec * rx;
+          const relVn = (pvx - surfVx) * nx + (pvy - surfVy) * ny;
 
           const fluidMass = 0.09 * prop.density;
           const invBodyMass = Math.min(0.42, body.inverseMass || 0);
@@ -1095,16 +1188,21 @@ export class WaterSystem {
           sumDvX += impX * invBodyMass * STEP_SCALE * 18;
           sumDvY += impY * invBodyMass * STEP_SCALE * 18;
 
-          const rx = p.x - body.position.x;
-          const ry = p.y - body.position.y;
-          const torque = rx * impY - ry * impX;
-          if (body.inverseInertia) {
+          // Rotational fluid torque comes ONLY from dynamic fluid flow (relVn past calm threshold),
+          // NEVER from discrete static hydrostatic overlap (penTerm) — stops submerged/floating iron & wood blocks
+          // from spontaneously spinning in calm water tanks while keeping waterwheel gears super responsive!
+          const isGear = sb.kind === 'gear';
+          const flowDeadzone = isGear ? 8 : 30;
+          const flowApproach = Math.max(0, clampedApproach - flowDeadzone);
+          if (flowApproach > 0 && body.inverseInertia) {
+            const flowImp = flowApproach * 0.015 * fluidMass * graceScale;
+            const torque = rx * (-ny * flowImp) - ry * (-nx * flowImp);
             const maxInvI = Math.min(0.0012, body.inverseInertia);
-            sumDOmega += torque * maxInvI * STEP_SCALE * 34 * graceScale;
+            sumDOmega += torque * maxInvI * STEP_SCALE * (isGear ? 36 : 22) * graceScale;
           }
 
-          p.px -= bvx * dt * 0.25;
-          p.py -= bvy * dt * 0.25;
+          p.px -= surfVx * dt * 0.25;
+          p.py -= surfVy * dt * 0.25;
         }
       }
 
@@ -1171,7 +1269,8 @@ export class WaterSystem {
         x: (body.velocity.x - gx * buoyFactor) * (1 - dragMul * submerge),
         y: (body.velocity.y - gy * buoyFactor) * (1 - dragMul * submerge),
       });
-      Body.setAngularVelocity(body, body.angularVelocity * (1 - 0.048 * submerge));
+      const angDrag = body.sb.kind === 'gear' || body.sb.kind === 'wheel' ? 0.048 : 0.15;
+      Body.setAngularVelocity(body, body.angularVelocity * (1 - angDrag * submerge));
     }
   }
 
@@ -1273,7 +1372,8 @@ export class WaterSystem {
         const p = particles[i];
         if (p.type !== 'water' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
         const spdSq = p.vx * p.vx + p.vy * p.vy;
-        if (spdSq > 22000 || p.rho < 1.35) {
+        const touchingWall = p._inSolidContact || (p._nearSolid || 0) > 0.08;
+        if (spdSq > 24000 || (!touchingWall && p.rho < 1.35)) {
           const rad = p.r * 0.52;
           const hx = p.x - p.r * 0.25;
           const hy = p.y - p.r * 0.28;
