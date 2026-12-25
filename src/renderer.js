@@ -1,7 +1,14 @@
 // Custom high-polish Canvas 2D renderer for Kinetic Lab 2D
 // Uses Matter.js Constraint.pointAWorld / pointBWorld for zero-drift attachment rendering
 
-import { computeGearGeometry, computeBeltLoopPoints, LASER_COLOR_PRESETS } from './entities.js';
+import {
+  computeGearGeometry,
+  computeBeltLoopPoints,
+  computePistonBaseLength,
+  LASER_COLOR_PRESETS,
+  METER_MODES,
+  FIXED_HZ,
+} from './entities.js';
 
 const { Composite, Constraint } = window.Matter;
 
@@ -959,6 +966,7 @@ export class SandboxRenderer {
       'piston',
       'pistonHead',
       'lamp',
+      'meter',
       'fan',
       'photoSensor',
     ]);
@@ -1230,6 +1238,9 @@ export class SandboxRenderer {
       case 'lamp':
         this._drawLamp(ctx, sb);
         break;
+      case 'meter':
+        this._drawMeter(ctx, sb, body);
+        break;
       case 'fan':
         this._drawFan(ctx, sb, body);
         break;
@@ -1301,6 +1312,47 @@ export class SandboxRenderer {
       ctx.moveTo(5, -5);
       ctx.lineTo(-5, 5);
       ctx.stroke();
+    }
+
+    // Subtle CAD axis-lock glyph for individually locked X / Y / Rotation on dynamic bodies
+    if (!body.isStatic && (sb.lockX || sb.lockY || sb.lockAngle)) {
+      ctx.save();
+      ctx.rotate(-body.angle); // Keep X/Y world-axis guides aligned to true world X/Y!
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+      ctx.lineWidth = 1.5;
+      if (sb.lockX) {
+        // Locked X -> can only slide vertically along Y guide rail
+        ctx.beginPath();
+        ctx.moveTo(0, -10);
+        ctx.lineTo(0, 10);
+        ctx.moveTo(-3, -7);
+        ctx.lineTo(0, -10);
+        ctx.lineTo(3, -7);
+        ctx.moveTo(-3, 7);
+        ctx.lineTo(0, 10);
+        ctx.lineTo(3, 7);
+        ctx.stroke();
+      }
+      if (sb.lockY) {
+        // Locked Y -> can only slide horizontally along X guide rail
+        ctx.beginPath();
+        ctx.moveTo(-10, 0);
+        ctx.lineTo(10, 0);
+        ctx.moveTo(-7, -3);
+        ctx.lineTo(-10, 0);
+        ctx.lineTo(-7, 3);
+        ctx.moveTo(7, -3);
+        ctx.lineTo(10, 0);
+        ctx.lineTo(7, 3);
+        ctx.stroke();
+      }
+      if (sb.lockAngle) {
+        // Locked Rotation -> crisp amber-cyan anti-rotation bracket square
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.88)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(-5.5, -5.5, 11, 11);
+      }
+      ctx.restore();
     }
 
     // Damage cracks
@@ -3199,11 +3251,19 @@ export class SandboxRenderer {
         : rawKey
         ? rawKey.slice(0, 3).toUpperCase()
         : 'KEY';
+      const isPush = sb.keyActionMode === 'push';
+      const isBreak = isPush && sb.pushPolarity === 'break';
       ctx.fillStyle = on ? '#e0f2fe' : '#cbd5e1';
       ctx.font = '800 10px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(shortKey, 0, 0.5);
+      ctx.fillText(shortKey, 0, isPush ? -2.5 : 0.5);
+
+      if (isPush) {
+        ctx.fillStyle = isBreak ? '#fbbf24' : '#7dd3fc';
+        ctx.font = '700 7px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(isBreak ? 'NC' : 'NO', 0, 7.5);
+      }
 
       // Tiny status dot at corner
       ctx.fillStyle = on ? '#4ade80' : '#475569';
@@ -3384,6 +3444,95 @@ export class SandboxRenderer {
     ctx.stroke();
     ctx.fillStyle = '#fbbf24';
     ctx.fillRect(w / 2 - 4, -h / 2 + 3, 3, h - 6);
+  }
+
+  _getMeterReading(sb, body) {
+    const mode = METER_MODES[sb.meterMode] ? sb.meterMode : 'voltage';
+    const meta = METER_MODES[mode];
+    const floorY = this.sim?.worldBounds?.floorY ?? 792;
+    let text = '0';
+    let accent = meta.accent;
+
+    if (mode === 'voltage') {
+      const v = sb.voltage || 0;
+      text = `${v.toFixed(1)}V`;
+      accent = v < 2.5 ? '#64748b' : v < 18 ? '#38bdf8' : v < 36 ? '#facc15' : '#e879f9';
+    } else if (mode === 'altitude') {
+      const alt = Math.round(floorY - body.position.y);
+      text = `${alt}px`;
+    } else if (mode === 'angle') {
+      let deg = ((body.angle * 180) / Math.PI) % 360;
+      if (deg > 180) deg -= 360;
+      if (deg < -180) deg += 360;
+      text = `${deg >= 0 ? '+' : ''}${deg.toFixed(1)}°`;
+    } else if (mode === 'speed') {
+      const spd = Math.round(Math.hypot(body.velocity.x, body.velocity.y) * FIXED_HZ);
+      text = `${spd}`;
+    } else if (mode === 'rpm') {
+      const rot = body.angularVelocity * FIXED_HZ;
+      text = `${rot >= 0 ? '+' : ''}${rot.toFixed(1)}r/s`;
+    } else if (mode === 'temp') {
+      const t = Math.round(sb.temp ?? 20);
+      text = `${t}°C`;
+      accent = t > 300 ? '#f97316' : t < 0 ? '#38bdf8' : '#fbbf24';
+    }
+    return { short: meta.short, text, accent };
+  }
+
+  _drawMeter(ctx, sb, body) {
+    const { w, h, customColor } = sb;
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const reading = this._getMeterReading(sb, body);
+    const accent = customColor || reading.accent;
+
+    ctx.save();
+    // Sleek dark instrumentation housing
+    this._roundRect(ctx, -hw, -hh, w, h, 5);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = shadeHex(accent, 0.9, 0.85);
+    ctx.lineWidth = 1.7;
+    ctx.stroke();
+
+    // Copper electrical probe lugs on left/right sides
+    ctx.fillStyle = (sb.voltage || 0) >= 2.5 ? '#facc15' : '#94a3b8';
+    ctx.fillRect(-hw - 2.5, -4, 3, 8);
+    ctx.fillRect(hw - 0.5, -4, 3, 8);
+
+    // Top-center orientation chevron (useful in Angle mode!)
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.moveTo(0, -hh + 1);
+    ctx.lineTo(-3.5, -hh + 5);
+    ctx.lineTo(3.5, -hh + 5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Recessed illuminated LCD screen
+    this._roundRect(ctx, -hw + 5, -hh + 11, w - 10, h - 16, 3);
+    ctx.fillStyle = '#020617';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Mode micro-label on top left
+    ctx.fillStyle = shadeHex(accent, 1.15, 0.92);
+    ctx.font = '700 7.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(reading.short, -hw + 6, -hh + 6);
+
+    // Crisp live digital readout value
+    ctx.fillStyle = '#f8fafc';
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 6;
+    ctx.font = '800 12.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(reading.text, 0, 4);
+    ctx.restore();
   }
 
   _drawLamp(ctx, sb) {
@@ -4185,12 +4334,13 @@ export class SandboxRenderer {
       ctx.restore();
     }
 
-    // Center-snap target guide when hovering a Gear / Wheel with the Generator tool!
+    // Center-snap target guide when hovering a Gear / Wheel / Axle Pin with the Generator tool!
     if (uiState.generatorSnapTarget && !uiState.dragPreview) {
       const gt = uiState.generatorSnapTarget;
-      const gx = gt.position.x;
-      const gy = gt.position.y;
-      const gr = Math.max(16, Math.min(28, Math.round((gt.sb?.coreRadius || gt.sb?.radius || 28) * 0.56)));
+      const gx = gt.pt ? gt.pt.x : gt.position.x;
+      const gy = gt.pt ? gt.pt.y : gt.position.y;
+      const gr = gt.radius || Math.max(16, Math.min(28, Math.round((gt.sb?.coreRadius || gt.sb?.radius || 28) * 0.56)));
+      const tag = gt.kind === 'pin' ? '軸ピン中心スナップ · 発電機取付' : '中心スナップ · 発電機取付';
       ctx.save();
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 2;
@@ -4212,7 +4362,7 @@ export class SandboxRenderer {
       ctx.moveTo(gx, gy - 9);
       ctx.lineTo(gx, gy + 9);
       ctx.stroke();
-      this._drawDimensionTag(ctx, gx, gy - gr - 6, '中心スナップ · 発電機取付');
+      this._drawDimensionTag(ctx, gx, gy - gr - 6, tag);
       ctx.restore();
     }
 
@@ -4652,16 +4802,29 @@ export class SandboxRenderer {
               ? 'rgba(56, 189, 248, 0.9)'
               : 'rgba(249, 115, 22, 0.9)'
             : 'rgba(129, 140, 248, 0.85)';
+        const pistonStroke = uiState.pistonStroke || 100;
+        const pistonBaseW = computePistonBaseLength(pistonStroke);
         const rayLen =
           tool === 'fan'
             ? uiState.fanRange || 380
             : tool === 'piston'
-            ? 130
+            ? pistonBaseW * 0.5 + pistonStroke + 12
             : tool === 'thruster'
             ? 120
             : tool === 'thermal'
             ? 210
             : 260;
+        if (tool === 'piston') {
+          ctx.save();
+          ctx.translate(start.x, start.y);
+          ctx.rotate(angle);
+          ctx.fillStyle = 'rgba(30, 41, 59, 0.72)';
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 1.8;
+          ctx.fillRect(-pistonBaseW * 0.5, -14, pistonBaseW, 28);
+          ctx.strokeRect(-pistonBaseW * 0.5, -14, pistonBaseW, 28);
+          ctx.restore();
+        }
         if (tool !== 'photoSensor') {
           ctx.strokeStyle = col;
           ctx.lineWidth = 2.4;

@@ -62,8 +62,12 @@ import {
   createRelay,
   createElectromagnet,
   createPiston,
+  resizePistonStroke,
   createLamp,
+  createMeter,
+  METER_MODES,
   createFan,
+  setBodyAxisLock,
   rebuildFanGeometry,
   resizeFanWidth,
   addCustomNoCollidePair,
@@ -140,6 +144,7 @@ const TOOLS = [
   { id: 'electromagnet', cat: 'electric', name: '電磁石', hint: 'クリックで配置・ドラッグで視点移動（通電で金属・溶融鉄を吸引/反発・物体上クリックでボルト取付）' },
   { id: 'piston', cat: 'electric', name: '電動ピストン', hint: 'ドラッグで伸縮方向を指定（通電で伸長・物体上からドラッグで自動ボルト取付・Shiftで15°）' },
   { id: 'lamp', cat: 'electric', name: 'ランプ / 電熱', hint: 'クリックで配置・ドラッグで視点移動（LED発光表示 / 電熱コイルによるジュール加熱）' },
+  { id: 'meter', cat: 'electric', name: 'デジタル計器', hint: 'クリックで配置・物体上クリックで自動ボルト取付 / 電圧・高度・角度・速度・回転・温度をライブ表示' },
   { id: 'fan', cat: 'electric', name: '送風機', hint: 'ドラッグで風向を指定（送風幅連動・貫通ダクト＆裏側吸引・物体上ドラッグでボルト取付・配線で電気制御）' },
 ];
 
@@ -202,6 +207,7 @@ const PAN_ON_DRAG_TOOLS = new Set([
   'relay',
   'electromagnet',
   'lamp',
+  'meter',
 ]);
 
 const ARENA_W = 1400;
@@ -396,6 +402,8 @@ class KineticLabApp {
       storageCapacity: 100,
       genLoadResist: 1.0,
       switchMode: 'pressure', // 'pressure' | 'toggle' | 'key'
+      switchKeyAction: 'toggle', // 'toggle' | 'push'
+      switchPushPolarity: 'make', // 'make' | 'break'
       switchKey: '',
       relayMode: 'delayOn', // 'delayOn' | 'clock'
       relayDelay: 1.0,
@@ -405,6 +413,7 @@ class KineticLabApp {
       pistonSpeed: 210,
       lampMode: 'led', // 'led' | 'heater'
       lampColor: '#38bdf8',
+      meterMode: 'voltage', // 'voltage' | 'altitude' | 'angle' | 'speed' | 'rpm' | 'temp'
       fanMode: 'blow', // 'blow' | 'suck'
       fanPower: 900,
       fanRange: 380,
@@ -2518,8 +2527,30 @@ class KineticLabApp {
         this.toolOpts.switchMode,
         (v) => (this.toolOpts.switchMode = v)
       );
+      if (this.toolOpts.switchMode === 'key') {
+        addChips(
+          '動作',
+          [
+            { val: 'toggle', label: 'トグル (押して切替)' },
+            { val: 'push', label: 'プッシュ (押してる間)' },
+          ],
+          this.toolOpts.switchKeyAction,
+          (v) => (this.toolOpts.switchKeyAction = v)
+        );
+        if (this.toolOpts.switchKeyAction === 'push') {
+          addChips(
+            '極性',
+            [
+              { val: 'make', label: '押下中 通電 (NO)' },
+              { val: 'break', label: '押下中 絶縁 (NC)' },
+            ],
+            this.toolOpts.switchPushPolarity,
+            (v) => (this.toolOpts.switchPushPolarity = v)
+          );
+        }
+      }
       if (this.toolOpts.switchMode === 'toggle' || this.toolOpts.switchMode === 'key') {
-        addKey('切替キー', this.toolOpts.switchKey, (v) => {
+        addKey(this.toolOpts.switchMode === 'key' && this.toolOpts.switchKeyAction === 'push' ? '押下キー' : '切替キー', this.toolOpts.switchKey, (v) => {
           this.toolOpts.switchKey = v;
           this._renderSubOptions();
         });
@@ -2580,6 +2611,20 @@ class KineticLabApp {
           (v) => (this.toolOpts.lampColor = v)
         );
       }
+    } else if (t === 'meter') {
+      addChips(
+        '測定項目',
+        [
+          { val: 'voltage', label: '電圧 (V)' },
+          { val: 'altitude', label: '高度 (px)' },
+          { val: 'angle', label: '角度 (°)' },
+          { val: 'speed', label: '速度' },
+          { val: 'rpm', label: '回転 (r/s)' },
+          { val: 'temp', label: '温度 (°C)' },
+        ],
+        this.toolOpts.meterMode,
+        (v) => (this.toolOpts.meterMode = v)
+      );
     } else if (t === 'fan') {
       addChips(
         '方式',
@@ -3407,6 +3452,37 @@ class KineticLabApp {
       addToggleRow('空間に固定 (Static)', body.isStatic, (next) => {
         setBodyStaticSafe(body, next);
       });
+    }
+
+    // Individual X / Y / Rotation spatial axis locks for dynamic objects!
+    if (!body.isStatic && sb.kind !== 'blackhole' && !sb.isBoundary) {
+      const lockRow = document.createElement('div');
+      lockRow.className = 'insp-row';
+      lockRow.innerHTML = '<div class="insp-row-head"><span class="insp-label">軸ロック (個別固定)</span></div>';
+      const lBtns = document.createElement('div');
+      lBtns.style.display = 'flex';
+      lBtns.style.gap = '4px';
+      for (const [axisKey, lbl, curVal] of [
+        ['x', 'X固定', Boolean(sb.lockX)],
+        ['y', 'Y固定', Boolean(sb.lockY)],
+        ['angle', '回転固定', Boolean(sb.lockAngle)],
+      ]) {
+        const lb = document.createElement('button');
+        lb.type = 'button';
+        lb.style.flex = '1';
+        lb.className = `insp-toggle${curVal ? ' on' : ''}`;
+        lb.textContent = lbl;
+        lb.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          this.pushUndoCheckpoint();
+          setBodyAxisLock(body, axisKey, !curVal);
+          this._renderInspector();
+        });
+        lBtns.appendChild(lb);
+      }
+      lockRow.appendChild(lBtns);
+      container.appendChild(lockRow);
     }
 
     // Destructible toggle & HP bar for destructible-capable shapes
@@ -4536,12 +4612,81 @@ class KineticLabApp {
         mRow.appendChild(mBtns);
         container.appendChild(mRow);
 
-        addToggleRow('スイッチ状態', Boolean(sb.switchOn), (next) => {
-          sb.switchOn = next;
-        });
-        addKeyRow('切替キー', sb.keyActivate, (code) => {
-          sb.keyActivate = code;
-        });
+        if (sb.switchMode === 'key') {
+          const aRow = document.createElement('div');
+          aRow.className = 'insp-row-inline';
+          aRow.innerHTML = '<span class="insp-label">キー動作</span>';
+          const aBtns = document.createElement('div');
+          aBtns.style.display = 'flex';
+          aBtns.style.gap = '4px';
+          for (const [aVal, aLbl] of [
+            ['toggle', 'トグル'],
+            ['push', 'プッシュ'],
+          ]) {
+            const ab = document.createElement('button');
+            ab.type = 'button';
+            ab.className = `insp-toggle${(sb.keyActionMode || 'toggle') === aVal ? ' on' : ''}`;
+            ab.textContent = aLbl;
+            ab.addEventListener('click', () => {
+              this.sound.unlock();
+              this.sound.playClick();
+              this.pushUndoCheckpoint();
+              sb.keyActionMode = aVal;
+              sb.label = aVal === 'push' ? 'キー押下スイッチ' : 'キー専用スイッチ';
+              if (aVal === 'push') {
+                sb.switchOn = sb.pushPolarity === 'break';
+              }
+              this._renderInspector();
+              this._renderControlsHUD();
+            });
+            aBtns.appendChild(ab);
+          }
+          aRow.appendChild(aBtns);
+          container.appendChild(aRow);
+
+          if (sb.keyActionMode === 'push') {
+            const pRow = document.createElement('div');
+            pRow.className = 'insp-row-inline';
+            pRow.innerHTML = '<span class="insp-label">プッシュ極性</span>';
+            const pBtns = document.createElement('div');
+            pBtns.style.display = 'flex';
+            pBtns.style.gap = '4px';
+            for (const [pVal, pLbl] of [
+              ['make', '押下中 通電'],
+              ['break', '押下中 絶縁'],
+            ]) {
+              const pb = document.createElement('button');
+              pb.type = 'button';
+              pb.className = `insp-toggle${(sb.pushPolarity || 'make') === pVal ? ' on' : ''}`;
+              pb.textContent = pLbl;
+              pb.addEventListener('click', () => {
+                this.sound.unlock();
+                this.sound.playClick();
+                this.pushUndoCheckpoint();
+                sb.pushPolarity = pVal;
+                sb.switchOn = pVal === 'break';
+                this._renderInspector();
+                this._renderControlsHUD();
+              });
+              pBtns.appendChild(pb);
+            }
+            pRow.appendChild(pBtns);
+            container.appendChild(pRow);
+          }
+        }
+
+        if (!(sb.switchMode === 'key' && sb.keyActionMode === 'push')) {
+          addToggleRow('スイッチ状態', Boolean(sb.switchOn), (next) => {
+            sb.switchOn = next;
+          });
+        }
+        addKeyRow(
+          sb.switchMode === 'key' && sb.keyActionMode === 'push' ? '押下キー' : '切替キー',
+          sb.keyActivate,
+          (code) => {
+            sb.keyActivate = code;
+          }
+        );
       }
     }
 
@@ -4614,12 +4759,47 @@ class KineticLabApp {
     }
 
     if (sb.kind === 'piston') {
-      addRangeRow('伸縮ストローク', 30, 240, 10, sb.pistonStroke ?? 100, (v) => `${Math.round(v)}px`, (v) => {
-        sb.pistonStroke = v;
+      addRangeRow('伸縮ストローク (本体長連動)', 30, 240, 10, sb.pistonStroke ?? 100, (v) => `${Math.round(v)}px`, (v) => {
+        resizePistonStroke(this.engine.world, body, v);
       });
       addRangeRow('伸縮速度', 60, 500, 20, sb.pistonSpeed ?? 210, (v) => `${Math.round(v)}`, (v) => {
         sb.pistonSpeed = v;
       });
+    }
+
+    if (sb.kind === 'meter') {
+      addSection('デジタル計器設定');
+      const liveReading = this.renderer._getMeterReading(sb, body);
+      const rRow = document.createElement('div');
+      rRow.className = 'insp-row-inline';
+      rRow.innerHTML = `<span class="insp-label">現在値</span><span class="insp-val" data-meter-readout="1">${liveReading.text}</span>`;
+      container.appendChild(rRow);
+
+      const mRow = document.createElement('div');
+      mRow.className = 'insp-row';
+      mRow.innerHTML = '<div class="insp-row-head"><span class="insp-label">測定項目</span></div>';
+      const mBtns = document.createElement('div');
+      mBtns.style.display = 'flex';
+      mBtns.style.flexWrap = 'wrap';
+      mBtns.style.gap = '4px';
+      for (const [mk, mm] of Object.entries(METER_MODES)) {
+        const mb = document.createElement('button');
+        mb.type = 'button';
+        mb.className = `insp-toggle${(sb.meterMode || 'voltage') === mk ? ' on' : ''}`;
+        mb.textContent = mm.label;
+        mb.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          this.pushUndoCheckpoint();
+          sb.meterMode = mk;
+          sb.label = `計器 (${mm.label})`;
+          sb.accent = mm.accent;
+          this._renderInspector();
+        });
+        mBtns.appendChild(mb);
+      }
+      mRow.appendChild(mBtns);
+      container.appendChild(mRow);
     }
 
     if (sb.kind === 'lamp') {
@@ -5566,6 +5746,32 @@ class KineticLabApp {
 
   _findGeneratorSnapTarget(pt) {
     if (this.activeTool !== 'battery' || this.toolOpts.batteryMode !== 'generator') return null;
+
+    // 1. Check existing Axle Pins (c.sb.kind === 'pin') FIRST for crisp dead-center snap on ANY pinned rotor!
+    const constraints = Composite.allConstraints(this.engine.world);
+    const pinSnapRadius = Math.max(24, 34 / Math.max(0.45, this.renderer.camera.zoom));
+    let bestPin = null;
+    let bestPinDist = pinSnapRadius;
+    for (let i = 0; i < constraints.length; i++) {
+      const c = constraints[i];
+      if (c._sbRemoved || c.sb?.kind !== 'pin') continue;
+      const pinPt = Constraint.pointBWorld(c) || Constraint.pointAWorld(c);
+      if (!pinPt) continue;
+      const rotor =
+        (c.bodyB && !c.bodyB.isStatic && !c.bodyB.sb?._removed && c.bodyB) ||
+        (c.bodyA && !c.bodyA.isStatic && !c.bodyA.sb?._removed && c.bodyA) ||
+        null;
+      if (!rotor) continue;
+      const d = Math.hypot(pt.x - pinPt.x, pt.y - pinPt.y);
+      if (d <= bestPinDist) {
+        bestPinDist = d;
+        const r = Math.max(15, Math.min(26, Math.round((rotor.sb?.coreRadius || rotor.sb?.radius || 32) * 0.52)));
+        bestPin = { body: rotor, pt: { x: pinPt.x, y: pinPt.y }, radius: r, kind: 'pin' };
+      }
+    }
+    if (bestPin) return bestPin;
+
+    // 2. Fallback: Center-snap to Gear / Wheel bodies
     const all = Composite.allBodies(this.engine.world);
     let best = null;
     let bestDist = Infinity;
@@ -5577,8 +5783,9 @@ class KineticLabApp {
       const r = sb.radius || 36;
       const d = Math.hypot(pt.x - b.position.x, pt.y - b.position.y);
       if (d <= r * 1.05 && d < bestDist) {
-        best = b;
         bestDist = d;
+        const genR = Math.max(15, Math.min(28, Math.round((sb.coreRadius || sb.radius || 28) * 0.56)));
+        best = { body: b, pt: { x: b.position.x, y: b.position.y }, radius: genR, kind: sb.kind };
       }
     }
     return best;
@@ -6534,6 +6741,8 @@ class KineticLabApp {
             if (b.sb?._removed) continue;
             Body.setPosition(b, { x: b.position.x + dx, y: b.position.y + dy });
             Body.setVelocity(b, { x: 0, y: 0 });
+            if (b.sb?.lockX) b.sb.lockAnchorX = b.position.x;
+            if (b.sb?.lockY) b.sb.lockAnchorY = b.position.y;
           }
           for (const c of Composite.allConstraints(this.engine.world)) {
             const k = c.sb?.kind;
@@ -7790,6 +7999,7 @@ class KineticLabApp {
         'relay',
         'electromagnet',
         'lamp',
+        'meter',
       ].includes(tool)
     ) {
       return;
@@ -7873,12 +8083,9 @@ class KineticLabApp {
       case 'battery': {
         const mode = this.toolOpts.batteryMode;
         const genSnap = mode === 'generator' ? this._findGeneratorSnapTarget(pt) : null;
-        const spawnPt = genSnap ? { x: genSnap.position.x, y: genSnap.position.y } : pt;
-        const host = genSnap || this._queryBodyAt(spawnPt, false);
-        const genRadius =
-          genSnap && mode === 'generator'
-            ? Math.max(15, Math.min(28, Math.round((genSnap.sb.coreRadius || genSnap.sb.radius || 28) * 0.56)))
-            : undefined;
+        const spawnPt = genSnap ? { x: genSnap.pt.x, y: genSnap.pt.y } : pt;
+        const host = genSnap ? genSnap.body : this._queryBodyAt(spawnPt, false);
+        const genRadius = genSnap && mode === 'generator' ? genSnap.radius : undefined;
         const created = createBattery(world, spawnPt.x, spawnPt.y, 0, {
           powerMode: mode,
           voltageOut: this.toolOpts.batteryVoltage,
@@ -7893,7 +8100,11 @@ class KineticLabApp {
         if (genSnap) {
           this.sound.playAttach();
           this.vfx.spawnRing(spawnPt.x, spawnPt.y, '#38bdf8', 30);
-          this.showToast(`発電機を ${genSnap.sb?.label || '歯車'} の中心にスナップ取付しました`);
+          this.showToast(
+            genSnap.kind === 'pin'
+              ? `発電機を軸ピンの中心 (${genSnap.body.sb?.label || '回転体'}) にスナップ取付しました`
+              : `発電機を ${genSnap.body.sb?.label || '歯車'} の中心にスナップ取付しました`
+          );
         } else if (host) {
           this.sound.playAttach();
           this.showToast(`${created.sb.label} を ${host.sb?.label || '物体'} にボルト取付しました`);
@@ -7906,6 +8117,8 @@ class KineticLabApp {
         const mode = this.toolOpts.switchMode;
         const created = createSwitch(pt.x, pt.y, 0, {
           switchMode: mode,
+          keyActionMode: this.toolOpts.switchKeyAction,
+          pushPolarity: this.toolOpts.switchPushPolarity,
           keyActivate: mode === 'toggle' || mode === 'key' ? this.toolOpts.switchKey : '',
           isStatic: !host,
         });
@@ -7953,6 +8166,20 @@ class KineticLabApp {
         const created = createLamp(pt.x, pt.y, 0, {
           lampMode: this.toolOpts.lampMode,
           lampColor: this.toolOpts.lampColor,
+          isStatic: !host,
+        });
+        Composite.add(world, created);
+        if (host) {
+          mountBodyWithBolt(world, host, created, pt.x, pt.y);
+          this.sound.playAttach();
+          this.showToast(`${created.sb.label} を ${host.sb?.label || '物体'} にボルト取付しました`);
+        }
+        break;
+      }
+      case 'meter': {
+        const host = this._queryBodyAt(pt, false);
+        const created = createMeter(pt.x, pt.y, 0, {
+          meterMode: this.toolOpts.meterMode,
           isStatic: !host,
         });
         Composite.add(world, created);
@@ -8134,6 +8361,7 @@ class KineticLabApp {
       fanWidth: this.toolOpts.fanWidth,
       fanRange: this.toolOpts.fanRange,
       fanOpenBack: this.toolOpts.fanOpenBack,
+      pistonStroke: this.toolOpts.pistonStroke,
       thrusterScale: this.toolOpts.thrusterScale,
       wireGenSnap,
       wirePinSnap,
@@ -8286,6 +8514,10 @@ class KineticLabApp {
         : b.sb.sensorActiveOut
         ? `遮断検知 · 出力ON (${Math.round(b.sb.voltageOut || 12)}V)`
         : '待機中 (0V)';
+    }
+    const meterReadout = document.querySelector('#insp-body span[data-meter-readout="1"]');
+    if (meterReadout && b.sb?.kind === 'meter') {
+      meterReadout.textContent = this.renderer._getMeterReading(b.sb, b).text;
     }
   }
 

@@ -242,6 +242,7 @@ const DEFAULT_DENSITY_TABLE = {
   piston: 0.0038,
   pistonHead: 0.0026,
   lamp: 0.002,
+  meter: 0.0018,
   fan: 0.0024,
 };
 
@@ -456,6 +457,7 @@ const CONDUCTIVE_KINDS = new Set([
   'piston',
   'pistonHead',
   'lamp',
+  'meter',
   'fan',
   'photoSensor',
 ]);
@@ -552,6 +554,7 @@ const DEFAULT_DENSITY_BY_KIND = {
   piston: 0.0038,
   pistonHead: 0.0026,
   lamp: 0.002,
+  meter: 0.0018,
   fan: 0.0024,
 };
 
@@ -600,6 +603,54 @@ export function setBodyStaticSafe(body, isStatic) {
   Body.setVelocity(body, { x: 0, y: 0 });
   Body.setAngularVelocity(body, 0);
   if (body.sb?.kind === 'spawner') body.isSensor = false;
+  if (body.sb?.lockAngle) {
+    if (Number.isFinite(body.inertia)) body.sb._savedFiniteInertia = body.inertia;
+    Body.setInertia(body, Infinity);
+  }
+}
+
+// Individual spatial axis lock helper: lock X, Y, and/or Rotation independently on any dynamic body!
+export function setBodyAxisLock(body, axis, enabled) {
+  const sb = body?.sb;
+  if (!sb || sb.isBoundary) return;
+  const on = Boolean(enabled);
+  if (axis === 'x') {
+    sb.lockX = on;
+    if (on) {
+      sb.lockAnchorX = body.position.x;
+      if (!body.isStatic) Body.setVelocity(body, { x: 0, y: body.velocity.y });
+    }
+  } else if (axis === 'y') {
+    sb.lockY = on;
+    if (on) {
+      sb.lockAnchorY = body.position.y;
+      if (!body.isStatic) Body.setVelocity(body, { x: body.velocity.x, y: 0 });
+    }
+  } else if (axis === 'angle') {
+    sb.lockAngle = on;
+    if (on) {
+      sb.lockAnchorAngle = body.angle;
+      if (!body.isStatic) {
+        if (Number.isFinite(body.inertia) && body.inertia > 0) {
+          sb._savedFiniteInertia = body.inertia;
+        }
+        Body.setAngularVelocity(body, 0);
+        Body.setInertia(body, Infinity);
+      }
+    } else if (!body.isStatic) {
+      let restoreI = sb._savedFiniteInertia;
+      if (!Number.isFinite(restoreI) || restoreI <= 0) {
+        const mass = Number.isFinite(body.mass) && body.mass > 0 ? body.mass : 1;
+        const localVerts = body.vertices.map((v) => ({
+          x: v.x - body.position.x,
+          y: v.y - body.position.y,
+        }));
+        restoreI = Math.max(20, Vertices.inertia(localVerts, mass) * 4);
+      }
+      Body.setInertia(body, restoreI);
+      Body.setAngularVelocity(body, 0);
+    }
+  }
 }
 
 // Rigidly weld a mountable gizmo (thruster / spawner / laser) onto a dynamic host body!
@@ -626,6 +677,7 @@ export function setBodyAngleSafely(world, body, newAngle) {
   const sin = Math.sin(delta);
 
   Body.setAngle(body, newAngle);
+  if (body.sb?.lockAngle) body.sb.lockAnchorAngle = newAngle;
   if (!body.isStatic) {
     Body.setAngularVelocity(body, 0);
   }
@@ -697,6 +749,9 @@ export function rotateBodiesAroundPivotSafely(world, bodies, pivot, deltaAngle) 
       y: pivot.y + dx * sin + dy * cos,
     });
     Body.setAngle(b, b.angle + deltaAngle);
+    if (b.sb?.lockX) b.sb.lockAnchorX = b.position.x;
+    if (b.sb?.lockY) b.sb.lockAnchorY = b.position.y;
+    if (b.sb?.lockAngle) b.sb.lockAnchorAngle = b.angle;
     if (!b.isStatic) {
       Body.setVelocity(b, { x: 0, y: 0 });
       Body.setAngularVelocity(b, 0);
@@ -1825,19 +1880,31 @@ export function createSwitch(x, y, angle = 0, opts = {}) {
     restitution: 0.1,
     isStatic: opts.isStatic ?? true,
   });
+  const keyActionMode = opts.keyActionMode === 'push' ? 'push' : 'toggle';
+  const pushPolarity = opts.pushPolarity === 'break' ? 'break' : 'make';
+  const initialSwitchOn =
+    opts.switchOn !== undefined
+      ? Boolean(opts.switchOn)
+      : switchMode === 'key' && keyActionMode === 'push'
+      ? pushPolarity === 'break'
+      : false;
   return tagBody(body, {
     kind: 'switch',
     label:
       switchMode === 'pressure'
         ? '感圧スイッチ'
         : switchMode === 'key'
-        ? 'キー専用スイッチ'
+        ? keyActionMode === 'push'
+          ? 'キー押下スイッチ'
+          : 'キー専用スイッチ'
         : 'トグルスイッチ',
     material: 'metal',
     w,
     h,
     switchMode, // 'pressure' | 'toggle' | 'key'
-    switchOn: Boolean(opts.switchOn),
+    keyActionMode, // 'toggle' | 'push' (applies when switchMode === 'key')
+    pushPolarity, // 'make' (押してる間通電) | 'break' (押してる間絶縁)
+    switchOn: initialSwitchOn,
     toggleCooldown: 0,
     keyActivate: opts.keyActivate || '',
     conductive: true,
@@ -1903,11 +1970,73 @@ export function createElectromagnet(x, y, angle = 0, opts = {}) {
   });
 }
 
-// Electric Linear Piston: Cylinder base + guided sliding ram plate linked by pistonRod constraint!
+// Piston cylinder length scales proportionally with its configured stroke so the rod fits physically inside!
+export function computePistonBaseLength(stroke = 100) {
+  const s = Math.max(30, Math.min(240, Number(stroke) || 100));
+  return Math.max(46, Math.min(240, Math.round(s + 22)));
+}
+
+// Live-resize an existing Electric Piston's stroke AND cylinder body length while keeping bolts, wires & alignment!
+export function resizePistonStroke(world, base, newStroke) {
+  if (!base?.sb || base.sb.kind !== 'piston') return;
+  const stroke = Math.max(30, Math.min(240, Math.round(Number(newStroke) || 100)));
+  const newW = computePistonBaseLength(stroke);
+  const oldW = Math.max(16, base.sb.w || 60);
+  const h = base.sb.h || 28;
+  const pos = { x: base.position.x, y: base.position.y };
+  const ang = base.angle;
+  const wasStatic = base.isStatic;
+
+  base.sb.pistonStroke = stroke;
+  if ((base.sb.pistonExt || 0) > stroke) base.sb.pistonExt = stroke;
+
+  if (Math.abs(newW - oldW) >= 1) {
+    if (wasStatic) setBodyStaticSafe(base, false);
+    const localRect = [
+      { x: -newW * 0.5, y: -h * 0.5 },
+      { x: newW * 0.5, y: -h * 0.5 },
+      { x: newW * 0.5, y: h * 0.5 },
+      { x: -newW * 0.5, y: h * 0.5 },
+    ];
+    Body.setAngle(base, 0);
+    Body.setVertices(base, Vertices.create(localRect));
+    Body.setPosition(base, pos);
+    Body.setAngle(base, ang);
+    base.sb.w = newW;
+    initThermalField(base);
+    if (wasStatic) {
+      setBodyStaticSafe(base, true);
+    } else if (base.sb.lockAngle) {
+      Body.setInertia(base, Infinity);
+    }
+  }
+
+  // Reposition piston head smoothly to match the updated cylinder length immediately (even when paused!)
+  if (world) {
+    const constraints = Composite.allConstraints(world);
+    for (let i = 0; i < constraints.length; i++) {
+      const c = constraints[i];
+      if (c._sbRemoved || c.sb?.kind !== 'pistonRod' || c.bodyA !== base) continue;
+      const head = c.bodyB;
+      if (!head?.sb || head.sb._removed) continue;
+      const restDist = newW * 0.5 + (head.sb.w || 16) * 0.5 + 4;
+      const desired = restDist + (base.sb.pistonExt || 0);
+      c.length = desired;
+      Body.setPosition(head, {
+        x: pos.x + Math.cos(ang) * desired,
+        y: pos.y + Math.sin(ang) * desired,
+      });
+      Body.setAngle(head, ang);
+      break;
+    }
+  }
+}
+
+// Electric Linear Piston: Cylinder base (length synced with stroke!) + guided sliding ram plate linked by pistonRod!
 export function createPiston(world, x, y, angle = 0, opts = {}) {
-  const w = opts.w ?? 60;
-  const h = opts.h ?? 28;
   const stroke = Math.max(30, Math.min(240, opts.pistonStroke ?? 100));
+  const w = opts.w ?? computePistonBaseLength(stroke);
+  const h = opts.h ?? 28;
   const speed = Math.max(60, Math.min(500, opts.pistonSpeed ?? 210));
   const hostBody =
     opts.hostBody && !opts.hostBody.sb?._removed && !opts.hostBody.sb?.isBoundary ? opts.hostBody : null;
@@ -2000,6 +2129,44 @@ export function createPiston(world, x, y, angle = 0, opts = {}) {
     }
   }
   return { base, head, rod };
+}
+
+export const METER_MODES = Object.freeze({
+  voltage: { label: '電圧 (V)', short: 'VOLT', unit: 'V', accent: '#38bdf8' },
+  altitude: { label: '高度 (px)', short: 'ALT', unit: 'px', accent: '#22c55e' },
+  angle: { label: '角度 (°)', short: 'ANG', unit: '°', accent: '#a855f7' },
+  speed: { label: '速度 (px/s)', short: 'SPD', unit: 'px/s', accent: '#f59e0b' },
+  rpm: { label: '回転 (r/s)', short: 'ROT', unit: 'r/s', accent: '#ec4899' },
+  temp: { label: '温度 (°C)', short: 'TEMP', unit: '°C', accent: '#f97316' },
+});
+
+// Digital Telemetry Display Meter (Voltage / Altitude / Angle / Speed / Rotation / Temperature!)
+export function createMeter(x, y, angle = 0, opts = {}) {
+  const mode = METER_MODES[opts.meterMode] ? opts.meterMode : 'voltage';
+  const meta = METER_MODES[mode];
+  const w = opts.w ?? 78;
+  const h = opts.h ?? 40;
+  const body = Bodies.rectangle(x, y, w, h, {
+    angle,
+    density: 0.0018,
+    friction: 0.4,
+    restitution: 0.12,
+    isStatic: false,
+  });
+  tagBody(body, {
+    kind: 'meter',
+    label: `計器 (${meta.label})`,
+    material: 'metal',
+    w,
+    h,
+    meterMode: mode,
+    conductive: true,
+    destructible: false,
+    color: '#0f172a',
+    accent: meta.accent,
+  });
+  if (opts.isStatic ?? true) setBodyStaticSafe(body, true);
+  return body;
 }
 
 export function createLamp(x, y, angle = 0, opts = {}) {
@@ -3561,6 +3728,8 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
     case 'switch':
       created = createSwitch(x, y, body.angle, {
         switchMode: sb.switchMode,
+        keyActionMode: sb.keyActionMode,
+        pushPolarity: sb.pushPolarity,
         switchOn: sb.switchOn,
         keyActivate: sb.keyActivate,
         isStatic: body.isStatic,
@@ -3594,6 +3763,12 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
         isStatic: body.isStatic,
       });
       break;
+    case 'meter':
+      created = createMeter(x, y, body.angle, {
+        meterMode: sb.meterMode,
+        isStatic: body.isStatic,
+      });
+      break;
     case 'fan':
       created = createFan(x, y, body.angle, {
         fanMode: sb.fanMode,
@@ -3614,6 +3789,9 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
   if (created) {
     if (sb.customColor) created.sb.customColor = sb.customColor;
     if (sb.zIndex) created.sb.zIndex = sb.zIndex;
+    if (sb.lockX) setBodyAxisLock(created, 'x', true);
+    if (sb.lockY) setBodyAxisLock(created, 'y', true);
+    if (sb.lockAngle) setBodyAxisLock(created, 'angle', true);
     if (sb.motorTorque !== undefined) created.sb.motorTorque = sb.motorTorque;
     if (sb.layerMask !== undefined) setBodyLayerMask(created, sb.layerMask);
     if (sb.tGrid && created.sb.tGrid && sb.tGrid.length === created.sb.tGrid.length) {

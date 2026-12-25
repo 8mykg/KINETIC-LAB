@@ -378,16 +378,31 @@ export class ElectricSystem {
   // Called once per 120Hz substep from SandboxSimulation.update(FIXED_DT)
   stepFrom120Hz(sim, dt120) {
     this._simTime += dt120;
-    // 1. Process key-bound toggle & key-only switches on EVERY 120Hz substep before sim.justPressedKeys.clear()
-    //    so single key presses are never dropped on odd substeps!
+    // 1. Process key-bound toggle & push switches on EVERY 120Hz substep before sim.justPressedKeys.clear()
+    //    - Toggle mode: single key press flips switchOn
+    //    - Push mode (key-only): momentary switch — 'make' (ON while held) or 'break' (OFF/insulated while held)!
     const justPressed = sim?.justPressedKeys;
+    const activeKeys120 = sim?.activeKeys;
     const allBodies = Composite.allBodies(this.world);
     for (let i = 0; i < allBodies.length; i++) {
       const b = allBodies[i];
       const sb = b.sb;
       if (!sb || sb._removed || sb.kind !== 'switch') continue;
       if (sb.toggleCooldown > 0) sb.toggleCooldown = Math.max(0, sb.toggleCooldown - dt120);
-      if (
+      if (sb.switchMode === 'key' && sb.keyActionMode === 'push') {
+        const held = Boolean(sb.keyActivate && activeKeys120?.has(sb.keyActivate));
+        const nextOn = sb.pushPolarity === 'break' ? !held : held;
+        if (nextOn !== Boolean(sb.switchOn)) {
+          sb.switchOn = nextOn;
+          this.sound?.playClick(b.position.x, b.position.y);
+          this.vfx?.spawnRing(
+            b.position.x,
+            b.position.y,
+            nextOn ? '#38bdf8' : '#94a3b8',
+            18
+          );
+        }
+      } else if (
         (sb.switchMode === 'toggle' || sb.switchMode === 'key') &&
         sb.keyActivate &&
         justPressed?.has(sb.keyActivate)

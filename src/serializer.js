@@ -47,7 +47,9 @@ import {
   createElectromagnet,
   createPiston,
   createLamp,
+  createMeter,
   createFan,
+  setBodyAxisLock,
 } from './entities.js';
 
 import { FLUID_TYPES, FLUID_CODE_TO_TYPE } from './water.js';
@@ -173,6 +175,8 @@ const SERIALIZABLE_SB_KEYS = [
   'chargeState',
   'chargeRate',
   'switchMode',
+  'keyActionMode',
+  'pushPolarity',
   'switchOn',
   'relayMode',
   'relayDelay',
@@ -189,6 +193,13 @@ const SERIALIZABLE_SB_KEYS = [
   'lampMode',
   'lampColor',
   'litLevel',
+  'meterMode',
+  'lockX',
+  'lockY',
+  'lockAngle',
+  'lockAnchorX',
+  'lockAnchorY',
+  'lockAnchorAngle',
   'voltage',
   'axleVoltage',
   // Wind & Fan properties
@@ -530,6 +541,8 @@ function buildBodyFromSnapshot(world, snap) {
     case 'switch':
       body = createSwitch(x, y, 0, {
         switchMode: sb.switchMode,
+        keyActionMode: sb.keyActionMode,
+        pushPolarity: sb.pushPolarity,
         switchOn: sb.switchOn,
         keyActivate: sb.keyActivate,
         w: sb.w,
@@ -574,6 +587,14 @@ function buildBodyFromSnapshot(world, snap) {
       body = createLamp(x, y, 0, {
         lampMode: sb.lampMode,
         lampColor: sb.lampColor,
+        w: sb.w,
+        h: sb.h,
+        isStatic: Boolean(snap.isStatic),
+      });
+      break;
+    case 'meter':
+      body = createMeter(x, y, 0, {
+        meterMode: sb.meterMode,
         w: sb.w,
         h: sb.h,
         isStatic: Boolean(snap.isStatic),
@@ -696,6 +717,13 @@ export function deserializeScene(data, engine, sim, water, arenaW = 1400, arenaH
 
     if (sb.layerMask !== undefined) {
       setBodyLayerMask(body, sb.layerMask);
+    }
+
+    // Re-apply infinite inertia cleanly when restoring a rotation-locked dynamic body
+    if (!body.isStatic && body.sb.lockAngle) {
+      const savedAnc = body.sb.lockAnchorAngle;
+      setBodyAxisLock(body, 'angle', true);
+      if (Number.isFinite(savedAnc)) body.sb.lockAnchorAngle = savedAnc;
     }
 
     // Restore 2D local thermal grid (tGrid) accurately

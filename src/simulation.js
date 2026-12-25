@@ -577,6 +577,34 @@ export class SandboxSimulation {
         }
       }
 
+      // Independent spatial axis locks (X / Y / Rotation) on dynamic bodies
+      if (!body.isStatic && !sb._beingDragged && (sb.lockX || sb.lockY || sb.lockAngle)) {
+        if (sb.lockX || sb.lockY) {
+          const tx = sb.lockX ? (sb.lockAnchorX ?? body.position.x) : body.position.x;
+          const ty = sb.lockY ? (sb.lockAnchorY ?? body.position.y) : body.position.y;
+          if (sb.lockX && sb.lockAnchorX === undefined) sb.lockAnchorX = body.position.x;
+          if (sb.lockY && sb.lockAnchorY === undefined) sb.lockAnchorY = body.position.y;
+          Body.setPosition(body, { x: tx, y: ty });
+          Body.setVelocity(body, {
+            x: sb.lockX ? 0 : body.velocity.x,
+            y: sb.lockY ? 0 : body.velocity.y,
+          });
+        }
+        if (sb.lockAngle) {
+          if (sb.lockAnchorAngle === undefined) sb.lockAnchorAngle = body.angle;
+          if (Number.isFinite(body.inertia)) {
+            sb._savedFiniteInertia = body.inertia;
+            Body.setInertia(body, Infinity);
+          }
+          if (Math.abs(body.angle - sb.lockAnchorAngle) > 1e-5) {
+            Body.setAngle(body, sb.lockAnchorAngle);
+          }
+          if (body.angularVelocity !== 0) {
+            Body.setAngularVelocity(body, 0);
+          }
+        }
+      }
+
       if (sb.isMine && sb.armDelay > 0) {
         sb.armDelay = Math.max(0, sb.armDelay - dt);
       }
