@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
-  <link rel="stylesheet" href="./style.css?v=34" />
+  <link rel="stylesheet" href="./style.css?v=35" />
 </head>
 <body>
   <canvas id="sandbox-canvas"></canvas>
@@ -94,9 +94,9 @@
         <span>読込</span>
       </button>
       <input id="file-load-json" type="file" accept=".json,application/json" class="hidden" />
-      <button id="btn-clear-water" class="ctrl-btn" title="水・流体粒子だけすべて消去">
+      <button id="btn-clear-water" class="ctrl-btn" title="水・油・マグマ・酸・溶融金属をすべて消去">
         <span id="clear-water-icon" class="icon-slot"></span>
-        <span>水を消去</span>
+        <span>液体を消去</span>
       </button>
       <button id="btn-clear" class="ctrl-btn danger" title="キャンバスを全消去">
         <span id="clear-icon" class="icon-slot"></span>
@@ -386,20 +386,20 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/audio.js": "./src/audio.js?v=34",
-      "./src/electric.js": "./src/electric.js?v=34",
-      "./src/entities.js": "./src/entities.js?v=34",
-      "./src/icons.js": "./src/icons.js?v=34",
-      "./src/presets.js": "./src/presets.js?v=34",
-      "./src/renderer.js": "./src/renderer.js?v=34",
-      "./src/serializer.js": "./src/serializer.js?v=34",
-      "./src/simulation.js": "./src/simulation.js?v=34",
-      "./src/vfx.js": "./src/vfx.js?v=34",
-      "./src/water.js": "./src/water.js?v=34",
-      "./src/wind.js": "./src/wind.js?v=34"
+      "./src/audio.js": "./src/audio.js?v=35",
+      "./src/electric.js": "./src/electric.js?v=35",
+      "./src/entities.js": "./src/entities.js?v=35",
+      "./src/icons.js": "./src/icons.js?v=35",
+      "./src/presets.js": "./src/presets.js?v=35",
+      "./src/renderer.js": "./src/renderer.js?v=35",
+      "./src/serializer.js": "./src/serializer.js?v=35",
+      "./src/simulation.js": "./src/simulation.js?v=35",
+      "./src/vfx.js": "./src/vfx.js?v=35",
+      "./src/water.js": "./src/water.js?v=35",
+      "./src/wind.js": "./src/wind.js?v=35"
     }
   }
   </script>
-  <script type="module" src="./src/main.js?v=34"></script>
+  <script type="module" src="./src/main.js?v=35"></script>
 </body>
 </html>

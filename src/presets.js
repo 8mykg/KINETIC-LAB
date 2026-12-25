@@ -41,6 +41,7 @@ const { Composite, Body } = window.Matter;
 
 export const PRESETS = [
   { id: 'empty', name: '新規キャンバス（まっさら）', desc: 'ゼロから自由に設計・実験する' },
+  { id: 'fluid_lab', name: 'サンプル: 多相流体＆化学反応ラボ', desc: '水＋油の密度分離＆F着火炎上・マグマ水冷→火山岩凝固・耐酸ガラス槽の酸腐食実験' },
   { id: 'optics_lab', name: 'サンプル: 光学プリズム＆レーザー迷路', desc: '白色レーザーの7色虹分光・ハーフミラー分岐・鏡面リレー光発電＆遮断警報センサー' },
   { id: 'wind_lab', name: 'サンプル: 風力発電＆空力ラボ', desc: 'F電動ファン風力発電→蓄電池・上昇気流風洞（翼/ボール浮遊 vs 鉄球）・水しぶき＆吸引ファン' },
   { id: 'electric_lab', name: 'サンプル: 電気回路＆電磁石ラボ', desc: '水車発電＋蓄電池レーザー・感圧→遅延リレー→ピストン・K電磁石・H電熱水沸騰' },
@@ -58,6 +59,82 @@ export function loadPreset(world, presetId, arenaW, arenaH, water = null, electr
   const cx = arenaW / 2;
 
   if (presetId === 'empty') {
+    return;
+  }
+
+  if (presetId === 'fluid_lab') {
+    // Helper to build a sturdy leakproof open-top Acid-Proof Glass Lab Tank (22px thick overlapping corners)
+    const addGlassTank = (tx, tw, th) => {
+      const wallT = 22;
+      const left = createGlassPane(tx - tw / 2, floorY - th / 2 - 4, wallT, th + 8, { isStatic: true, destructible: false });
+      const right = createGlassPane(tx + tw / 2, floorY - th / 2 - 4, wallT, th + 8, { isStatic: true, destructible: false });
+      const bottom = createGlassPane(tx, floorY - 10, tw + wallT, 20, { isStatic: true, destructible: false });
+      Composite.add(world, [left, right, bottom]);
+    };
+
+    // 1. Left Tank: Water + Oil Density Layer Stratification & F-Key Oil Surface Ignition!
+    const lx = cx - 350;
+    addGlassTank(lx, 230, 230);
+    const oilBurner = createThermalEmitter(lx - 65, floorY - 268, 0.95, {
+      isStatic: true,
+      mode: 'burner',
+      power: 1.5,
+      keyActivate: 'KeyF',
+    });
+    const oilFloater = createWoodBox(lx + 18, floorY - 165, 42, 42);
+    Composite.add(world, [oilBurner, oilFloater]);
+    if (water) {
+      for (let row = 0; row < 6; row++) {
+        for (let col = 0; col < 16; col++) {
+          water.spawnDrop(lx - 90 + col * 12, floorY - 28 - row * 12, 0, 0, 6, { type: 'water' });
+        }
+      }
+      for (let row = 0; row < 4; row++) {
+        for (let col = 0; col < 15; col++) {
+          water.spawnDrop(lx - 84 + col * 12, floorY - 104 - row * 12, 0, 0, 6, { type: 'oil' });
+        }
+      }
+    }
+
+    // 2. Center Tank: Glowing Magma Pool + W-Key Water Quench Spawner (solidifies into Volcanic Rock!) & M-Key Magma Spawner
+    const mx = cx;
+    addGlassTank(mx, 230, 230);
+    const quenchSpawner = createSpawner(mx - 45, floorY - 295, 'water', 0.2, Math.PI / 2, {
+      isStatic: true,
+      launchSpeed: 210,
+      waterAmount: 3,
+      waterRadius: 6,
+      keyActivate: 'KeyW',
+    });
+    const magmaSpawner = createSpawner(mx + 48, floorY - 295, 'magma', 0.24, Math.PI / 2, {
+      isStatic: true,
+      launchSpeed: 180,
+      waterAmount: 2,
+      waterRadius: 6,
+      keyActivate: 'KeyM',
+    });
+    Composite.add(world, [quenchSpawner, magmaSpawner]);
+    if (water) {
+      for (let row = 0; row < 6; row++) {
+        for (let col = 0; col < 16; col++) {
+          water.spawnDrop(mx - 90 + col * 12, floorY - 28 - row * 13, 0, 0, 6.5, { type: 'magma' });
+        }
+      }
+    }
+
+    // 3. Right Tank: Acid-Proof Glass Vat filled with Deep Corrosive Acid + Wood & Metal Samples Dissolving!
+    const rx = cx + 350;
+    addGlassTank(rx, 230, 230);
+    const victimWood = createWoodBox(rx - 40, floorY - 195, 40, 40);
+    const victimMetal = createMetalBlock(rx + 40, floorY - 215, 38, 38);
+    Composite.add(world, [victimWood, victimMetal]);
+    if (water) {
+      for (let row = 0; row < 8; row++) {
+        for (let col = 0; col < 16; col++) {
+          water.spawnDrop(rx - 90 + col * 12, floorY - 28 - row * 12, 0, 0, 6, { type: 'acid' });
+        }
+      }
+    }
     return;
   }
 

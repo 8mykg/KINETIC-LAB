@@ -705,20 +705,29 @@ export class ElectricSystem {
       const cells = this._waterCells;
       cells.clear();
 
-      // Bucket fluid particles into 32px coarse cells
+      // Bucket conductive fluid particles into 32px coarse cells (Oil is an insulator -> skipped!)
       for (let i = 0; i < waterPts.length; i++) {
         const p = waterPts[i];
         p.voltage = 0;
+        if (p.type === 'oil') continue;
         const cx = Math.floor(p.x / WATER_CELL_SIZE);
         const cy = Math.floor(p.y / WATER_CELL_SIZE);
         const key = `${cx},${cy}`;
         let cell = cells.get(key);
         if (!cell) {
-          cell = { cx, cy, v: 0, isMolten: false, indices: [] };
+          cell = { cx, cy, v: 0, atten: 0.89, isHot: false, indices: [] };
           cells.set(key, cell);
         }
         cell.indices.push(i);
-        if (p.type === 'moltenMetal') cell.isMolten = true;
+        if (p.type === 'moltenMetal') {
+          cell.atten = Math.max(cell.atten, 0.97);
+          cell.isHot = true;
+        } else if (p.type === 'acid') {
+          cell.atten = Math.max(cell.atten, 0.94);
+        } else if (p.type === 'magma') {
+          cell.atten = Math.max(cell.atten, 0.92);
+          cell.isHot = true;
+        }
       }
 
       // Inject voltage from energized conductive bodies into overlapping fluid cells
@@ -754,7 +763,7 @@ export class ElectricSystem {
       ];
       while (fHead < fluidQueue.length && fHead < 2048) {
         const cell = fluidQueue[fHead++];
-        const atten = cell.isMolten ? 0.97 : 0.89;
+        const atten = cell.atten || 0.89;
         const nextV = cell.v * atten;
         if (nextV < 3.0) continue;
         for (let d = 0; d < 4; d++) {
@@ -772,7 +781,7 @@ export class ElectricSystem {
         if (cell.v < 3.0) continue;
         const idxs = cell.indices;
         const vNorm = cell.v / 12;
-        const heatDelta = cell.isMolten ? 0 : Math.min(28, vNorm * vNorm * 3.8) * dt;
+        const heatDelta = cell.isHot ? 0 : Math.min(28, vNorm * vNorm * 3.8) * dt;
         for (let k = 0; k < idxs.length; k++) {
           const p = waterPts[idxs[k]];
           p.voltage = cell.v;
@@ -1265,7 +1274,7 @@ export class ElectricSystem {
         continue;
       }
 
-      // Secondary: High-voltage air-gap strike onto a nearby lower-voltage water / moltenMetal pool (>= 36V)!
+      // Secondary: High-voltage air-gap strike onto a nearby lower-voltage conductive fluid pool (>= 36V)!
       if (vA >= 36.0 && waterPts && waterPts.length > 0) {
         const wMaxGap = maxGap * 0.72;
         let bestDrop = null;
@@ -1273,6 +1282,7 @@ export class ElectricSystem {
         let bestWAnchor = null;
         for (let wi = 0; wi < waterPts.length; wi++) {
           const p = waterPts[wi];
+          if (p.type === 'oil') continue; // Oil is an electrical insulator!
           if ((p.voltage || 0) > vA - 24.0) continue;
           const dxB = Math.max(0, bndA.min.x - p.x, p.x - bndA.max.x);
           const dyB = Math.max(0, bndA.min.y - p.y, p.y - bndA.max.y);
@@ -1296,9 +1306,11 @@ export class ElectricSystem {
             intensity,
           });
           bestDrop.voltage = Math.max(bestDrop.voltage || 0, vA * 0.8);
-          if (bestDrop.type !== 'moltenMetal') {
-            bestDrop.temp = Math.min(104, (bestDrop.temp ?? 20) + 180 * intensity * dt);
+          if (bestDrop.type !== 'moltenMetal' && bestDrop.type !== 'magma') {
+            bestDrop.temp = Math.min(112, (bestDrop.temp ?? 20) + 180 * intensity * dt);
           }
+          // High-voltage arc strike also ignites any adjacent flammable oil slick!
+          sim.water?.igniteOilInRadius(bestDrop.x, bestDrop.y, 46, 260);
           if (Math.random() < 0.25) {
             this.vfx?.spawnElectricSpark(bestDrop.x, bestDrop.y, intensity * 0.7);
             this.sound?.playElectricZap(intensity * 0.55, bestDrop.x, bestDrop.y);

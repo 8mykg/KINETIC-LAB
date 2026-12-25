@@ -37,6 +37,9 @@ export class SandboxSimulation {
     this.vfx = vfx;
     this.sound = sound;
     this.water = water;
+    if (this.water) {
+      this.water.onBodyDissolved = (b) => this.removeBodySafely(b);
+    }
     this.electric = electric;
     this.wind = wind;
     this.activeKeys = new Set();
@@ -940,7 +943,7 @@ export class SandboxSimulation {
     const sy = spawner.position.y + dirY * offsetDist;
     const launchPxPerSec = sb.launchSpeed ?? 350;
 
-    if (sb.spawnType === 'water' && this.water) {
+    if ((sb.spawnType === 'water' || sb.spawnType === 'oil' || sb.spawnType === 'magma' || sb.spawnType === 'acid') && this.water) {
       const amount = Math.max(1, Math.round(sb.waterAmount ?? 3));
       const spread = 4 + amount * 1.4;
       const carryVx = spawner.isStatic ? 0 : spawner.velocity.x * FIXED_HZ;
@@ -952,7 +955,8 @@ export class SandboxSimulation {
         spread,
         carryVx + dirX * launchPxPerSec,
         carryVy + dirY * launchPxPerSec,
-        sb.waterRadius ?? 6
+        sb.waterRadius ?? 6,
+        { type: sb.spawnType }
       );
       sb.pulse = 0.65;
       return;
@@ -1578,6 +1582,7 @@ export class SandboxSimulation {
         addHeatAtWorld(hitBody, hx, hy, 1650 * effPower * megaSpotScale * dt, -220, 1620);
       }
       if (effPower >= 0.28) {
+        this.water?.igniteOilInRadius(hx, hy, 26, 260);
         if (hitSb.explosive) {
           this.igniteExplosive(hitBody, 0.06);
         } else if (hitSb.destructible) {
@@ -2083,14 +2088,23 @@ export class SandboxSimulation {
         p.vy += dirY * 9 * power;
 
         if (!isCooler) {
-          // Burner heats water drops toward 100°C (water boils naturally once p.temp >= 100°C!)
-          // and keeps molten metal hot!
-          const maxFluidT = p.type === 'moltenMetal' ? 1550 : 108;
-          p.temp = Math.min(maxFluidT, p.temp + 220 * power * falloff * dt);
+          // Burner heats all fluids (water boils >=100°C, oil ignites >=180°C, acid boils >=110°C, magma/molten stay blazing!)
+          const maxFluidT =
+            p.type === 'moltenMetal'
+              ? 1550
+              : p.type === 'magma'
+              ? 1380
+              : p.type === 'oil'
+              ? 380
+              : p.type === 'acid'
+              ? 114
+              : 108;
+          p.temp = Math.min(maxFluidT, p.temp + 240 * power * falloff * dt);
+          if (p.type === 'oil' && p.temp >= 180) p.burning = true;
         } else {
-          // Cryo cooler chills water drops (freezes into solid ice once p.temp <= -4°C!)
-          // and rapidly quenches molten metal so it solidifies!
-          p.temp = Math.max(-60, p.temp - 190 * power * falloff * dt);
+          // Cryo cooler chills all fluids (extinguishes burning oil, freezes water -> ice, quenches magma -> rock & molten -> iron!)
+          p.temp = Math.max(-60, p.temp - 210 * power * falloff * dt);
+          if (p.type === 'oil' && p.temp <= 20) p.burning = false;
           if (freezeSeedIdx === -1 && p.type === 'water' && p.temp <= -4 && sb._freezeCooldown <= 0) {
             freezeSeedIdx = i;
           }

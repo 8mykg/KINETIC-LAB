@@ -1,7 +1,9 @@
-// High-performance 2D Particle Fluid (Water) System
-// - Clavet et al. Double Density Relaxation (DDR) running at deterministic fixed 60Hz (every 2x 120Hz steps)
-// - Zero-allocation Int32Array spatial hash + typed neighbor buffers -> stays fast with thousands of drops
-// - Existing water drops NEVER vanish or recycle when pouring more water!
+// High-performance 2D Multi-Phase Particle Fluid (SPH) System
+// - Supports 5 physical fluids: Water, Oil (light/flammable/insulator), Magma (dense/viscous/quenches into volcanic rock),
+//   Acid (corrosive/electrolyte — safely held in glass!), and Molten Metal (re-solidifies into cast iron).
+// - Clavet et al. Double Density Relaxation (DDR) with mass-weighted buoyancy stratification at deterministic fixed 60Hz.
+// - Zero-allocation Int32Array spatial hash + typed neighbor buffers -> stays fast with thousands of drops.
+// - Existing fluid drops NEVER vanish or recycle when pouring more liquid!
 
 import {
   FIXED_HZ,
@@ -10,10 +12,103 @@ import {
   getBodyTempAtWorld,
   addHeatAtWorld,
   createMetalBlock,
+  createRockBlock,
   stabilizePhaseSpawnedBody,
 } from './entities.js';
 
 const { Body, Composite } = window.Matter;
+
+export const FLUID_TYPES = Object.freeze({
+  water: {
+    code: 0,
+    label: '水',
+    density: 1.0,
+    visc: 1.0,
+    defaultTemp: 20,
+    cap: 0.24,
+    coolRate: 0.032,
+    conductive: true,
+    atten: 0.89,
+    immiscibleGroup: 1,
+    hex: '#38bdf8',
+  },
+  moltenMetal: {
+    code: 1,
+    label: '溶融金属',
+    density: 2.65,
+    visc: 3.2,
+    defaultTemp: 1360,
+    cap: 0.65,
+    coolRate: 0.025,
+    conductive: true,
+    atten: 0.97,
+    immiscibleGroup: 3,
+    hex: '#f97316',
+  },
+  oil: {
+    code: 2,
+    label: '油',
+    density: 0.72,
+    visc: 1.35,
+    defaultTemp: 20,
+    cap: 0.2,
+    coolRate: 0.028,
+    conductive: false,
+    atten: 0.0,
+    immiscibleGroup: 2,
+    hex: '#d97706',
+  },
+  magma: {
+    code: 3,
+    label: 'マグマ',
+    density: 1.85,
+    visc: 4.2,
+    defaultTemp: 1180,
+    cap: 0.58,
+    coolRate: 0.018,
+    conductive: true,
+    atten: 0.92,
+    immiscibleGroup: 3,
+    hex: '#ef4444',
+  },
+  acid: {
+    code: 4,
+    label: '酸',
+    density: 1.18,
+    visc: 1.05,
+    defaultTemp: 22,
+    cap: 0.25,
+    coolRate: 0.03,
+    conductive: true,
+    atten: 0.94,
+    immiscibleGroup: 1,
+    hex: '#84cc16',
+  },
+});
+
+export const FLUID_CODE_TO_TYPE = Object.freeze(['water', 'moltenMetal', 'oil', 'magma', 'acid']);
+
+function isAcidProofBody(sb) {
+  if (!sb) return true;
+  if (sb.isBoundary) return true;
+  const k = sb.kind;
+  if (
+    k === 'ground' ||
+    k === 'wall' ||
+    k === 'glass' ||
+    k === 'prism' ||
+    k === 'mirror' ||
+    k === 'void' ||
+    k === 'blackhole' ||
+    k === 'bouncer'
+  ) {
+    return true;
+  }
+  if (k === 'polygon' && (sb.polyMaterial === 'glass' || sb.polyMaterial === 'wall')) {
+    return true;
+  }
+  return false;
+}
 
 function fluidThermoColor(temp, alpha = 0.85) {
   const t = Number.isFinite(temp) ? temp : 20;
@@ -68,7 +163,7 @@ const MAX_SPEED = 1450;
 const HASH_SIZE = 8192;
 const HASH_MASK = HASH_SIZE - 1;
 const MAX_NEIGHBORS_PER_DROP = 64;
-const HARD_SAFETY_CAP = 12000; // Prevents tab freeze while never deleting existing water
+const HARD_SAFETY_CAP = 12000; // Prevents tab freeze while never deleting existing fluid
 
 export class WaterSystem {
   constructor(engine, vfx, sound = null) {
@@ -77,6 +172,7 @@ export class WaterSystem {
     this.sound = sound;
     this.particles = [];
     this.maxParticles = HARD_SAFETY_CAP;
+    this.onBodyDissolved = null;
 
     // Reusable typed buffers for zero-GC spatial hashing & DDR
     this.hashHead = new Int32Array(HASH_SIZE);
@@ -89,12 +185,14 @@ export class WaterSystem {
     // Deterministic step divider (updates once per 2x 120Hz steps = exact fixed 60Hz)
     this._stepToggle = 0;
     this._solidifyCooldown = 0;
+    this._magmaCoolCooldown = 0;
   }
 
   clear() {
     this.particles.length = 0;
     this._stepToggle = 0;
     this._solidifyCooldown = 0;
+    this._magmaCoolCooldown = 0;
   }
 
   get count() {
@@ -106,8 +204,9 @@ export class WaterSystem {
     if (this.particles.length >= this.maxParticles) {
       return null;
     }
-    const type = opts.type === 'moltenMetal' ? 'moltenMetal' : 'water';
-    const temp = opts.temp ?? (type === 'moltenMetal' ? 1360 : AMBIENT_TEMP);
+    const type = FLUID_TYPES[opts.type] ? opts.type : 'water';
+    const meta = FLUID_TYPES[type];
+    const temp = opts.temp ?? meta.defaultTemp;
     const dt60 = 1 / 60;
     const p = {
       x,
@@ -121,6 +220,9 @@ export class WaterSystem {
       rhoNear: 0,
       type,
       temp,
+      burning: type === 'oil' ? Boolean(opts.burning) : false,
+      fuel: type === 'oil' ? (opts.fuel ?? 1.0) : 0,
+      acidPotency: type === 'acid' ? (opts.acidPotency ?? 1.0) : 0,
     };
     this.particles.push(p);
     return p;
@@ -140,6 +242,24 @@ export class WaterSystem {
         opts
       );
     }
+  }
+
+  igniteOilInRadius(x, y, radius = 90, boostTemp = 260) {
+    const rSq = radius * radius;
+    const particles = this.particles;
+    let ignited = 0;
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      if (p.type !== 'oil') continue;
+      const dx = p.x - x;
+      const dy = p.y - y;
+      if (dx * dx + dy * dy <= rSq) {
+        p.temp = Math.max(p.temp, boostTemp);
+        p.burning = true;
+        ignited++;
+      }
+    }
+    return ignited;
   }
 
   eraseAt(x, y, radius = 40) {
@@ -173,6 +293,10 @@ export class WaterSystem {
       const ny = dy / dist;
       p.vx += nx * boost * falloff;
       p.vy += (ny - 0.25) * boost * falloff;
+      if (p.type === 'oil' && falloff > 0.2) {
+        p.temp = Math.max(p.temp, 300);
+        p.burning = true;
+      }
     }
   }
 
@@ -195,6 +319,9 @@ export class WaterSystem {
 
     const gx = this.engine.gravity.x * GRAV_SCALE_PX;
     const gy = this.engine.gravity.y * GRAV_SCALE_PX;
+    const gMag = Math.hypot(gx, gy);
+    const gnx = gMag > 10 ? gx / gMag : 0;
+    const gny = gMag > 10 ? gy / gMag : 1;
     const bodies = Composite.allBodies(this.engine.world);
 
     // 1. External forces (gravity + black holes)
@@ -211,7 +338,10 @@ export class WaterSystem {
         const hy = b.position.y;
         const maxR = b.sb.pullRadius;
         const maxRSq = maxR * maxR;
-        const accel = ((b.sb.gravityMode === 'repel' ? -1 : 1) * (b.sb.pullStrength ?? Math.abs(b.sb.pullAccel ?? 850))) * 1.45;
+        const accel =
+          (b.sb.gravityMode === 'repel' ? -1 : 1) *
+          (b.sb.pullStrength ?? Math.abs(b.sb.pullAccel ?? 850)) *
+          1.45;
         for (let i = 0; i < n; i++) {
           const p = particles[i];
           const dx = hx - p.x;
@@ -240,12 +370,15 @@ export class WaterSystem {
       hashHead[h] = i;
     }
 
-    // 3. Viscosity impulses & fluid-to-fluid heat conduction
+    // 3. Viscosity impulses, multi-phase buoyancy stratification, thermal exchange & oil fire spread
     for (let i = 0; i < n; i++) {
       const pi = particles[i];
       const cx = Math.floor(pi.x * INV_H);
       const cy = Math.floor(pi.y * INV_H);
-      const isMoltenI = pi.type === 'moltenMetal';
+      const propI = FLUID_TYPES[pi.type] || FLUID_TYPES.water;
+      const dI = propI.density;
+      const viscI = propI.visc;
+      const capI = propI.cap;
 
       for (let oy = -1; oy <= 1; oy++) {
         for (let ox = -1; ox <= 1; ox++) {
@@ -261,10 +394,13 @@ export class WaterSystem {
                 const q = 1 - dist * INV_H;
                 const nx = dx / dist;
                 const ny = dy / dist;
+                const propJ = FLUID_TYPES[pj.type] || FLUID_TYPES.water;
+                const dJ = propJ.density;
+
+                // Viscosity impulse scaled by fluid viscosity (magma & molten metal are thick & syrupy!)
                 const u = (pi.vx - pj.vx) * nx + (pi.vy - pj.vy) * ny;
-                const isMoltenJ = pj.type === 'moltenMetal';
                 if (u > 0) {
-                  const viscMul = isMoltenI && isMoltenJ ? 3.2 : isMoltenI || isMoltenJ ? 1.8 : 1.0;
+                  const viscMul = (viscI + propJ.visc) * 0.5;
                   const imp = Math.min(
                     0.46 * u,
                     dt * q * viscMul * (VISCOSITY_SIGMA * u + VISCOSITY_BETA * u * u)
@@ -277,16 +413,68 @@ export class WaterSystem {
                   pj.vy += iy;
                 }
 
-                // Conserved fluid-to-fluid thermal conduction (molten iron boils water on contact!)
+                // Multi-phase Archimedes buoyancy stratification + Rayleigh-Taylor inverted-layer slip:
+                // Lighter fluids (oil 0.72) bubble cleanly above heavier fluids (water 1.0 < acid 1.18 < magma 1.85 < moltenMetal 2.65)!
+                if (gMag > 10) {
+                  const dDiff = dJ - dI;
+                  if (dDiff > 0.04 || dDiff < -0.04) {
+                    const sep = Math.max(-28, Math.min(28, dDiff * q * Math.min(1800, gMag) * 1.65 * dt));
+                    pi.vx -= gnx * sep;
+                    pi.vy -= gny * sep;
+                    pj.vx += gnx * sep;
+                    pj.vy += gny * sep;
+
+                    // When heavier fluid sits ABOVE lighter fluid (Rayleigh-Taylor unstable), nudge laterally so plumes pass cleanly!
+                    const alongG = dx * gnx + dy * gny;
+                    if (dDiff * alongG < 0) {
+                      const tx = -gny;
+                      const ty = gnx;
+                      const lat = dx * tx + dy * ty;
+                      const sideSign = Math.abs(lat) > 0.8 ? (lat > 0 ? 1 : -1) : ((i ^ j) & 1 ? 1 : -1);
+                      const slip = Math.abs(sep) * 0.42 * sideSign;
+                      pi.vx -= tx * slip;
+                      pi.vy -= ty * slip;
+                      pj.vx += tx * slip;
+                      pj.vy += ty * slip;
+                    }
+                  }
+                }
+
+                // Conserved fluid-to-fluid thermal conduction (magma & molten iron boil water & ignite oil;
+                // burning oil radiates upward so downward conduction into water below stays gentle!)
                 const dT = pi.temp - pj.temp;
-                if (Math.abs(dT) > 0.5) {
-                  const capI = isMoltenI ? 0.65 : 0.24;
-                  const capJ = isMoltenJ ? 0.65 : 0.24;
-                  const kFluid = isMoltenI || isMoltenJ ? 0.36 : 0.14;
-                  const maxQ = Math.abs(dT) * Math.min(capI, capJ) * 0.35;
-                  const Q = Math.sign(dT) * Math.min(maxQ, Math.abs(dT) * kFluid * q * dt * 6);
+                if (dT > 0.5 || dT < -0.5) {
+                  const capJ = propJ.cap;
+                  const hotPair =
+                    pi.type === 'moltenMetal' ||
+                    pj.type === 'moltenMetal' ||
+                    pi.type === 'magma' ||
+                    pj.type === 'magma';
+                  const oilWaterPair =
+                    (pi.type === 'oil' && pj.type === 'water') || (pi.type === 'water' && pj.type === 'oil');
+                  const kFluid = hotPair ? 0.42 : oilWaterPair ? 0.032 : 0.16;
+                  const maxQ = Math.abs(dT) * Math.min(capI, capJ) * (oilWaterPair ? 0.12 : 0.36);
+                  const Q = Math.sign(dT) * Math.min(maxQ, Math.abs(dT) * kFluid * q * dt * 6.5);
                   pi.temp -= Q / capI;
                   pj.temp += Q / capJ;
+                }
+
+                // Burning oil spreads fire rapidly across neighboring oil slicks!
+                if (pi.burning && pj.type === 'oil' && !pj.burning) {
+                  pj.temp = Math.max(pj.temp, 165) + 180 * q * dt;
+                  if (pj.temp >= 178) pj.burning = true;
+                } else if (pj.burning && pi.type === 'oil' && !pi.burning) {
+                  pi.temp = Math.max(pi.temp, 165) + 180 * q * dt;
+                  if (pi.temp >= 178) pi.burning = true;
+                }
+
+                // Magma or Molten Metal ignites contacting oil directly!
+                if ((pi.type === 'magma' || pi.type === 'moltenMetal') && pi.temp > 340 && pj.type === 'oil') {
+                  pj.temp = Math.max(pj.temp, 240);
+                  pj.burning = true;
+                } else if ((pj.type === 'magma' || pj.type === 'moltenMetal') && pj.temp > 340 && pi.type === 'oil') {
+                  pi.temp = Math.max(pi.temp, 240);
+                  pi.burning = true;
                 }
               }
             }
@@ -305,7 +493,7 @@ export class WaterSystem {
       p.y += p.vy * dt;
     }
 
-    // 5. Double Density Relaxation (zero-allocation typed neighbor buffers)
+    // 5. Mass-weighted Double Density Relaxation + Immiscible interface separation (zero-GC typed buffers)
     const dtSq = dt * dt;
     const nbIdx = this.nbIdx;
     const nbNx = this.nbNx;
@@ -314,6 +502,9 @@ export class WaterSystem {
 
     for (let i = 0; i < n; i++) {
       const pi = particles[i];
+      const propI = FLUID_TYPES[pi.type] || FLUID_TYPES.water;
+      const dI = propI.density;
+      const grpI = propI.immiscibleGroup;
       const cx = Math.floor(pi.x * INV_H);
       const cy = Math.floor(pi.y * INV_H);
       let rho = 0;
@@ -358,23 +549,31 @@ export class WaterSystem {
       let dispY = 0;
       for (let m = 0; m < nbCount; m++) {
         const pj = particles[nbIdx[m]];
+        const propJ = FLUID_TYPES[pj.type] || FLUID_TYPES.water;
+        const dJ = propJ.density;
         const q = nbQ[m];
-        const D = Math.min(4.2, Math.max(-0.75, dtSq * (pressure * q + pressureNear * q * q)));
-        const dx = nbNx[m] * D * 0.5;
-        const dy = nbNy[m] * D * 0.5;
-        pj.x += dx;
-        pj.y += dy;
-        dispX -= dx;
-        dispY -= dy;
+        const nx = nbNx[m];
+        const ny = nbNy[m];
+        // Apply immiscible sharpening ONLY when properly density-stratified (never lock inverted layers!)
+        const stratified = gMag <= 10 || (nx * gnx + ny * gny) * (dJ - dI) >= -0.05;
+        const immiscBoost = grpI !== propJ.immiscibleGroup && stratified ? 0.22 * q : 0;
+        const D = Math.min(4.2, Math.max(-0.75, dtSq * (pressure * q + pressureNear * q * q) + immiscBoost));
+        const invSumD = 1 / (dI + dJ);
+        const wI = dJ * invSumD;
+        const wJ = dI * invSumD;
+        pj.x += nx * D * wJ;
+        pj.y += ny * D * wJ;
+        dispX -= nx * D * wI;
+        dispY -= ny * D * wI;
       }
       pi.x += dispX;
       pi.y += dispY;
     }
 
-    // 6. Rigid-body & configurable world boundary collisions + buoyancy + waterwheel torque
+    // 6. Rigid-body & configurable world boundary collisions + multi-fluid buoyancy + acid corrosion + thermal exchange
     this._resolveRigidCollisions(bodies, bounds, dt);
 
-    // 7. Derive updated velocities & prune only particles far off the infinite map
+    // 7. Derive updated velocities, ambient cooling, oil combustion, boiling & off-map pruning
     const invDt = 1 / dt;
     const maxDropY = bounds.floorY !== null ? bounds.floorY + 2500 : 5800;
     const minDropY = bounds.ceilingY !== null ? bounds.ceilingY - 2500 : -5800;
@@ -396,14 +595,51 @@ export class WaterSystem {
         continue;
       }
 
-      // Per-particle ambient heat dissipation, 100°C boiling, and molten metal cooling
       if (p.type === 'moltenMetal') {
-        // Dense liquid iron cools slower when pooled (high rho), faster as isolated droplets
         const coolFactor = p.rho > 1.8 ? 0.016 : 0.042;
         p.temp += (AMBIENT_TEMP - p.temp) * coolFactor * dt;
+      } else if (p.type === 'magma') {
+        const coolFactor = p.rho > 1.8 ? 0.011 : 0.03;
+        p.temp += (AMBIENT_TEMP - p.temp) * coolFactor * dt;
+        if (p.temp > 920 && Math.random() < 0.008) {
+          this.vfx?.spawnOilSmoke(p.x, p.y - 4, 0.55);
+        }
+      } else if (p.type === 'oil') {
+        if (!p.burning && p.temp >= 180) {
+          p.burning = true;
+        } else if (p.burning && p.temp <= 15) {
+          p.burning = false;
+        }
+        if (p.burning) {
+          p.temp = Math.min(540, p.temp + 240 * dt);
+          p.fuel = (p.fuel ?? 1.0) - 0.085 * dt;
+          if (Math.random() < 0.075) {
+            this.vfx?.spawnFire(p.x, p.y - 4, 0.85);
+          } else if (Math.random() < 0.038) {
+            this.vfx?.spawnOilSmoke(p.x, p.y - 8, 0.78);
+          }
+          if (p.fuel <= 0) {
+            this.vfx?.spawnOilSmoke(p.x, p.y - 4, 0.95);
+            particles.splice(i, 1);
+            continue;
+          }
+        } else {
+          p.temp += (AMBIENT_TEMP - p.temp) * 0.028 * dt;
+        }
+      } else if (p.type === 'acid') {
+        p.temp += (AMBIENT_TEMP - p.temp) * 0.03 * dt;
+        if (p.temp >= 110) {
+          this.vfx?.spawnAcidBubbles(p.x, p.y, 1.1);
+          this.sound?.playSizzle(0.55, p.x, p.y);
+          particles.splice(i, 1);
+          continue;
+        }
+        if (Math.random() < 0.004) {
+          this.vfx?.spawnAcidBubbles(p.x, p.y - 3, 0.55);
+        }
       } else {
+        // Water
         p.temp += (AMBIENT_TEMP - p.temp) * 0.032 * dt;
-        // Real water boiling point: ONLY boils into steam once the drop itself reaches >= 100°C!
         if (p.temp >= 100) {
           this.vfx?.spawnSteam(p.x, p.y, 1.05);
           this.sound?.playSizzle(0.65, p.x, p.y);
@@ -413,7 +649,7 @@ export class WaterSystem {
       }
     }
 
-    // 8. Re-solidify cooled molten metal (< 960°C) back into solid hot metal ingots!
+    // 8A. Re-solidify cooled molten metal (< 960°C) back into solid hot metal ingots!
     this._solidifyCooldown = Math.max(0, this._solidifyCooldown - dt);
     if (this._solidifyCooldown <= 0 && particles.length > 0) {
       let coolIdx = -1;
@@ -424,63 +660,94 @@ export class WaterSystem {
         }
       }
       if (coolIdx !== -1) {
-        const seed = particles[coolIdx];
-        const cluster = [coolIdx];
-        const rSq = 32 * 32;
-        for (let i = 0; i < particles.length; i++) {
-          if (i === coolIdx) continue;
-          const o = particles[i];
-          if (o.type === 'moltenMetal' && o.temp < 1030) {
-            const dx = o.x - seed.x;
-            const dy = o.y - seed.y;
-            if (dx * dx + dy * dy <= rSq) {
-              cluster.push(i);
-              if (cluster.length >= 6) break;
-            }
-          }
+        this._solidifyCluster(coolIdx, 'moltenMetal', 1030, 860, bounds.floorY, (sx, sy, size, sTemp) =>
+          createMetalBlock(sx, sy, size, Math.round(size * 0.78), { temp: sTemp })
+        );
+        this._solidifyCooldown = 0.14;
+      }
+    }
+
+    // 8B. Solidify quenched/cooled magma (< 720°C) into solid Volcanic Basalt Rock!
+    this._magmaCoolCooldown = Math.max(0, this._magmaCoolCooldown - dt);
+    if (this._magmaCoolCooldown <= 0 && particles.length > 0) {
+      let coolIdx = -1;
+      for (let i = 0; i < particles.length; i++) {
+        if (particles[i].type === 'magma' && particles[i].temp < 720) {
+          coolIdx = i;
+          break;
         }
-        // Solidify cluster immediately (>=3 drops) or lone drop once it drops below 860°C
-        if (cluster.length >= 3 || seed.temp < 860) {
-          let sx = 0;
-          let sy = 0;
-          let svx = 0;
-          let svy = 0;
-          let sTemp = 0;
-          for (const idx of cluster) {
-            sx += particles[idx].x;
-            sy += particles[idx].y;
-            svx += particles[idx].vx;
-            svy += particles[idx].vy;
-            sTemp += particles[idx].temp;
-          }
-          sx /= cluster.length;
-          sy /= cluster.length;
-          svx /= cluster.length;
-          svy /= cluster.length;
-          sTemp /= cluster.length;
-
-          // Remove clustered drops in descending index order
-          cluster.sort((a, b) => b - a);
-          for (const idx of cluster) {
-            particles.splice(idx, 1);
-          }
-
-          const size = Math.min(44, Math.max(18, Math.round(13 + Math.sqrt(cluster.length) * 10)));
-          const ingot = createMetalBlock(sx, sy, size, Math.round(size * 0.78), { temp: sTemp });
-          Composite.add(this.engine.world, ingot);
-          stabilizePhaseSpawnedBody(
-            this.engine.world,
-            ingot,
-            { x: svx / FIXED_HZ, y: svy / FIXED_HZ },
-            24
-          );
-          this.evacuateParticlesFromBody(ingot, 2.0, bounds.floorY);
-          this.vfx?.spawnSteam(ingot.position.x, ingot.position.y, 0.55);
-          this.sound?.playMetalSolidify(ingot.position.x, ingot.position.y);
-          this._solidifyCooldown = 0.14;
+      }
+      if (coolIdx !== -1) {
+        const solidified = this._solidifyCluster(
+          coolIdx,
+          'magma',
+          800,
+          620,
+          bounds.floorY,
+          (sx, sy, size, sTemp) => createRockBlock(sx, sy, size, Math.round(size * 0.84), { temp: sTemp })
+        );
+        if (solidified) {
+          this._magmaCoolCooldown = 0.18;
         }
       }
     }
+  }
+
+  _solidifyCluster(seedIdx, targetType, neighborMaxTemp, loneTempThresh, floorY, factoryFn) {
+    const particles = this.particles;
+    const seed = particles[seedIdx];
+    const cluster = [seedIdx];
+    const rSq = 32 * 32;
+    for (let i = 0; i < particles.length; i++) {
+      if (i === seedIdx) continue;
+      const o = particles[i];
+      if (o.type === targetType && o.temp < neighborMaxTemp) {
+        const dx = o.x - seed.x;
+        const dy = o.y - seed.y;
+        if (dx * dx + dy * dy <= rSq) {
+          cluster.push(i);
+          if (cluster.length >= 6) break;
+        }
+      }
+    }
+    if (cluster.length < 3 && seed.temp >= loneTempThresh) return false;
+
+    let sx = 0;
+    let sy = 0;
+    let svx = 0;
+    let svy = 0;
+    let sTemp = 0;
+    for (const idx of cluster) {
+      sx += particles[idx].x;
+      sy += particles[idx].y;
+      svx += particles[idx].vx;
+      svy += particles[idx].vy;
+      sTemp += particles[idx].temp;
+    }
+    sx /= cluster.length;
+    sy /= cluster.length;
+    svx /= cluster.length;
+    svy /= cluster.length;
+    sTemp /= cluster.length;
+
+    cluster.sort((a, b) => b - a);
+    for (const idx of cluster) {
+      particles.splice(idx, 1);
+    }
+
+    const size = Math.min(44, Math.max(18, Math.round(13 + Math.sqrt(cluster.length) * 10)));
+    const solid = factoryFn(sx, sy, size, sTemp);
+    Composite.add(this.engine.world, solid);
+    stabilizePhaseSpawnedBody(
+      this.engine.world,
+      solid,
+      { x: svx / FIXED_HZ, y: svy / FIXED_HZ },
+      24
+    );
+    this.evacuateParticlesFromBody(solid, 2.0, floorY);
+    this.vfx?.spawnSteam(solid.position.x, solid.position.y, 0.65);
+    this.sound?.playMetalSolidify(solid.position.x, solid.position.y);
+    return true;
   }
 
   // Gently displace remaining fluid particles out of a newly solidified rigid body
@@ -525,12 +792,10 @@ export class WaterSystem {
 
       let sx = hit.nx * (hit.pen + 0.5);
       let sy = hit.ny * (hit.pen + 0.5);
-      // Never push fluid below the solid ground plane when floor is active; deflect upward instead
       if (limY !== null && p.y + sy > limY - p.r) {
         sy = bnd.min.y - p.r - 0.5 - p.y;
         sx = 0;
       } else {
-        // Check if horizontal push would tunnel into a static container wall; if so, lift above body instead!
         const candX = p.x + sx;
         const candY = p.y + sy;
         for (let si = 0; si < statics.length; si++) {
@@ -582,10 +847,11 @@ export class WaterSystem {
       solids.push(b);
     }
 
-    const contactCounts = new Map();
+    const contactInfo = new Map(); // body -> { hits, densSum }
     const toRemove = new Set();
+    const dissolvedBodies = [];
 
-    // Configurable world boundary collisions (leakproof analytical planes for active floor / ceiling / walls)
+    // Configurable world boundary collisions
     if (floorY !== null || ceilingY !== null || leftX !== null || rightX !== null) {
       for (let i = 0; i < n; i++) {
         const p = particles[i];
@@ -622,13 +888,17 @@ export class WaterSystem {
           sb.kind === 'wheel' ||
           (sb.kind === 'ragdollPart' && sb.partName === 'head'));
       const parts = body.parts.length > 1 ? body.parts.slice(1) : [body];
+      const acidProof = isAcidProofBody(sb);
+      const bodyArea = Math.max(900, body.area || (sb.w && sb.h ? sb.w * sb.h : 2400));
 
       const bvx = body.velocity.x * FIXED_HZ;
       const bvy = body.velocity.y * FIXED_HZ;
       let bodyHits = 0;
+      let densSum = 0;
       let sumDvX = 0;
       let sumDvY = 0;
       let sumDOmega = 0;
+      let dissolvedNow = false;
 
       for (let i = 0; i < n; i++) {
         if (toRemove.has(i)) continue;
@@ -666,7 +936,7 @@ export class WaterSystem {
 
         const { nx, ny, pen } = hit;
 
-        // Void / Drain block consumes touching water drops when filterMode allows
+        // Void / Drain block consumes touching fluid drops when filterMode allows
         if (sb.kind === 'void' && sb.filterMode !== 'bodies') {
           toRemove.add(i);
           sb.pulse = Math.max(sb.pulse || 0, 0.55);
@@ -702,8 +972,6 @@ export class WaterSystem {
         const limitY = floorY !== null ? floorY - r : Infinity;
         const pinchedAgainstFloor = floorY !== null && ny > 0.35 && p.y + ny * pen > limitY + 0.5;
         if (pinchedAgainstFloor) {
-          // Particle is squeezed between body underside & solid floor:
-          // slide horizontally out from under the block instead of hydraulic-jacking the block skyward!
           const side = p.x >= body.position.x ? 1 : -1;
           const slide = Math.min(9, pen * 0.9 + 1.5);
           p.x += side * slide;
@@ -713,7 +981,6 @@ export class WaterSystem {
         } else {
           p.x += nx * pen;
           p.y += ny * pen;
-          // Prevent deep penetration corrections from turning into supersonic SPH bullets!
           if (pen > 2.2) {
             const dampShift = (pen - 2.2) * 0.88;
             p.px += nx * dampShift;
@@ -721,15 +988,53 @@ export class WaterSystem {
           }
         }
 
-        // Conserved thermal exchange between fluid particle (with real p.temp!) and local solid cell!
-        const isMolten = p.type === 'moltenMetal';
-        const dropThermalMass = isMolten ? 0.65 : 0.24;
+        const prop = FLUID_TYPES[p.type] || FLUID_TYPES.water;
+        const dropThermalMass = prop.cap;
         const cellTemp = getBodyTempAtWorld(body, p.x, p.y);
         const cellMass = sb.tCellThermalMass || sb.thermalMass || 3.0;
         const dT = cellTemp - p.temp;
 
-        if (!isMolten && sb.burning && p.temp < 95) {
-          // Liquid water cools & extinguishes burning wood cell while heating up toward boiling!
+        // Acid Corrosion Chemistry (Glass, Prisms, Mirrors & Static Stone Walls are acid-proof!)
+        if (p.type === 'acid' && !acidProof && !dissolvedNow) {
+          const matSpeed =
+            sb.material === 'ice'
+              ? 0.048
+              : sb.material === 'wood' || sb.kind === 'ragdollPart' || sb.kind === 'domino'
+              ? 0.036
+              : sb.material === 'stone'
+              ? 0.018
+              : 0.022;
+          const sizeScale = Math.min(1.4, Math.max(0.32, Math.sqrt(2400 / bodyArea)));
+          sb.acidCorrosion = (sb.acidCorrosion || 0) + matSpeed * sizeScale * dt * 2.6;
+          if (sb.destructible && Number.isFinite(sb.maxHp) && sb.hp > 1) {
+            sb.hp = Math.max(1, sb.hp - sb.maxHp * matSpeed * sizeScale * dt * 1.4);
+          }
+          p.acidPotency = (p.acidPotency ?? 1.0) - 0.075 * dt;
+          if (Math.random() < 0.07) {
+            this.vfx?.spawnAcidBubbles(p.x, p.y - 3, 0.85);
+          }
+          if (Math.random() < 0.02) {
+            this.sound?.playSizzle(0.42, p.x, p.y);
+          }
+          if (sb.acidCorrosion >= 1.0) {
+            dissolvedNow = true;
+            dissolvedBodies.push(body);
+          }
+          if (p.acidPotency <= 0) {
+            this.vfx?.spawnAcidBubbles(p.x, p.y, 1.0);
+            toRemove.add(i);
+            continue;
+          }
+        }
+
+        // Oil ignition from burning or superheated solid bodies
+        if (p.type === 'oil' && !p.burning && (sb.burning || cellTemp >= 220)) {
+          p.temp = Math.max(p.temp, 220);
+          p.burning = true;
+        }
+
+        // Conserved thermal exchange between fluid particle and local solid cell!
+        if (p.type === 'water' && sb.burning && p.temp < 95) {
           const Q = Math.min(dropThermalMass * (100 - p.temp), Math.max(12, cellMass * 45));
           p.temp += Q / dropThermalMass;
           addHeatAtWorld(body, p.x, p.y, -Q);
@@ -741,23 +1046,24 @@ export class WaterSystem {
             this.sound?.playSizzle(0.75, p.x, p.y);
           }
         } else if (Math.abs(dT) > 0.4) {
-          const kTouch = isMolten ? 0.55 : 0.32;
+          const isHotFluid = p.type === 'moltenMetal' || p.type === 'magma' || p.burning;
+          const kTouch = isHotFluid ? 0.56 : 0.32;
           const maxQ = Math.abs(dT) * Math.min(dropThermalMass, cellMass) * 0.42;
           const Q = Math.sign(dT) * Math.min(maxQ, Math.abs(dT) * kTouch * dt * 8.5);
           p.temp += Q / dropThermalMass;
           addHeatAtWorld(body, p.x, p.y, -Q);
 
-          // Water boils ONLY once this drop reaches 100°C, absorbing finite latent heat of vaporization!
-          if (!isMolten && p.temp >= 100) {
-            const latentQ = 34; // Finite realistic latent heat per drop (1 drop barely cools a huge iron block!)
+          // Water boils ONLY once this drop reaches 100°C!
+          if (p.type === 'water' && p.temp >= 100) {
+            const latentQ = 34;
             addHeatAtWorld(body, p.x, p.y, -latentQ);
             this.vfx?.spawnSteam(p.x, p.y, 1.15);
             this.sound?.playSizzle(0.72, p.x, p.y);
             toRemove.add(i);
             continue;
           }
-          // Sizzle when molten metal contacts ice!
-          if (isMolten && sb.kind === 'ice' && Math.random() < 0.16) {
+          // Sizzle when molten metal or magma contacts ice!
+          if ((p.type === 'moltenMetal' || p.type === 'magma') && (sb.kind === 'ice' || sb.polyMaterial === 'ice') && Math.random() < 0.16) {
             this.vfx?.spawnSteam(p.x, p.y, 1.25);
             this.sound?.playSizzle(0.85, p.x, p.y);
           }
@@ -765,21 +1071,20 @@ export class WaterSystem {
 
         if (!body.isStatic) {
           bodyHits++;
+          densSum += prop.density;
 
           const pvx = (p.x - p.px) / dt;
           const pvy = (p.y - p.py) / dt;
           const relVn = (pvx - bvx) * nx + (pvy - bvy) * ny;
 
-          const waterMass = 0.09;
+          const fluidMass = 0.09 * prop.density;
           const invBodyMass = Math.min(0.42, body.inverseMass || 0);
           const graceScale = sb.spawnGraceSteps > 0 ? 0.12 : 1.0;
           const clampedApproach = Math.min(280, Math.max(0, -relVn));
-          // Floor-pinched drops must not jack the body upward; non-pinched penetration push stops ratcheting once moving away
           const penTerm = pinchedAgainstFloor ? 0 : Math.min(3.0, pen) * 0.16;
-          const impulseScalar = (clampedApproach * 0.015 + penTerm) * waterMass * graceScale;
+          const impulseScalar = (clampedApproach * 0.015 + penTerm) * fluidMass * graceScale;
           let impX = -nx * impulseScalar;
           let impY = -ny * impulseScalar;
-          // Prevent static penetration term from ratcheting a body beyond gentle buoyancy speed
           if (clampedApproach < 25) {
             if (impY < 0 && body.velocity.y < -0.9) impY = 0;
             if (Math.abs(impX) > 0 && Math.sign(impX) === Math.sign(body.velocity.x) && Math.abs(body.velocity.x) > 0.9) {
@@ -803,10 +1108,8 @@ export class WaterSystem {
         }
       }
 
-      // Apply accumulated fluid impulse ONCE per body with a strict per-tick velocity-delta cap
-      // (eliminates 40-drop additive railgun launches on submerged ice cubes & light blocks!)
-      if (!body.isStatic && bodyHits > 0) {
-        contactCounts.set(body, bodyHits);
+      if (!body.isStatic && bodyHits > 0 && !dissolvedNow) {
+        contactInfo.set(body, { hits: bodyHits, avgRelDens: densSum / bodyHits });
         const maxDv = sb.spawnGraceSteps > 0 ? 0.24 : 1.4;
         const dvMag = Math.hypot(sumDvX, sumDvY);
         if (dvMag > maxDv) {
@@ -828,7 +1131,24 @@ export class WaterSystem {
       }
     }
 
-    // Remove water particles consumed by Void / Drain blocks
+    // Remove dissolved rigid bodies safely (cleans up attached pins/bolts/wires via sim.removeBodySafely!)
+    if (dissolvedBodies.length > 0) {
+      for (let i = 0; i < dissolvedBodies.length; i++) {
+        const b = dissolvedBodies[i];
+        if (!b || b.sb?._removed) continue;
+        this.vfx?.spawnAcidBubbles(b.position.x, b.position.y, 1.5);
+        this.vfx?.spawnRing(b.position.x, b.position.y, '#84cc16', 36);
+        this.sound?.playSizzle(0.8, b.position.x, b.position.y);
+        if (this.onBodyDissolved) {
+          this.onBodyDissolved(b);
+        } else {
+          b.sb._removed = true;
+          Composite.remove(this.engine.world, b);
+        }
+      }
+    }
+
+    // Remove fluid particles consumed by Void / Drain / Boiling / Acid Neutralization
     if (toRemove.size > 0) {
       for (let i = n - 1; i >= 0; i--) {
         if (toRemove.has(i)) {
@@ -837,23 +1157,26 @@ export class WaterSystem {
       }
     }
 
-    // Archimedes buoyancy & water drag (scaled for 60Hz water step)
+    // Multi-fluid Archimedes buoyancy & drag (weighted by true surrounding fluid density!)
     const stepGrav = 0.001 * (1000 / FIXED_HZ) * (1000 / FIXED_HZ) * 2;
-    for (const [body, hits] of contactCounts.entries()) {
-      if (body.isStatic) continue;
-      const submerge = Math.min(1.0, hits / 8);
-      const densityRatio = WATER_REF_DENSITY / Math.max(0.0005, body.density);
-      const buoyFactor = submerge * Math.min(2.2, densityRatio * 0.94) * stepGrav;
+    for (const [body, info] of contactInfo.entries()) {
+      if (body.isStatic || body.sb?._removed) continue;
+      const submerge = Math.min(1.0, info.hits / 8);
+      const effFluidDensity = WATER_REF_DENSITY * info.avgRelDens;
+      const densityRatio = effFluidDensity / Math.max(0.0005, body.density);
+      const buoyFactor = submerge * Math.min(2.35, densityRatio * 0.94) * stepGrav;
+      const dragMul = Math.min(0.11, 0.036 * Math.max(0.85, info.avgRelDens));
 
       Body.setVelocity(body, {
-        x: (body.velocity.x - gx * buoyFactor) * (1 - 0.036 * submerge),
-        y: (body.velocity.y - gy * buoyFactor) * (1 - 0.036 * submerge),
+        x: (body.velocity.x - gx * buoyFactor) * (1 - dragMul * submerge),
+        y: (body.velocity.y - gy * buoyFactor) * (1 - dragMul * submerge),
       });
-      Body.setAngularVelocity(body, body.angularVelocity * (1 - 0.045 * submerge));
+      Body.setAngularVelocity(body, body.angularVelocity * (1 - 0.048 * submerge));
     }
   }
 
-  // Viewport-culled fluid renderer supporting Water, glowing Molten Metal, Thermography, and Voltage Map!
+  // Viewport-culled 5-fluid renderer supporting Water, Oil (with live fire!), Magma, Acid, Molten Metal,
+  // plus Thermography and Voltage Map overlays!
   draw(ctx, viewBounds = null, thermography = false, voltageView = false) {
     const particles = this.particles;
     const n = particles.length;
@@ -885,7 +1208,6 @@ export class WaterSystem {
     }
 
     if (thermography) {
-      // Per-drop temperature-accurate FLIR fluid rendering
       for (let i = 0; i < n; i++) {
         const p = particles[i];
         if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
@@ -902,66 +1224,178 @@ export class WaterSystem {
       return;
     }
 
+    let hasWater = false;
+    let hasOil = false;
+    let hasBurningOil = false;
+    let hasAcid = false;
+    let hasMagma = false;
     let hasMolten = false;
 
-    // Water Pass 1: Soft merged liquid envelope
-    ctx.fillStyle = 'rgba(14, 165, 233, 0.34)';
-    ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const p = particles[i];
-      if (p.type === 'moltenMetal') {
-        hasMolten = true;
-        continue;
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+      if (p.type === 'water') hasWater = true;
+      else if (p.type === 'oil') {
+        hasOil = true;
+        if (p.burning) hasBurningOil = true;
+      } else if (p.type === 'acid') hasAcid = true;
+      else if (p.type === 'magma') hasMagma = true;
+      else if (p.type === 'moltenMetal') hasMolten = true;
+    }
+
+    // 1. Water (3-pass translucent ocean cyan)
+    if (hasWater) {
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.34)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'water' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = p.r * 1.9;
+        ctx.moveTo(p.x + rad, p.y);
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
       }
-      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
-      const rad = p.r * 1.9;
-      ctx.moveTo(p.x + rad, p.y);
-      ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
-    }
-    ctx.fill();
+      ctx.fill();
 
-    // Water Pass 2: Rich translucent fluid body
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.72)';
-    ctx.beginPath();
-    for (let i = 0; i < n; i++) {
-      const p = particles[i];
-      if (p.type === 'moltenMetal') continue;
-      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
-      const rad = p.r * 1.2;
-      ctx.moveTo(p.x + rad, p.y);
-      ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
-    }
-    ctx.fill();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.72)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'water' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = p.r * 1.2;
+        ctx.moveTo(p.x + rad, p.y);
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      }
+      ctx.fill();
 
-    // Water Pass 3: Surface/splash highlights
-    ctx.fillStyle = 'rgba(224, 242, 254, 0.52)';
-    ctx.beginPath();
-    for (let i = 0; i < n; i++) {
-      const p = particles[i];
-      if (p.type === 'moltenMetal') continue;
-      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
-      const spdSq = p.vx * p.vx + p.vy * p.vy;
-      if (spdSq > 22000 || p.rho < 1.35) {
-        const rad = p.r * 0.52;
+      ctx.fillStyle = 'rgba(224, 242, 254, 0.52)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'water' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const spdSq = p.vx * p.vx + p.vy * p.vy;
+        if (spdSq > 22000 || p.rho < 1.35) {
+          const rad = p.r * 0.52;
+          const hx = p.x - p.r * 0.25;
+          const hy = p.y - p.r * 0.28;
+          ctx.moveTo(hx + rad, hy);
+          ctx.arc(hx, hy, rad, 0, Math.PI * 2);
+        }
+      }
+      ctx.fill();
+    }
+
+    // 2. Oil (3-pass glossy golden-amber petroleum + blazing fire overlay when burning!)
+    if (hasOil) {
+      ctx.fillStyle = 'rgba(120, 53, 15, 0.42)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'oil' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = p.r * 1.85;
+        ctx.moveTo(p.x + rad, p.y);
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      }
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(180, 118, 22, 0.84)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'oil' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = p.r * 1.2;
+        ctx.moveTo(p.x + rad, p.y);
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      }
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(254, 240, 138, 0.48)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'oil' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = p.r * 0.48;
         const hx = p.x - p.r * 0.25;
         const hy = p.y - p.r * 0.28;
         ctx.moveTo(hx + rad, hy);
         ctx.arc(hx, hy, rad, 0, Math.PI * 2);
       }
-    }
-    ctx.fill();
+      ctx.fill();
 
-    // Molten Metal 3-pass incandescent liquid renderer!
-    if (hasMolten) {
-      // Outer orange-red radiant glow
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.fillStyle = 'rgba(249, 115, 22, 0.34)';
+      if (hasBurningOil) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.fillStyle = 'rgba(249, 115, 22, 0.56)';
+        ctx.beginPath();
+        for (let i = 0; i < n; i++) {
+          const p = particles[i];
+          if (p.type !== 'oil' || !p.burning || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+          const rad = p.r * 2.15;
+          ctx.moveTo(p.x + rad, p.y - 2);
+          ctx.arc(p.x, p.y - 2, rad, 0, Math.PI * 2);
+        }
+        ctx.fill();
+
+        ctx.fillStyle = 'rgba(254, 240, 138, 0.85)';
+        ctx.beginPath();
+        for (let i = 0; i < n; i++) {
+          const p = particles[i];
+          if (p.type !== 'oil' || !p.burning || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+          const rad = p.r * 0.95;
+          ctx.moveTo(p.x + rad, p.y - 2);
+          ctx.arc(p.x, p.y - 2, rad, 0, Math.PI * 2);
+        }
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // 3. Acid (3-pass vivid corrosive neon-lime with fizzy bubbles)
+    if (hasAcid) {
+      ctx.fillStyle = 'rgba(77, 124, 15, 0.40)';
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const p = particles[i];
-        if (p.type !== 'moltenMetal') continue;
-        if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        if (p.type !== 'acid' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = p.r * 1.9;
+        ctx.moveTo(p.x + rad, p.y);
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      }
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(132, 204, 22, 0.84)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'acid' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = p.r * 1.22;
+        ctx.moveTo(p.x + rad, p.y);
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      }
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(217, 249, 157, 0.78)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'acid' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = p.r * 0.5;
+        const hx = p.x - p.r * 0.22;
+        const hy = p.y - p.r * 0.26;
+        ctx.moveTo(hx + rad, hy);
+        ctx.arc(hx, hy, rad, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+
+    // 4. Magma (3-pass viscous volcanic lava with temperature-mapped crust & radiant core)
+    if (hasMagma) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = 'rgba(220, 38, 38, 0.36)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'magma' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
         const rad = p.r * 2.1;
         ctx.moveTo(p.x + rad, p.y);
         ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
@@ -969,11 +1403,50 @@ export class WaterSystem {
       ctx.fill();
       ctx.restore();
 
-      // Dense molten body (color shifts smoothly with temperature 950°C..1400°C!)
       for (let i = 0; i < n; i++) {
         const p = particles[i];
-        if (p.type !== 'moltenMetal') continue;
-        if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        if (p.type !== 'magma' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const h = Math.max(0, Math.min(1, (p.temp - 650) / 600));
+        const rC = Math.round(145 + h * 110);
+        const gC = Math.round(28 + h * 112);
+        const bC = Math.round(Math.max(0, h - 0.65) * 90);
+        ctx.fillStyle = `rgb(${rC}, ${gC}, ${bC})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r * 1.28, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.72)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'magma' || p.temp < 1020 || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = p.r * 0.55;
+        ctx.moveTo(p.x + rad, p.y);
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+
+    // 5. Molten Metal (3-pass incandescent liquid steel)
+    if (hasMolten) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = 'rgba(249, 115, 22, 0.34)';
+      ctx.beginPath();
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'moltenMetal' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = p.r * 2.1;
+        ctx.moveTo(p.x + rad, p.y);
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.restore();
+
+      for (let i = 0; i < n; i++) {
+        const p = particles[i];
+        if (p.type !== 'moltenMetal' || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
         const h = Math.max(0, Math.min(1, (p.temp - 900) / 500));
         const g = Math.round(70 + h * 170);
         const b = Math.round(Math.max(0, h - 0.55) * 320);
@@ -983,13 +1456,11 @@ export class WaterSystem {
         ctx.fill();
       }
 
-      // White-hot molten core glint on hottest drops (>1220°C)
       ctx.fillStyle = 'rgba(255, 252, 220, 0.78)';
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const p = particles[i];
-        if (p.type !== 'moltenMetal' || p.temp < 1200) continue;
-        if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        if (p.type !== 'moltenMetal' || p.temp < 1200 || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
         const rad = p.r * 0.58;
         ctx.moveTo(p.x + rad, p.y);
         ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
@@ -997,10 +1468,10 @@ export class WaterSystem {
       ctx.fill();
     }
 
-    // Electrified fluid shimmer pass (visualizes live leakage current in water pools!)
+    // 6. Electrified conductive fluid shimmer pass (visualizes live current in Water / Acid / Magma / Molten Metal — never Oil!)
     ctx.fillStyle = 'rgba(186, 230, 253, 0.72)';
     ctx.beginPath();
-    let hasElecWater = false;
+    let hasElecFluid = false;
     for (let i = 0; i < n; i++) {
       const p = particles[i];
       if (!(p.voltage >= 6)) continue;
@@ -1008,9 +1479,9 @@ export class WaterSystem {
       const rad = p.r * 0.55;
       ctx.moveTo(p.x + rad, p.y);
       ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
-      hasElecWater = true;
+      hasElecFluid = true;
     }
-    if (hasElecWater) ctx.fill();
+    if (hasElecFluid) ctx.fill();
 
     ctx.restore();
   }

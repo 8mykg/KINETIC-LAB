@@ -215,6 +215,7 @@ const MATERIAL_THERMAL = {
 const DEFAULT_DENSITY_TABLE = {
   wood: 0.0014,
   metal: 0.0045,
+  rock: 0.0034,
   glass: 0.0016,
   ice: 0.0011,
   domino: 0.0016,
@@ -527,6 +528,7 @@ export function setBodyLayerMask(body, mask) {
 const DEFAULT_DENSITY_BY_KIND = {
   wood: 0.0018,
   metal: 0.0055,
+  rock: 0.0034,
   glass: 0.0022,
   ice: 0.0012,
   domino: 0.0022,
@@ -914,6 +916,34 @@ export function restoreCollisionPairIfUnpinned(world, bodyA, bodyB) {
   }
   bodyA.collisionFilter.sbIgnore?.delete(bodyB.sb.id);
   bodyB.collisionFilter.sbIgnore?.delete(bodyA.sb.id);
+}
+
+export function createRockBlock(x, y, w = 36, h = 30, opts = {}) {
+  const cw = Math.max(14, w);
+  const ch = Math.max(14, h);
+  const body = Bodies.rectangle(x, y, cw, ch, {
+    density: opts.density ?? 0.0034,
+    friction: opts.friction ?? 0.82,
+    restitution: opts.restitution ?? 0.08,
+    angle: opts.angle || 0,
+    isStatic: false,
+  });
+  const areaHp = Math.max(85, Math.min(340, cw * ch * 0.06));
+  tagBody(body, {
+    kind: 'rock',
+    label: '火山岩 (玄武岩)',
+    material: 'stone',
+    w: cw,
+    h: ch,
+    destructible: opts.destructible ?? true,
+    maxHp: areaHp,
+    temp: opts.temp ?? 420,
+    color: '#334155',
+    accent: '#64748b',
+    ...opts.meta,
+  });
+  if (opts.isStatic) setBodyStaticSafe(body, true);
+  return body;
 }
 
 export function createWoodBox(x, y, w = 52, h = 52, opts = {}) {
@@ -3364,6 +3394,9 @@ export function duplicateBody(world, body, dx = 32, dy = -32) {
   switch (sb.kind) {
     case 'wood':
       created = createWoodBox(x, y, sb.w, sb.h, commonOpts);
+      break;
+    case 'rock':
+      created = createRockBlock(x, y, sb.w, sb.h, { ...commonOpts, temp: sb.temp });
       break;
     case 'ice':
       created = createIceBlock(x, y, sb.w, sb.h, { ...commonOpts, temp: sb.temp });

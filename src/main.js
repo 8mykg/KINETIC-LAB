@@ -104,7 +104,7 @@ const TOOLS = [
   { id: 'ball', cat: 'materials', name: '弾性ボール', hint: 'ドラッグで半径指定 / 高反発の弾性球' },
   { id: 'metalBall', cat: 'materials', name: '鉄球', hint: 'ドラッグで半径指定 / 破壊力の高い重量球（水に沈む）' },
   { id: 'wall', cat: 'materials', name: '固定壁', hint: 'ドラッグで任意の長さ・角度の固定スロープや水槽壁を作図' },
-  { id: 'water', cat: 'materials', name: '水', hint: 'ドラッグで水を注ぐ（容器に溜まり、木箱は浮き、歯車を水車のように回す）' },
+  { id: 'water', cat: 'materials', name: '液体', hint: 'ドラッグで液体を注ぐ（水 / 油［軽くて可燃］ / マグマ［重く冷却で火山岩］ / 酸［ガラス以外を腐食］）' },
   { id: 'ice', cat: 'materials', name: '氷ブロック', hint: 'ドラッグで自由サイズ作図（超低摩擦・水に浮く・温めると水に融解）' },
   { id: 'polygon', cat: 'materials', name: '多角形', hint: 'フリーハンド一筆書き or 頂点クリックで凹型・星型・ボウル等の任意形状を切り出し' },
 
@@ -358,7 +358,8 @@ class KineticLabApp {
       metalBallRestitution: 0.22,
       metalBallTemp: 20,
       glassOrient: 'vertical',
-      // Water (unified 6px particle size)
+      // Fluids (water / oil / magma / acid, unified 6px particle size)
+      fluidType: 'water', // 'water' | 'oil' | 'magma' | 'acid'
       waterRate: 4,
       waterRadius: 6,
       // Constraints & Gizmos
@@ -1399,7 +1400,7 @@ class KineticLabApp {
       }
     });
 
-    // Clear water only
+    // Clear all fluid particles (water / oil / magma / acid / molten metal)
     document.getElementById('btn-clear-water').addEventListener('click', () => {
       this.sound.unlock();
       this.sound.playClick();
@@ -1408,7 +1409,7 @@ class KineticLabApp {
         this.pushUndoCheckpoint();
         this.water.clear();
       }
-      this.showToast(removed > 0 ? `水粒子を全消去しました（${removed}粒）` : '消去する水はありません');
+      this.showToast(removed > 0 ? `液体粒子を全消去しました（${removed}粒）` : '消去する液体はありません');
     });
 
     // Clear all
@@ -2057,6 +2058,17 @@ class KineticLabApp {
       });
     } else if (t === 'water') {
       addChips(
+        '液体',
+        [
+          { val: 'water', label: '水' },
+          { val: 'oil', label: '油 (可燃)' },
+          { val: 'magma', label: 'マグマ' },
+          { val: 'acid', label: '酸 (腐食)' },
+        ],
+        this.toolOpts.fluidType,
+        (v) => (this.toolOpts.fluidType = v)
+      );
+      addChips(
         '放出量',
         [
           { val: 2, label: '細流' },
@@ -2335,7 +2347,7 @@ class KineticLabApp {
         '消去対象',
         [
           { val: 'all', label: 'すべて' },
-          { val: 'water', label: '水のみ（排水口）' },
+          { val: 'water', label: '液体のみ（排水口）' },
           { val: 'bodies', label: '物体のみ' },
         ],
         this.toolOpts.voidFilterMode,
@@ -2345,7 +2357,10 @@ class KineticLabApp {
       addChips(
         '射出対象',
         [
-          { val: 'water', label: '水 (H2O)' },
+          { val: 'water', label: '水' },
+          { val: 'oil', label: '油' },
+          { val: 'magma', label: 'マグマ' },
+          { val: 'acid', label: '酸' },
           { val: 'ball', label: 'ボール' },
           { val: 'wood', label: '木箱' },
           { val: 'ice', label: '氷' },
@@ -2357,11 +2372,11 @@ class KineticLabApp {
         this.toolOpts.spawnerType,
         (v) => (this.toolOpts.spawnerType = v)
       );
-      // Launch speed slider is shared across ALL spawner types (water AND rigid bodies!)
+      // Launch speed slider is shared across ALL spawner types (fluids AND rigid bodies!)
       addRange('勢い', 0, 950, 25, this.toolOpts.spawnerLaunchSpeed, (v) => `${v}`, (v) => {
         this.toolOpts.spawnerLaunchSpeed = v;
       });
-      if (this.toolOpts.spawnerType === 'water') {
+      if (['water', 'oil', 'magma', 'acid'].includes(this.toolOpts.spawnerType)) {
         addRange('量', 1, 12, 1, this.toolOpts.spawnerWaterAmount, (v) => `${v}粒`, (v) => {
           this.toolOpts.spawnerWaterAmount = v;
         });
@@ -4175,7 +4190,7 @@ class KineticLabApp {
       sel.className = 'insp-select';
       for (const [k, label] of [
         ['all', 'すべて'],
-        ['water', '水のみ（排水口）'],
+        ['water', '液体のみ（排水口）'],
         ['bodies', '物体のみ'],
       ]) {
         const o = document.createElement('option');
@@ -4246,6 +4261,9 @@ class KineticLabApp {
       sel.className = 'insp-select';
       for (const [k, label] of [
         ['water', '水 (H2O)'],
+        ['oil', '油 (可燃)'],
+        ['magma', 'マグマ'],
+        ['acid', '酸 (腐食)'],
         ['ball', '弾性ボール'],
         ['wood', '木ブロック'],
         ['ice', '氷ブロック'],
@@ -4261,12 +4279,14 @@ class KineticLabApp {
       }
       sel.value = sb.spawnType;
       sel.addEventListener('change', () => {
-        const prev = sb.spawnType;
+        const isFluidType = (v) => v === 'water' || v === 'oil' || v === 'magma' || v === 'acid';
+        const prevFluid = isFluidType(sb.spawnType);
+        const nextFluid = isFluidType(sel.value);
         sb.spawnType = sel.value;
-        if (sel.value === 'water' && prev !== 'water') {
+        if (nextFluid && !prevFluid) {
           sb.interval = 0.12;
           sb.timer = 0.05;
-        } else if (sel.value !== 'water' && prev === 'water') {
+        } else if (!nextFluid && prevFluid) {
           sb.interval = 1.4;
           sb.timer = 0.4;
         }
@@ -4288,9 +4308,9 @@ class KineticLabApp {
         }
       );
 
-      if (sb.spawnType === 'water') {
+      if (['water', 'oil', 'magma', 'acid'].includes(sb.spawnType)) {
         addRangeRow(
-          '水の量（1回）',
+          '液体の量（1回）',
           1,
           12,
           1,
@@ -7017,7 +7037,9 @@ class KineticLabApp {
     if (tool === 'water') {
       this.pushUndoCheckpoint();
       const spread = 12 + this.toolOpts.waterRate * 2;
-      this.water.spawnStream(pt.x, pt.y, this.toolOpts.waterRate, spread, 0, 50, this.toolOpts.waterRadius);
+      this.water.spawnStream(pt.x, pt.y, this.toolOpts.waterRate, spread, 0, 50, this.toolOpts.waterRadius, {
+        type: this.toolOpts.fluidType,
+      });
       this.waterPourAccum = 0;
       return;
     }
@@ -7684,8 +7706,8 @@ class KineticLabApp {
     if (tool === 'spawner') {
       this.pushUndoCheckpoint();
       const dir = dist > 10 ? angle : Math.PI / 2;
-      const isWater = this.toolOpts.spawnerType === 'water';
-      const interval = isWater ? this.toolOpts.spawnerWaterInterval : this.toolOpts.spawnerInterval;
+      const isFluid = ['water', 'oil', 'magma', 'acid'].includes(this.toolOpts.spawnerType);
+      const interval = isFluid ? this.toolOpts.spawnerWaterInterval : this.toolOpts.spawnerInterval;
       const host = this.mountHostBody && !this.mountHostBody.sb?._removed ? this.mountHostBody : null;
       const created = createSpawner(start.x, start.y, this.toolOpts.spawnerType, interval, dir, {
         isStatic: !host,
@@ -7978,7 +8000,8 @@ class KineticLabApp {
           spread,
           0,
           60,
-          this.toolOpts.waterRadius
+          this.toolOpts.waterRadius,
+          { type: this.toolOpts.fluidType }
         );
       }
     }
@@ -8118,6 +8141,7 @@ class KineticLabApp {
       noCollideUnlinkPreview: Boolean(
         noCollideValidEnd && hasCustomNoCollidePair(this.dragStartBody, noCollideValidEnd)
       ),
+      fluidType: this.toolOpts.fluidType,
       waterSpread: 12 + this.toolOpts.waterRate * 2,
       grabConstraint: this.grabConstraint,
       hoveredBody: this.hoveredBody,

@@ -395,6 +395,47 @@ export class VFXSystem {
     }
   }
 
+  spawnAcidBubbles(x, y, intensity = 1.0) {
+    if (this.fxLevel === 'minimal') return;
+    if (this.fxLevel === 'low' && Math.random() > 0.4) return;
+    const n = this.fxLevel === 'low' ? 1 : intensity > 1.25 ? 3 : 2;
+    for (let i = 0; i < n; i++) {
+      this._pushParticle({
+        x: x + (Math.random() - 0.5) * 14,
+        y: y + (Math.random() - 0.5) * 10,
+        vx: (Math.random() - 0.5) * 44,
+        vy: -42 - Math.random() * 68,
+        size: (3.2 + Math.random() * 5.0) * Math.min(1.3, 0.7 + intensity * 0.3),
+        color: Math.random() > 0.38 ? '#a3e635' : '#d9f99d',
+        life: 0.24 + Math.random() * 0.28,
+        maxLife: 0.52,
+        gravity: -65,
+        drag: 0.94,
+        shape: Math.random() > 0.45 ? 'circle' : 'smoke',
+        glow: true,
+      });
+    }
+  }
+
+  spawnOilSmoke(x, y, intensity = 1.0) {
+    if (this.fxLevel === 'minimal') return;
+    if (this.fxLevel === 'low' && Math.random() > 0.35) return;
+    this._pushParticle({
+      x: x + (Math.random() - 0.5) * 12,
+      y: y - 4,
+      vx: (Math.random() - 0.5) * 32,
+      vy: -55 - Math.random() * 55,
+      size: (7 + Math.random() * 8) * Math.min(1.3, 0.7 + intensity * 0.3),
+      color: Math.random() > 0.4 ? '#1e293b' : '#334155',
+      life: 0.38 + Math.random() * 0.36,
+      maxLife: 0.74,
+      gravity: -72,
+      drag: 0.94,
+      shape: 'smoke',
+      glow: false,
+    });
+  }
+
   spawnThermalJet(x, y, dirX, dirY, mode = 'burner', power = 1.0) {
     if (this.fxLevel === 'minimal') return;
     if (this.fxLevel === 'low' && Math.random() > 0.35) return;

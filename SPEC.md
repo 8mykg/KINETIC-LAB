@@ -12,7 +12,7 @@
 
 | ファイルパス | 担当領域・役割 |
 | :--- | :--- |
-| `index.html` | アプリケーション DOM 骨格（トップバー［重力・風/空気抵抗・空間枠 `#btn-bounds`・背景/地面テーマ `#btn-theme`＆ポップオーバー `#theme-popover`・スナップ間隔切替 `#btn-snap-size`・マルチ可視化 `#btn-thermo`・演出品質切替 `#btn-vfx` 含む］、カメラ追従ピル `#follow-pill`、Undo/Redo ＆ JSON 保存/読込ボタン、FPS/物体数 HUD、右インスペクタ、下部お気に入り＆6カテゴリツールバー［操作・接続 / 素材（フリーハンド/CAD多角形含む） / 爆薬 / エネルギー・場 / ギミック / 電気・回路］、左下ライブ操縦キー HUD、右下ショートカット一覧）および ES Modules `importmap`（現在 `?v=34` キャッシュバスター管理）。 |
+| `index.html` | アプリケーション DOM 骨格（トップバー［重力・風/空気抵抗・空間枠 `#btn-bounds`・背景/地面テーマ `#btn-theme`＆ポップオーバー `#theme-popover`・スナップ間隔切替 `#btn-snap-size`・マルチ可視化 `#btn-thermo`・演出品質切替 `#btn-vfx` 含む］、カメラ追従ピル `#follow-pill`、Undo/Redo ＆ JSON 保存/読込ボタン、FPS/物体数 HUD、右インスペクタ、下部お気に入り＆6カテゴリツールバー［操作・接続 / 素材（フリーハンド/CAD多角形含む） / 爆薬 / エネルギー・場 / ギミック / 電気・回路］、左下ライブ操縦キー HUD、右下ショートカット一覧）および ES Modules `importmap`（現在 `?v=35` キャッシュバスター管理）。 |
 | `style.css` | ダークラボ / CAD 風グラスモーフィズム UI スタイル。`.bottom-stack`（`width: max-content` と左右 HUD 非干渉 `max-width`）によるボトムドック自動整列、インスペクタ、サーモ切替、キー録音ボタン、JSON ドロップオーバーレイ（`body.json-dragover`）等のレイアウト定義。 |
 | `vendor/matter.min.js` | Matter.js `0.20.0` 本体（`window.Matter` としてグローバル公開）。 |
 | `src/main.js` | アプリ全体の統括コントローラ（`KineticLabApp`）。`requestAnimationFrame` ループと 120Hz 固定ステップアキュムレータ管理、マウス／ホイール／キーボード入力（張り付きゼロのドラッグ制御）、風・空気抵抗ポップオーバー（プリセット6種・風速・風向・乱流・空気抵抗・風線表示）、**可変グリッドスナップ (`gridStep: 5..100px`, `localStorage` 保存, `#snap-popover` ＆ `_snapSizeToGrid`)**、演出品質切替（`normal / low / minimal`）、Undo/Redo・全選択・シーン JSON 保存／読込／ドラッグ＆ドロップ、地面基準グリッドスナップ、キャンバス上マウス回転ハンドル、**描画順 Z-Order (`zIndex` 最背/-1/Z:0/+1/最前 & Z順ヒットテスト & 空洞ファン中心選択フォールバック)**、**全スライダー連動の数値直接入力欄 (`_bindRangeWithNumberInput`)**、**個別干渉回避リンクツール (`noCollide`)**、**爆破 / 長押し引力・斥力カーソルフォースフィールド (`boomMode: 'blast' | 'attract' | 'repel'`)**、モーター速度拡張 (`-60..+60 rad/s`・**一発 `0` リセットボタン**)＆トルク (`0.1x..5.0x`)・**ブレーキ強度個別設定 (`separateBrakeTorque`, `brakeTorque: 0.1x..5.0x`)**、**駆動車両の大型化（既定 `1.5x`・`0.8x..2.5x` 調整）＆非走行（フリー車輪）モード (`carDriveMode: 'none'`)**、歯車の初期フリー軸 (`0`)＆中心固定切替（`軸ピン / 発電機付 / ボルト / 固定なし`）、軸ピン電動モーター、発電機の歯車中心自動スナップ、導線の軸ピン端子ぴったりスナップ (`_findWirePinTarget`, `port: 'pin'`)、6カテゴリツール（`操作・接続 / 素材 / 爆薬 / エネルギー・場 / ギミック / 電気・回路`）、範囲選択、お気に入り、事前設定バー、インスペクタ、ワンクリックキー録音、ライブ操縦 HUD 更新を担当。 |
@@ -21,12 +21,12 @@
 | `src/electric.js` | 電気・回路シミュレーションエンジン（`ElectricSystem`）。非物理垂れ下がり導線（`wires`）管理＆曲線ヒットテスト（リレー `IN/OUT`・軸ピン `port: 'pin'`・**発電機の真ん中 `(0,0)` スナップ**）、120Hz サブステップごとのトグル＆キー専用スイッチ単押しキー捕捉＆電動ピストン（`pistonRod`）精密直動駆動、固定 60Hz（120Hz の2回に1回）の決定論的 2 パス回路ソルバ（Pass 1 外部電源＆発電機・Pass 2 蓄電池充放電分離・回路アイランド別消費負荷算出・負荷比例の蓄電池放電消費＆発電機レンツ電磁ブレーキ抵抗・絶縁軸ピン端子 `port === 'pin'` → `sb.axleVoltage` 給電・本体直通電 `24V+` 金属/歯車過電流発熱・**`30V+` 高電圧空気絶縁破壊アーク放電 (`_stepArcDischarges` / `activeArcs`：空中導通・両端局所アーク加熱/溶接・経路上着火・水面落雷)**・感圧/キー専用スイッチ・方向性 `IN->OUT` リレー・32px 粗グリッド水/溶融金属導電・間引き付き帯電衝突スパーク・電気起爆・LED/電熱コイル `tGrid` ジュール発熱・電磁石力適用）を担当。 |
 | `src/wind.js` | 風・空気抵抗・電動ファン物理エンジン（`WindSystem`）。環境風（風速・風向・滑らかな三角関数乱流）および送風機（`fan`: 風力上限 `4000`・ダクト幅 `sb.h === sb.fanWidth` 1:1 連動・既定の片面送風と `fanOpenBack: true` 時の前面100%＋ダクト内貫通加速＋背面50%吸引の双方向気流モデル・送風/吸引切替・ボルト取付動的ファンへの反作用推力）による風速場を定義し、120Hz の2回に1回（固定 60Hz）で剛体の面積・傾きに応じた **法線抗力＆薄翼揚力**（グライダー・パラシュート挙動）、歯車4点リムサンプリングによる **風力発電トルク**、SPH 流体粒子・VFX 炎/煙パーティクルへの風流しを計算。固定長プール（72本・ゼロ GC）の風線ストリーム描画を担当。 |
 | `src/simulation.js` | 120Hz 固定タイムステップ物理拡張エンジン（`SandboxSimulation`）。衝突開始／継続イベント処理、`sb.electricControlled`＆`motorTorque` 対応のモーター軸／ブレーキ（絶縁軸ピン `sb.axleVoltage` 優先対応・`-60..+60 rad/s`・`0.1x..5.0x` 慣性負荷連動トルク）・長押しカーソルフォースフィールド（`applyCursorForceField`: 剛体＆SPH水の引力/斥力）・コンベア・スラスター・バーナー／冷却器・スポナー・重力特異点・**再帰2D光学レイトレースレーザー（`_traceLaserEmitter`: 鏡面反射・ハーフミラー50/50分岐・プリズム/ガラス/氷でのスネルの法則屈折＆全反射・白色レーザー7色虹分光・複合凹ガラス多角形内部シーム透過・光センサー受光/色フィルタ検知・低出力 `0.2x` 安全信号光対応）**、爆発・連鎖起爆、物体内 2D 熱拡散・非接触熱輻射＆上昇対流・燃焼・融解、破断制約チェック、および `electric.stepFrom120Hz()` / `water.stepFrom120Hz()` / `wind.stepFrom120Hz()` 呼び出しを担当。 |
-| `src/water.js` | ゼロアロケーション 2D SPH 粒子流体エンジン（`WaterSystem`）。水（`water`）と溶融金属（`moltenMetal`）の2流体および粒子ごとの個別温度 `p.temp`・帯電電圧 `p.voltage` を統合管理。 |
+| `src/water.js` | ゼロアロケーション 2D 多相 SPH 粒子流体エンジン（`WaterSystem`）。**5種の物理流体（`water` 水・`oil` 軽質可燃絶縁油・`magma` 高粘性高温マグマ・`acid` 強腐食電解質酸・`moltenMetal` 溶融金属）**の密度差による自動層分離（質量重み DDR＋非混和浮力交換）、油着火炎上＆連鎖延焼、マグマ水冷による火山岩（`rock`）凝固、酸のガラス/固定壁/光学品以外の腐食溶解、および粒子ごとの個別温度 `p.temp`・帯電電圧 `p.voltage` を統合管理。 |
 | `src/renderer.js` | Canvas 2D カスタムレンダラ（`SandboxRenderer`）。カメラ変換、**6種ワールド外観テーマ（`WORLD_THEMES`: ダークラボ / 設計図CAD / ディープ宇宙［視差星空＆星雲］ / 青空＆草原［視差雲＆芝生］ / 夕暮れ［太陽グロー］ / ライトラボ）＆ 5種地面テクスチャ（スレート / 芝生 / 鉄板 / コンクリート / 月面）＆カスタム背景・地面色＆背景グリッド ON/OFF**、**マテリアル質感維持の物体カスタムカラー描画（`sb.customColor`＋`shadeHex`：木目・金属リベット・ステンドグラス・色付き氷・歯車・車体・ボール・壁・人形等すべて対応）**、地面 `floorY` 原点一致グリッド、可変ワールド境界（`_drawWorldBoundaries`）、`zIndex` ソート順描画、マルチ可視化オーバーレイ（温度サーモ・風場ベクトル・電圧マップ＆積み上げ凡例）、カメラ追従ターゲットレティクル、導線＆アーク放電＆マウス回転ハンドルギズモを担当。 |
 | `src/vfx.js` | パーティクル・衝撃波リング・爆発発光・煙・炎・蒸気・熱ジェット・破片・電気アーク放電／スパークおよび視野内距離減衰カメラシェイク管理（`VFXSystem`）。視認性調整用の3段階演出品質 `fxLevel: 'normal' | 'low' | 'minimal'` を備える。 |
 | `src/audio.js` | Web Audio API プロシージャル効果音シンセサイザ（`SoundEngine`）。外部音声ファイル無しで衝突音（素材別）、爆発音、ガラス／木材破砕、バネ／ピン装着、破断音、レーザー、スラスター、蒸気ジュッ音（`playSizzle`）、**溶融鉄の焼入れ＆鋳鉄インゴット凝固音（`playMetalSolidify`）**、**氷結結晶音（`playIceFreeze`）**、燃焼／冷却ジェット音、電気スパーク／漏電音（`playElectricZap`）を生成。**全ワールド効果音にカメラ距離・視野外・ズーム連動の音量＆ローパス減衰（`getSpatialProximity` / `_spatialOut`）**を適用（同時発音数上限・コンプレッサ保護付き）。 |
 | `src/icons.js` | 絵文字ゼロ（Zero-Emoji）を徹底するための統一 `1.8px` ストローク SVG アイコン定義（`ICONS`、電気系＆風・送風機含む）。 |
-| `src/presets.js` | 初期状態 `empty`（まっさら）および各種実験サンプルシーン（`optics_lab`, `wind_lab`, `electric_lab`, `thermal_lab`, `rc_arena`, `water_wheel`, `domino_tnt`, `gear_factory`, `laser_fortress`, `ragdoll_park`）の構築ロジック。 |
+| `src/presets.js` | 初期状態 `empty`（まっさら）および各種実験サンプルシーン（`fluid_lab`, `optics_lab`, `wind_lab`, `electric_lab`, `thermal_lab`, `rc_arena`, `water_wheel`, `domino_tnt`, `gear_factory`, `laser_fortress`, `ragdoll_park`）の構築ロジック。 |
 | `TODO.md` | ユーザー向けロードマップ・実装済みチェックリスト・今後のアイデアメモ。 |
 | `SPEC.md` | 本ドキュメント（AI・開発者向け技術仕様・不変条件リファレンス）。 |
 
@@ -129,7 +129,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 | プロパティ | 型 | 説明 |
 | :--- | :--- | :--- |
 | `id` | `number` | 一意の連番エンティティ ID (`genId()`)。 |
-| `kind` | `string` | `'wood' \| 'ice' \| 'metal' \| 'glass' \| 'polygon' \| 'domino' \| 'ball' \| 'metalBall' \| 'tnt' \| 'bomb' \| 'mine' \| 'wall' \| 'bouncer' \| 'conveyor' \| 'gear' \| 'beltLink' \| 'ropeLink' \| 'laser' \| 'mirror' \| 'prism' \| 'photoSensor' \| 'thermal' \| 'spawner' \| 'thruster' \| 'void' \| 'blackhole' \| 'battery' \| 'switch' \| 'relay' \| 'electromagnet' \| 'piston' \| 'pistonHead' \| 'lamp' \| 'fan' \| 'ragdollPart' \| 'carBody' \| 'wheel' \| 'ground'` |
+| `kind` | `string` | `'wood' \| 'rock' \| 'ice' \| 'metal' \| 'glass' \| 'polygon' \| 'domino' \| 'ball' \| 'metalBall' \| 'tnt' \| 'bomb' \| 'mine' \| 'wall' \| 'bouncer' \| 'conveyor' \| 'gear' \| 'beltLink' \| 'ropeLink' \| 'laser' \| 'mirror' \| 'prism' \| 'photoSensor' \| 'thermal' \| 'spawner' \| 'thruster' \| 'void' \| 'blackhole' \| 'battery' \| 'switch' \| 'relay' \| 'electromagnet' \| 'piston' \| 'pistonHead' \| 'lamp' \| 'fan' \| 'ragdollPart' \| 'carBody' \| 'wheel' \| 'ground'` |
 | `label` | `string` | インスペクタ・トースト用の日本語表示名。 |
 | `material` | `string` | `'wood' \| 'ice' \| 'metal' \| 'gear' \| 'glass' \| 'stone' \| 'rubber'`（効果音・熱物性テーブルのキー）。 |
 | `w`, `h`, `radius` | `number?` | 矩形の幅・高さ、または円形オブジェクトの半径（px）。 |
@@ -184,9 +184,9 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 | `vx`, `vy` | `number` | 速度（px/s）。最大 `MAX_SPEED = 1450` にクランプ。 |
 | `r` | `number` | 粒子半径（水は `6` px 統一、溶融金属 `7.5` px）。 |
 | `rho`, `rhoNear` | `number` | DDR 密度・近傍密度。 |
-| `type` | `'water' \| 'moltenMetal'` | 流体種別（水または高粘性・高温発光する溶融金属）。 |
-| `temp` | `number` | 粒子ごとの個別温度（°C）。水は `>= 100°C` で蒸気化して消滅、冷却器で `<= -4°C` になると氷結。溶融金属は `< 960°C` で固体鉄ブロックへ再凝固。 |
-| `voltage` | `number?` | 電気ソルバにより設定される流体粒子の帯電電圧（V）。`>= 6V` で帯電シマー描画、水は `>= 3V` でジュール発熱、溶融金属は高導電率（減衰 `0.97`）で通電。 |
+| `type` | `'water' \| 'moltenMetal' \| 'oil' \| 'magma' \| 'acid'` | 流体種別（相対密度：`oil 0.72` ＜ `water 1.00` ＜ `acid 1.18` ＜ `magma 1.85` ＜ `moltenMetal 2.65`）。 |
+| `temp` | `number` | 粒子ごとの個別温度（°C）。水は `>= 100°C` で蒸気化・`<= -4°C` で氷結、油は `>= 180°C` で着火炎上（`burning`, `fuel`）、酸は `>= 110°C` で蒸発・腐食反応で `acidPotency` 消費、マグマは `< 720°C` で火山岩 `rock` へ凝固、溶融金属は `< 960°C` で固体鉄へ再凝固。 |
+| `voltage` | `number?` | 電気ソルバにより設定される導電性流体粒子の帯電電圧（V）。`oil` は絶縁体（`0V`）、`acid` は強電解質（減衰 `0.94`）、`water`（`0.89`）・`magma`（`0.92`）・`moltenMetal`（`0.97`）は通電し、`>= 6V` で帯電シマー描画。 |
 
 ### 3.4 シーン JSON スキーマ (`SCENE_FORMAT_VERSION = 1`) & `HistoryManager`
 
@@ -202,7 +202,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 | `camera` | `{ x: number, y: number, zoom: number } \| null` | 視点座標とズーム倍率（JSON ファイル読込時は視点も復元、Undo/Redo 時はユーザーの現在視点を維持）。 |
 | `bodies` | `Array<BodySnapshot>` | `ground` / 境界を除く全剛体の `{ id, kind, x, y, angle, vx, vy, omega, isStatic, isSensor, friction, frictionAir, restitution, density, cfGroup, ignoreIds, sb }`。`sb.tGrid` は数値配列、`hp`/`maxHp` の無限大は `null` として格納。 |
 | `constraints` | `Array<ConstraintSnapshot>` | 全 `c.sb` 制約の `{ bodyAId, pointA, bodyBId, pointB, stiffness, damping, length, companionIdx, sb }`。 |
-| `fluids` | `Array<[x, y, vx, vy, r, isMolten, temp]>` | 全 SPH 流体粒子のコンパクト 7 要素タプル配列（`isMolten`: `0=water`, `1=moltenMetal`）。 |
+| `fluids` | `Array<[x, y, vx, vy, r, typeCode, temp, ...opt]>` | 全 SPH 流体粒子のコンパクトタプル配列（`typeCode`: `0=water`, `1=moltenMetal`, `2=oil`, `3=magma`, `4=acid`、油の燃焼/残燃料・酸の残効力も任意保存、旧 7 要素形式と完全後方互換）。 |
 | `wires` | `Array<WireSnapshot>` | 全導線の `{ bodyAId, localA, portA, bodyBId, localB, portB, maxLen }` 配列（旧スナップショット未定義時は空として後方互換復元）。 |
 
 ### 3.5 電気導線オブジェクト `electric.wires[i]`
@@ -260,7 +260,7 @@ requestAnimationFrame(_loop(now)) [src/main.js]
 - **絵文字禁止（Zero-Emoji）**：HTML / Canvas / トースト / ラベルのすべてにおいて Unicode 絵文字を一切使用せず、`src/icons.js` のベクター SVG または図形描画を使用すること。
 - **初期状態**：起動時は必ず `empty`（まっさらな新規キャンバス）で開始し、右上 HUD は **`FPS` と `物体` の2項目のみ**とすること。
 - **ショートカット競合保護**：`Ctrl` / `Cmd` 修飾キー付きグローバル操作（`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Shift+Z`, `Ctrl+S`, `Ctrl+O`, `Ctrl+A`）を最優先で処理した上で、シミュレーション実行中（`!this.paused`）は、`sim.getBoundKeySummary()` に登録されている単キー操縦バインド（例: `WASD` や矢印キー）を単キーエディタショートカット（`D`, `R`, `V`, `G`, `T`, `E`, `1-6`, `Space` 等）より先に捕捉してギミック操作へ優先ルーティングすること。
-- **ES Module キャッシュバスター**：JS または CSS を更新した際は、`index.html` 内の `style.css?v=N`、`importmap` 内の全モジュール `?v=N`、および `src/main.js?v=N` のバージョン番号（現在 `?v=34`）を必ず同時にインクリメントすること。
+- **ES Module キャッシュバスター**：JS または CSS を更新した際は、`index.html` 内の `style.css?v=N`、`importmap` 内の全モジュール `?v=N`、および `src/main.js?v=N` のバージョン番号（現在 `?v=35`）を必ず同時にインクリメントすること。
 
 ### 4.9 シーン直列化・Undo/Redo の不変条件（地雷ポイント）
 - **`Infinity` の JSON `null` 化対策**：`JSON.stringify` は `Infinity` を `null` に変換する。復元時に `Number(null) === 0` と誤認すると非破壊剛体（`hp: Infinity`）が即座に耐久 0 で粉砕されるため、`maxHp: null` / `hp: null` は必ず `Infinity` へ戻し、`density` も `Static` 時の `Infinity` ではなく有限の `sb.baseDensity` を保存すること。

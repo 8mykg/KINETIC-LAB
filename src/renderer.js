@@ -1136,6 +1136,9 @@ export class SandboxRenderer {
       case 'wood':
         this._drawWood(ctx, sb);
         break;
+      case 'rock':
+        this._drawRock(ctx, sb);
+        break;
       case 'ice':
         this._drawIce(ctx, sb);
         break;
@@ -1238,6 +1241,26 @@ export class SandboxRenderer {
 
     // Thermal surface visuals: charring, blackbody metal glow, frost rim, or full Thermography mode
     this._drawLocalThermalEffects(ctx, sb, Boolean(uiState?.thermography));
+
+    // Acid corrosion visual etch overlay (neon-lime dissolved surface + glowing corroded border)
+    if (!uiState?.thermography && (sb.acidCorrosion || 0) > 0.04) {
+      const corr = Math.min(1, sb.acidCorrosion);
+      ctx.save();
+      if ((sb.kind === 'polygon' || sb.kind === 'prism') && sb.localOutline?.length >= 3) {
+        this._traceLocalOutline(ctx, sb.localOutline);
+      } else if (sb.radius) {
+        ctx.beginPath();
+        ctx.arc(0, 0, sb.radius, 0, Math.PI * 2);
+      } else if (sb.w && sb.h) {
+        this._roundRect(ctx, -sb.w / 2, -sb.h / 2, sb.w, sb.h, 3);
+      }
+      ctx.fillStyle = `rgba(132, 204, 22, ${(corr * 0.44).toFixed(2)})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(190, 242, 100, ${(0.35 + corr * 0.6).toFixed(2)})`;
+      ctx.lineWidth = 1.6 + corr * 1.4;
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Subtle electric charge rim on energized passive conductors (metals / metal balls / metal polygons)
     if (
@@ -1416,6 +1439,36 @@ export class SandboxRenderer {
       ctx.lineTo(w / 2 - 5, h / 2 - 5);
       ctx.stroke();
     }
+  }
+
+  _drawRock(ctx, sb) {
+    const { w, h, customColor } = sb;
+    const grad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
+    if (customColor) {
+      grad.addColorStop(0, shadeHex(customColor, 1.15));
+      grad.addColorStop(1, shadeHex(customColor, 0.62));
+    } else {
+      grad.addColorStop(0, '#475569');
+      grad.addColorStop(0.55, '#334155');
+      grad.addColorStop(1, '#1e293b');
+    }
+    this._roundRect(ctx, -w / 2, -h / 2, w, h, 4);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.strokeStyle = customColor ? shadeHex(customColor, 0.5) : '#0f172a';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Basalt volcanic mineral cracks
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.3, -h * 0.22);
+    ctx.lineTo(0, -h * 0.05);
+    ctx.lineTo(w * 0.25, -h * 0.26);
+    ctx.moveTo(-w * 0.15, h * 0.28);
+    ctx.lineTo(w * 0.22, h * 0.1);
+    ctx.stroke();
   }
 
   _drawIce(ctx, sb) {
@@ -2562,6 +2615,9 @@ export class SandboxRenderer {
       metalBall: 'MTL',
       ragdoll: 'RAG',
       water: 'H2O',
+      oil: 'OIL',
+      magma: 'LVA',
+      acid: 'ACD',
     };
     ctx.fillText(tagMap[sb.spawnType] || 'OBJ', -6, 1);
   }
@@ -4874,12 +4930,29 @@ export class SandboxRenderer {
       ctx.restore();
     }
 
-    // Water pouring brush reticle
+    // Multi-fluid pouring brush reticle (color-coded to Water / Oil / Magma / Acid!)
     if (uiState.tool === 'water' && uiState.mouseWorld) {
       const m = uiState.mouseWorld;
+      const ft = uiState.fluidType || 'water';
+      const strokeCol =
+        ft === 'oil'
+          ? 'rgba(245, 158, 11, 0.84)'
+          : ft === 'magma'
+          ? 'rgba(239, 68, 68, 0.88)'
+          : ft === 'acid'
+          ? 'rgba(132, 204, 22, 0.88)'
+          : 'rgba(56, 189, 248, 0.78)';
+      const fillCol =
+        ft === 'oil'
+          ? 'rgba(217, 119, 6, 0.16)'
+          : ft === 'magma'
+          ? 'rgba(239, 68, 68, 0.16)'
+          : ft === 'acid'
+          ? 'rgba(132, 204, 22, 0.16)'
+          : 'rgba(56, 189, 248, 0.12)';
       ctx.save();
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
+      ctx.strokeStyle = strokeCol;
+      ctx.fillStyle = fillCol;
       ctx.lineWidth = 1.6;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();

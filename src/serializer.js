@@ -17,6 +17,7 @@ import {
   computeWorldBoundsState,
   createArenaBoundaries,
   createWoodBox,
+  createRockBlock,
   createIceBlock,
   createMetalBlock,
   createGlassPane,
@@ -48,6 +49,8 @@ import {
   createLamp,
   createFan,
 } from './entities.js';
+
+import { FLUID_TYPES, FLUID_CODE_TO_TYPE } from './water.js';
 
 const { Body, Composite, Constraint } = window.Matter;
 
@@ -148,6 +151,7 @@ const SERIALIZABLE_SB_KEYS = [
   'isFiring',
   'burning',
   'burnFuel',
+  'acidCorrosion',
   'meltProgress',
   'meltDropAccum',
   'tNx',
@@ -274,21 +278,29 @@ export function serializeScene(engine, water = null, meta = {}) {
     });
   }
 
-  // Compact fluid particle tuples: [x, y, vx, vy, r, isMolten(0|1), temp]
+  // Compact fluid particle tuples: [x, y, vx, vy, r, typeCode(0..4), temp, flags]
+  // typeCode: 0=water, 1=moltenMetal, 2=oil, 3=magma, 4=acid (backward compatible with v1 0|1!)
   const fluids = [];
   if (water && water.particles.length > 0) {
     const pts = water.particles;
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i];
-      fluids.push([
+      const code = FLUID_TYPES[p.type]?.code ?? 0;
+      const tup = [
         r2(p.x),
         r2(p.y),
         r2(p.vx),
         r2(p.vy),
         p.r,
-        p.type === 'moltenMetal' ? 1 : 0,
+        code,
         r2(p.temp ?? AMBIENT_TEMP),
-      ]);
+      ];
+      if (p.type === 'oil' && (p.burning || (p.fuel ?? 1) < 0.99)) {
+        tup.push(p.burning ? 1 : 0, r2(p.fuel ?? 1));
+      } else if (p.type === 'acid' && (p.acidPotency ?? 1) < 0.99) {
+        tup.push(0, r2(p.acidPotency ?? 1));
+      }
+      fluids.push(tup);
     }
   }
 
@@ -342,6 +354,9 @@ function buildBodyFromSnapshot(world, snap) {
   switch (snap.kind) {
     case 'wood':
       body = createWoodBox(x, y, sb.w, sb.h, baseOpts);
+      break;
+    case 'rock':
+      body = createRockBlock(x, y, sb.w, sb.h, { ...baseOpts, temp: sb.temp });
       break;
     case 'ice':
       body = createIceBlock(x, y, sb.w, sb.h, baseOpts);
@@ -765,15 +780,23 @@ export function deserializeScene(data, engine, sim, water, arenaW = 1400, arenaH
     sim.electric.deserializeWires(data.wires || [], idToBody);
   }
 
-  // 5. Restore SPH fluid particles (water + moltenMetal + per-drop temperature)
+  // 5. Restore SPH fluid particles (water / moltenMetal / oil / magma / acid + temperature & state)
   if (water && Array.isArray(data.fluids)) {
     for (let i = 0; i < data.fluids.length; i++) {
       const f = data.fluids[i];
       if (!Array.isArray(f) || f.length < 4) continue;
-      water.spawnDrop(f[0], f[1], f[2], f[3], f[4] || 7, {
-        type: f[5] === 1 ? 'moltenMetal' : 'water',
-        temp: Number.isFinite(f[6]) ? f[6] : AMBIENT_TEMP,
-      });
+      const type = FLUID_CODE_TO_TYPE[f[5]] || 'water';
+      const opts = {
+        type,
+        temp: Number.isFinite(f[6]) ? f[6] : undefined,
+      };
+      if (type === 'oil') {
+        if (f[7] === 1) opts.burning = true;
+        if (Number.isFinite(f[8])) opts.fuel = f[8];
+      } else if (type === 'acid' && Number.isFinite(f[8])) {
+        opts.acidPotency = f[8];
+      }
+      water.spawnDrop(f[0], f[1], f[2], f[3], f[4] || 6, opts);
     }
   }
 
