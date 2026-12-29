@@ -428,7 +428,7 @@ export class SandboxRenderer {
         top: this.camera.y - height / (2 * z),
         bottom: this.camera.y + height / (2 * z),
       };
-      this.sim.water.draw(ctx, viewBounds, isThermo, isVoltViz);
+      this.sim.water.draw(ctx, viewBounds, isThermo, isVoltViz, uiState?.selectedFluids || null);
     }
 
     // Wind & Fan airflow streamlines (zero-GC fixed pool)

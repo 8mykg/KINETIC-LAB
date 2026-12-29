@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>KINETIC LAB 2D — 2D物理サンドボックス</title>
-  <link rel="stylesheet" href="./style.css?v=37" />
+  <link rel="stylesheet" href="./style.css?v=38" />
 </head>
 <body>
   <canvas id="sandbox-canvas"></canvas>
@@ -103,6 +103,10 @@
         <span>全消去</span>
       </button>
       <button id="btn-cam-reset" class="ctrl-btn icon-only" title="視点を中央に戻す"></button>
+      <button id="btn-settings" class="ctrl-btn" title="ジャンル別設定画面を開く（環境 / シミュレーション / 表示・操作 / プロジェクト）">
+        <span id="settings-icon" class="icon-slot"></span>
+        <span>設定</span>
+      </button>
     </div>
   </header>
 
@@ -319,7 +323,51 @@
   <div id="follow-pill" class="follow-pill glass-panel hidden" role="status" aria-live="polite">
     <span id="follow-pill-icon" class="icon-slot"></span>
     <span id="follow-pill-label">追従中</span>
+    <button id="btn-follow-mode" class="follow-mode-btn" type="button" title="ぴったり追従 / 滑らか追従を切替">ぴったり</button>
+    <button id="btn-follow-center" class="follow-center-btn hidden" type="button" title="相対カメラオフセットを中央 (0,0) に戻す">中央戻し</button>
     <button id="btn-follow-stop" class="follow-stop-btn" type="button" title="カメラ追従を解除 (F)">解除</button>
+  </div>
+
+  <!-- Categorized Settings Hub Modal (Environment / Simulation / View & Controls / Project) -->
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="設定メニュー">
+    <div class="settings-modal glass-panel">
+      <div class="settings-header">
+        <div class="settings-title-wrap">
+          <span id="settings-modal-icon" class="icon-slot"></span>
+          <span class="settings-title">設定メニュー</span>
+        </div>
+        <button id="btn-settings-close" class="mini-btn" type="button" title="閉じる (Esc)"></button>
+      </div>
+      <div class="settings-tabs" role="tablist">
+        <button class="settings-tab active" data-stab="env" role="tab" type="button">環境設定</button>
+        <button class="settings-tab" data-stab="sim" role="tab" type="button">シミュレーション</button>
+        <button class="settings-tab" data-stab="view" role="tab" type="button">表示・操作</button>
+        <button class="settings-tab" data-stab="project" role="tab" type="button">プロジェクト</button>
+      </div>
+      <div id="settings-body" class="settings-body"></div>
+    </div>
+  </div>
+
+  <!-- Unlimited Fluid Particle Cap Warning Confirmation Dialog -->
+  <div id="unlimited-fluid-modal" class="modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-label="液体上限なしモードの警告">
+    <div class="warn-modal glass-panel">
+      <div class="warn-modal-head">
+        <span id="warn-modal-icon" class="warn-icon-slot"></span>
+        <span class="warn-modal-title">液体粒子の上限なしモード（警告）</span>
+      </div>
+      <p class="warn-modal-desc">
+        液体粒子の最大数制限を完全に解除します。水・油・マグマ・酸などを大量に放出し続けると、以下の問題が発生する可能性があります。
+      </p>
+      <ul class="warn-modal-list">
+        <li>粒子数が数万粒を超えると FPS が大きく低下します</li>
+        <li>ブラウザのメモリ使用量が増大し、動作停止・クラッシュする可能性があります</li>
+        <li>重くなった場合は「液体を消去」または上限設定の再適用で回復できます</li>
+      </ul>
+      <div class="warn-modal-actions">
+        <button id="btn-unlimited-cancel" class="ctrl-btn" type="button">キャンセル</button>
+        <button id="btn-unlimited-confirm" class="ctrl-btn danger" type="button">リスクを理解して上限なしにする</button>
+      </div>
+    </div>
   </div>
 
   <!-- Algodoo-style Object Inspector Panel (Right Side, shown when a body is selected) -->
@@ -386,20 +434,20 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/audio.js": "./src/audio.js?v=37",
-      "./src/electric.js": "./src/electric.js?v=37",
-      "./src/entities.js": "./src/entities.js?v=37",
-      "./src/icons.js": "./src/icons.js?v=37",
-      "./src/presets.js": "./src/presets.js?v=37",
-      "./src/renderer.js": "./src/renderer.js?v=37",
-      "./src/serializer.js": "./src/serializer.js?v=37",
-      "./src/simulation.js": "./src/simulation.js?v=37",
-      "./src/vfx.js": "./src/vfx.js?v=37",
-      "./src/water.js": "./src/water.js?v=37",
-      "./src/wind.js": "./src/wind.js?v=37"
+      "./src/audio.js": "./src/audio.js?v=38",
+      "./src/electric.js": "./src/electric.js?v=38",
+      "./src/entities.js": "./src/entities.js?v=38",
+      "./src/icons.js": "./src/icons.js?v=38",
+      "./src/presets.js": "./src/presets.js?v=38",
+      "./src/renderer.js": "./src/renderer.js?v=38",
+      "./src/serializer.js": "./src/serializer.js?v=38",
+      "./src/simulation.js": "./src/simulation.js?v=38",
+      "./src/vfx.js": "./src/vfx.js?v=38",
+      "./src/water.js": "./src/water.js?v=38",
+      "./src/wind.js": "./src/wind.js?v=38"
     }
   }
   </script>
-  <script type="module" src="./src/main.js?v=37"></script>
+  <script type="module" src="./src/main.js?v=38"></script>
 </body>
 </html>

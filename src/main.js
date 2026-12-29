@@ -4,7 +4,7 @@
 import { ICONS } from './icons.js';
 import { SoundEngine } from './audio.js';
 import { VFXSystem } from './vfx.js';
-import { WaterSystem } from './water.js';
+import { WaterSystem, FLUID_TYPES } from './water.js';
 import { ElectricSystem } from './electric.js';
 import { WindSystem, WIND_PRESETS } from './wind.js';
 import { SandboxSimulation } from './simulation.js';
@@ -215,6 +215,9 @@ const ARENA_H = 820;
 const DEFAULT_GRID_STEP = 25;
 const SNAP_STEP_STORAGE_KEY = 'kinetic_lab_grid_step_v1';
 const THEME_STORAGE_KEY = 'kinetic_lab_world_theme_v1';
+const FLUID_CAP_STORAGE_KEY = 'kinetic_lab_fluid_cap_v1';
+const FOLLOW_MODE_STORAGE_KEY = 'kinetic_lab_follow_mode_v1';
+const FLUID_CAP_PRESETS = [3000, 6000, 12000, 25000];
 const SNAP_PRESETS = [10, 20, 25, 40, 50, 100];
 const BOUNDS_PRESETS = [
   { id: 'open', label: 'オープン地面', sub: '床のみ', cfg: { floor: true, ceiling: false, leftWall: false, rightWall: false } },
@@ -316,6 +319,31 @@ class KineticLabApp {
       voltage: false,
     };
     this.followBody = null;
+    this.followMode = (() => {
+      try {
+        return localStorage.getItem(FOLLOW_MODE_STORAGE_KEY) === 'smooth' ? 'smooth' : 'exact';
+      } catch {
+        return 'exact';
+      }
+    })();
+    this.followOffset = { x: 0, y: 0 };
+    this.panStartFollowOffset = { x: 0, y: 0 };
+    this.settingsModalOpen = false;
+    this.activeSettingsTab = 'env';
+    this.unlimitedModalOpen = false;
+    try {
+      const savedCap = localStorage.getItem(FLUID_CAP_STORAGE_KEY);
+      if (savedCap === 'unlimited') {
+        this.water.setMaxParticles(Infinity);
+      } else if (savedCap) {
+        const parsedCap = parseInt(savedCap, 10);
+        if (Number.isFinite(parsedCap) && parsedCap >= 500) {
+          this.water.setMaxParticles(parsedCap);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
     this.boundsGestureRecorded = false;
     this.currentPreset = 'empty'; // Start with a clean empty workspace!
     this.activeCategory = 'interact';
@@ -474,6 +502,11 @@ class KineticLabApp {
     this.selectedBody = null;
     this.selectedConstraint = null;
     this.selectedWire = null;
+    this.selectedFluids = new Set();
+    this.fluidDragActive = false;
+    this.fluidDragLastWorld = null;
+    this.fluidDragSnapshot = null;
+    this.fluidDragMoved = false;
     this.drillDownCandidate = null;
     this.favDrag = null;
     this.recordingKey = null;
@@ -755,6 +788,10 @@ class KineticLabApp {
     document.getElementById('clear-water-icon').innerHTML = ICONS.clearWater;
     document.getElementById('clear-icon').innerHTML = ICONS.trash;
     document.getElementById('btn-cam-reset').innerHTML = ICONS.center;
+    document.getElementById('settings-icon').innerHTML = ICONS.settings;
+    document.getElementById('settings-modal-icon').innerHTML = ICONS.settings;
+    document.getElementById('btn-settings-close').innerHTML = ICONS.close;
+    document.getElementById('warn-modal-icon').innerHTML = ICONS.warning;
     document.getElementById('insp-dup').innerHTML = ICONS.duplicate;
     document.getElementById('insp-del').innerHTML = ICONS.trash;
     document.getElementById('insp-close').innerHTML = ICONS.close;
@@ -790,21 +827,14 @@ class KineticLabApp {
     // Continuous 0.05x-step simulation speed slider + 1.00x quick reset badge
     const speedSlider = document.getElementById('speed-slider');
     const speedBadge = document.getElementById('btn-speed-reset');
-    const applySpeed = (val, toast = false) => {
-      const clamped = Math.round(Math.min(2.0, Math.max(0.05, val)) * 20) / 20;
-      this.timeScale = clamped;
-      speedSlider.value = clamped.toFixed(2);
-      speedBadge.textContent = `${clamped.toFixed(2)}x`;
-      if (toast) this.showToast(`再生速度: ${clamped.toFixed(2)}x（120Hz固定ステップ）`);
-    };
     speedSlider.addEventListener('input', () => {
       this.sound.unlock();
-      applySpeed(parseFloat(speedSlider.value), false);
+      this.setTimeScale(parseFloat(speedSlider.value), false);
     });
     speedBadge.addEventListener('click', () => {
       this.sound.unlock();
       this.sound.playClick();
-      applySpeed(1.0, true);
+      this.setTimeScale(1.0, true);
     });
 
     // Gravity popover toggle + presets + X/Y sliders
@@ -1308,11 +1338,62 @@ class KineticLabApp {
 
     this._syncVizUI();
 
-    // Camera Follow Pill release button
+    // Camera Follow Pill controls (mode toggle / center offset / stop)
+    document.getElementById('btn-follow-mode').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.setFollowMode(this.followMode === 'exact' ? 'smooth' : 'exact', true);
+    });
+    document.getElementById('btn-follow-center').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.resetFollowOffset(true);
+    });
     document.getElementById('btn-follow-stop').addEventListener('click', () => {
       this.sound.unlock();
       this.sound.playClick();
       this.setFollowBody(null, true);
+    });
+
+    // Categorized Settings Hub modal & Unlimited Fluid confirmation dialog
+    document.getElementById('btn-settings').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.openSettingsModal();
+    });
+    document.getElementById('btn-settings-close').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.closeSettingsModal();
+    });
+    document.getElementById('settings-modal').addEventListener('pointerdown', (e) => {
+      if (e.target.id === 'settings-modal') {
+        this.closeSettingsModal();
+      }
+    });
+    document.querySelectorAll('.settings-tab').forEach((tabBtn) => {
+      tabBtn.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        this.activeSettingsTab = tabBtn.dataset.stab || 'env';
+        this._renderSettingsModal();
+      });
+    });
+    document.getElementById('btn-unlimited-cancel').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.closeUnlimitedFluidModal();
+    });
+    document.getElementById('btn-unlimited-confirm').addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.closeUnlimitedFluidModal();
+      this.setFluidCap(Infinity, true);
+    });
+    document.getElementById('unlimited-fluid-modal').addEventListener('pointerdown', (e) => {
+      if (e.target.id === 'unlimited-fluid-modal') {
+        this.closeUnlimitedFluidModal();
+      }
     });
 
     // Visual Effects (VFX) clarity cycle: normal -> low -> minimal
@@ -1417,6 +1498,10 @@ class KineticLabApp {
       if (removed > 0) {
         this.pushUndoCheckpoint();
         this.water.clear();
+        if (this.selectedFluids.size > 0) {
+          this.selectedFluids.clear();
+          this._renderInspector();
+        }
       }
       this.showToast(removed > 0 ? `液体粒子を全消去しました（${removed}粒）` : '消去する液体はありません');
     });
@@ -2661,6 +2746,7 @@ class KineticLabApp {
     if (body?.sb?.isBoundary) body = null;
     this.selectedConstraint = null;
     this.selectedWire = null;
+    this.selectedFluids.clear();
     this.selectedBodies.clear();
     if (body && !body.sb?._removed) {
       this.selectedBodies.add(body);
@@ -2675,6 +2761,7 @@ class KineticLabApp {
     this._cancelKeyRecording();
     this.selectedConstraint = null;
     this.selectedWire = null;
+    this.selectedFluids.clear();
     this.selectedBodies.clear();
     for (const b of bodies) {
       if (b?.sb && !b.sb.isBoundary && !b.sb._removed) {
@@ -2685,11 +2772,27 @@ class KineticLabApp {
     this._renderInspector();
   }
 
+  selectFluids(particles) {
+    this._cancelKeyRecording();
+    this.selectedConstraint = null;
+    this.selectedWire = null;
+    this.selectedBodies.clear();
+    this.selectedBody = null;
+    this.selectedFluids.clear();
+    if (particles) {
+      for (const p of particles) {
+        if (p) this.selectedFluids.add(p);
+      }
+    }
+    this._renderInspector();
+  }
+
   selectConstraint(constraint) {
     this._cancelKeyRecording();
     this.selectedBodies.clear();
     this.selectedBody = null;
     this.selectedWire = null;
+    this.selectedFluids.clear();
     this.selectedConstraint = constraint && !constraint._sbRemoved ? constraint : null;
     this._renderInspector();
   }
@@ -2699,6 +2802,7 @@ class KineticLabApp {
     this.selectedBodies.clear();
     this.selectedBody = null;
     this.selectedConstraint = null;
+    this.selectedFluids.clear();
     this.selectedWire = wire && !wire._removed ? wire : null;
     this._renderInspector();
   }
@@ -2753,6 +2857,15 @@ class KineticLabApp {
       if (!b?.sb || b.sb._removed) {
         this.selectedBodies.delete(b);
         changed = true;
+      }
+    }
+    if (this.selectedFluids.size > 0) {
+      const alive = new Set(this.water.particles);
+      for (const p of this.selectedFluids) {
+        if (!alive.has(p)) {
+          this.selectedFluids.delete(p);
+          changed = true;
+        }
       }
     }
     if (changed) {
@@ -3075,6 +3188,10 @@ class KineticLabApp {
 
     if (this.selectedBodies.size === 0) {
       this.selectedBody = null;
+      if (this.selectedFluids.size > 0) {
+        this._renderFluidInspector();
+        return;
+      }
       panel.classList.add('hidden');
       return;
     }
@@ -3147,6 +3264,16 @@ class KineticLabApp {
         ],
         true
       );
+      if (isFollowingGroup) {
+        addBatchButtons(
+          '追従方式',
+          [
+            ['ぴったり', () => this.setFollowMode('exact', true), this.followMode === 'exact'],
+            ['滑らか', () => this.setFollowMode('smooth', true), this.followMode === 'smooth'],
+          ],
+          true
+        );
+      }
 
       // Group / Ungroup controls (groupSelectedBodies/ungroupSelectedBodies record their own checkpoint)
       if (isSingleGroup) {
@@ -3426,7 +3553,7 @@ class KineticLabApp {
       }
     }
 
-    // Camera Follow toggle (tracks selected body smoothly with viewport camera!)
+    // Camera Follow toggle (tracks selected body with exact or smooth viewport camera!)
     {
       const fRow = document.createElement('div');
       fRow.className = 'insp-row-inline';
@@ -3445,6 +3572,33 @@ class KineticLabApp {
       });
       fRow.appendChild(fBtn);
       container.appendChild(fRow);
+
+      if (isFollowing) {
+        const mRow = document.createElement('div');
+        mRow.className = 'insp-row-inline';
+        mRow.innerHTML = '<span class="insp-label">追従方式</span>';
+        const mGrp = document.createElement('div');
+        mGrp.style.display = 'flex';
+        mGrp.style.gap = '4px';
+        for (const [mKey, mLbl] of [
+          ['exact', 'ぴったり'],
+          ['smooth', '滑らか'],
+        ]) {
+          const mb = document.createElement('button');
+          mb.type = 'button';
+          mb.className = `insp-toggle${this.followMode === mKey ? ' on' : ''}`;
+          mb.dataset.noUndo = '1';
+          mb.textContent = mLbl;
+          mb.addEventListener('click', () => {
+            this.sound.unlock();
+            this.sound.playClick();
+            this.setFollowMode(mKey, true);
+          });
+          mGrp.appendChild(mb);
+        }
+        mRow.appendChild(mGrp);
+        container.appendChild(mRow);
+      }
     }
 
     // Static / Dynamic lock (skip gears & blackholes; safe mass/inertia rebuild on unfreeze!)
@@ -5104,7 +5258,271 @@ class KineticLabApp {
     container.appendChild(wrap);
   }
 
+  _renderFluidInspector() {
+    const panel = document.getElementById('inspector');
+    const alive = new Set(this.water.particles);
+    for (const p of this.selectedFluids) {
+      if (!alive.has(p)) this.selectedFluids.delete(p);
+    }
+    const list = [...this.selectedFluids];
+    if (list.length === 0) {
+      panel.classList.add('hidden');
+      return;
+    }
+
+    panel.classList.remove('hidden');
+    const counts = {};
+    let sumTemp = 0;
+    let sumVx = 0;
+    let sumVy = 0;
+    for (const p of list) {
+      counts[p.type] = (counts[p.type] || 0) + 1;
+      sumTemp += Number.isFinite(p.temp) ? p.temp : 20;
+      sumVx += Number.isFinite(p.vx) ? p.vx : 0;
+      sumVy += Number.isFinite(p.vy) ? p.vy : 0;
+    }
+    const avgTemp = sumTemp / list.length;
+    const avgVx = sumVx / list.length;
+    const avgVy = sumVy / list.length;
+    const typeKeys = Object.keys(counts);
+    const singleType = typeKeys.length === 1 ? typeKeys[0] : null;
+    const summaryText = typeKeys
+      .map((k) => `${FLUID_TYPES[k]?.label || k} ${counts[k]}粒`)
+      .join(' / ');
+
+    document.getElementById('insp-title').textContent =
+      list.length === 1
+        ? `液体粒子 (${FLUID_TYPES[list[0].type]?.label || '水'})`
+        : `液体粒子 (${list.length}粒)`;
+    document.getElementById('insp-subtitle').textContent = `${summaryText} · ドラッグ移動可`;
+
+    const container = document.getElementById('insp-body');
+    container.innerHTML = '';
+
+    // Fluid Material Type Conversion (5 physical fluid phases!)
+    {
+      const typeRow = document.createElement('div');
+      typeRow.className = 'insp-row';
+      typeRow.innerHTML = '<div class="insp-row-head"><span class="insp-label">液体タイプ変換</span></div>';
+      const btnWrap = document.createElement('div');
+      btnWrap.style.display = 'flex';
+      btnWrap.style.flexWrap = 'wrap';
+      btnWrap.style.gap = '4px';
+      for (const [fKey, meta] of Object.entries(FLUID_TYPES)) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `insp-toggle${singleType === fKey ? ' on' : ''}`;
+        b.textContent = meta.label;
+        b.dataset.fluidConvert = fKey;
+        b.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          for (const p of this.selectedFluids) {
+            p.type = fKey;
+            p.burning = false;
+            if (fKey === 'magma') {
+              p.temp = Math.max(p.temp, meta.defaultTemp);
+              p.fuel = 0;
+              p.acidPotency = 0;
+            } else if (fKey === 'moltenMetal') {
+              p.temp = Math.max(p.temp, meta.defaultTemp);
+              p.fuel = 0;
+              p.acidPotency = 0;
+            } else if (fKey === 'oil') {
+              if (p.temp > 170) p.temp = meta.defaultTemp;
+              p.fuel = 1.0;
+              p.acidPotency = 0;
+            } else if (fKey === 'acid') {
+              if (p.temp > 140) p.temp = meta.defaultTemp;
+              p.fuel = 0;
+              p.acidPotency = 1.0;
+            } else {
+              if (p.temp > 92) p.temp = meta.defaultTemp;
+              p.fuel = 0;
+              p.acidPotency = 0;
+            }
+          }
+          this.showToast(`${list.length}粒の液体を「${meta.label}」に変換しました`);
+          this._renderInspector();
+        });
+        btnWrap.appendChild(b);
+      }
+      typeRow.appendChild(btnWrap);
+      container.appendChild(typeRow);
+    }
+
+    // Temperature Slider + Quick Presets
+    {
+      const tRow = document.createElement('div');
+      tRow.className = 'insp-row';
+      const head = document.createElement('div');
+      head.className = 'insp-label';
+      head.innerHTML = '<span>温度</span>';
+      const numWrap = document.createElement('span');
+      numWrap.className = 'range-num-wrap';
+      const numIn = document.createElement('input');
+      numIn.type = 'number';
+      numIn.className = 'range-num-input';
+      numIn.min = -60;
+      numIn.max = 1500;
+      numIn.step = 5;
+      numIn.value = String(Math.round(avgTemp));
+      const unit = document.createElement('span');
+      unit.className = 'range-unit';
+      unit.textContent = '°C';
+      numWrap.appendChild(numIn);
+      numWrap.appendChild(unit);
+      head.appendChild(numWrap);
+
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      slider.className = 'insp-range';
+      slider.min = -60;
+      slider.max = 1500;
+      slider.step = 5;
+      slider.value = String(Math.max(-60, Math.min(1500, Math.round(avgTemp))));
+
+      const applyTemp = (v) => {
+        const clamped = Math.max(-60, Math.min(1500, v));
+        for (const p of this.selectedFluids) {
+          p.temp = clamped;
+        }
+        slider.value = String(Math.round(clamped));
+        numIn.value = String(Math.round(clamped));
+      };
+      slider.addEventListener('input', () => applyTemp(parseFloat(slider.value)));
+      numIn.addEventListener('change', () => {
+        const v = parseFloat(numIn.value);
+        if (Number.isFinite(v)) applyTemp(v);
+      });
+
+      const presetsRow = document.createElement('div');
+      presetsRow.style.display = 'flex';
+      presetsRow.style.flexWrap = 'wrap';
+      presetsRow.style.gap = '4px';
+      for (const [lbl, tVal] of [
+        ['-30°C', -30],
+        ['20°C', 20],
+        ['250°C', 250],
+        ['1200°C', 1200],
+      ]) {
+        const pb = document.createElement('button');
+        pb.type = 'button';
+        pb.className = 'insp-zero-btn';
+        pb.textContent = lbl;
+        pb.addEventListener('click', () => {
+          this.sound.unlock();
+          this.sound.playClick();
+          applyTemp(tVal);
+        });
+        presetsRow.appendChild(pb);
+      }
+
+      tRow.appendChild(head);
+      tRow.appendChild(slider);
+      tRow.appendChild(presetsRow);
+      container.appendChild(tRow);
+    }
+
+    // Velocity X / Y & Zero Stop
+    {
+      const vRow = document.createElement('div');
+      vRow.className = 'insp-row';
+      vRow.innerHTML = '<div class="insp-row-head"><span class="insp-label">速度 (px/s)</span></div>';
+      const vControls = document.createElement('div');
+      vControls.style.display = 'flex';
+      vControls.style.alignItems = 'center';
+      vControls.style.gap = '6px';
+
+      const makeVelInput = (axis, initVal) => {
+        const wrap = document.createElement('span');
+        wrap.className = 'range-num-wrap';
+        const lbl = document.createElement('span');
+        lbl.className = 'range-unit';
+        lbl.textContent = axis.toUpperCase();
+        const inp = document.createElement('input');
+        inp.type = 'number';
+        inp.className = 'range-num-input';
+        inp.step = 20;
+        inp.value = String(Math.round(initVal));
+        inp.addEventListener('change', () => {
+          const val = parseFloat(inp.value);
+          if (!Number.isFinite(val)) return;
+          const clamped = Math.max(-1400, Math.min(1400, val));
+          for (const p of this.selectedFluids) {
+            if (axis === 'x') {
+              p.vx = clamped;
+              p.px = p.x - clamped / 60;
+            } else {
+              p.vy = clamped;
+              p.py = p.y - clamped / 60;
+            }
+          }
+          inp.value = String(Math.round(clamped));
+        });
+        wrap.appendChild(lbl);
+        wrap.appendChild(inp);
+        return { wrap, inp };
+      };
+
+      const vxCtrl = makeVelInput('x', avgVx);
+      const vyCtrl = makeVelInput('y', avgVy);
+      const zeroBtn = document.createElement('button');
+      zeroBtn.type = 'button';
+      zeroBtn.className = 'insp-zero-btn';
+      zeroBtn.textContent = '静止';
+      zeroBtn.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        for (const p of this.selectedFluids) {
+          p.vx = 0;
+          p.vy = 0;
+          p.px = p.x;
+          p.py = p.y;
+        }
+        vxCtrl.inp.value = '0';
+        vyCtrl.inp.value = '0';
+      });
+      vControls.appendChild(vxCtrl.wrap);
+      vControls.appendChild(vyCtrl.wrap);
+      vControls.appendChild(zeroBtn);
+      vRow.appendChild(vControls);
+      container.appendChild(vRow);
+    }
+
+    // Tip note
+    const note = document.createElement('div');
+    note.className = 'insp-row-inline';
+    note.innerHTML =
+      '<span class="insp-label">操作ヒント</span><span class="insp-status-note">ドラッグ移動 · Shift範囲選択</span>';
+    container.appendChild(note);
+  }
+
   duplicateSelected() {
+    if (this.selectedBodies.size === 0 && this.selectedFluids.size > 0) {
+      this.pushUndoCheckpoint();
+      const copies = [];
+      for (const p of this.selectedFluids) {
+        const c = this.water.spawnDrop(p.x + 28, p.y - 28, p.vx, p.vy, p.r, {
+          type: p.type,
+          temp: p.temp,
+          burning: p.burning,
+          fuel: p.fuel,
+          acidPotency: p.acidPotency,
+        });
+        if (c) copies.push(c);
+      }
+      if (copies.length === 0) {
+        this.history.popLatest();
+        this._syncHistoryButtons();
+        this.showToast('液体上限に達しているため複製できません（設定から上限変更可）');
+        return;
+      }
+      this.sound.playSpawn();
+      this.selectFluids(copies);
+      this.showToast(`${copies.length}粒の液体を複製しました`);
+      return;
+    }
     if (this.selectedBodies.size === 0) return;
     this.pushUndoCheckpoint();
     const copies = [];
@@ -5149,6 +5567,17 @@ class KineticLabApp {
       this._renderInspector();
       this._renderControlsHUD();
       this.showToast('制約を削除しました');
+      return;
+    }
+    if (this.selectedFluids.size > 0 && this.selectedBodies.size === 0) {
+      this.pushUndoCheckpoint();
+      const removed = this.water.removeParticles(this.selectedFluids);
+      this.selectedFluids.clear();
+      this._renderInspector();
+      this.sound.playClick();
+      if (removed > 0) {
+        this.showToast(`${removed}粒の液体を削除しました`);
+      }
       return;
     }
     if (this.selectedBodies.size === 0) return;
@@ -5675,14 +6104,54 @@ class KineticLabApp {
     const next = body && !body.sb?._removed && !body.sb?.isBoundary ? body : null;
     const prev = this.followBody;
     this.followBody = next;
+    if (next !== prev) {
+      this.followOffset = { x: 0, y: 0 };
+    }
     this._syncFollowPill();
     if (this.selectedBodies.size > 0) this._renderInspector();
+    if (this.settingsModalOpen && this.activeSettingsTab === 'sim') this._renderSettingsModal();
     if (notify) {
       if (next) {
-        this.showToast(`カメラ追従 ON: ${next.sb.label || '物体'} (手動移動または F で解除)`);
+        const modeLabel = this.followMode === 'exact' ? 'ぴったり' : '滑らか';
+        this.showToast(
+          `カメラ追従 ON (${modeLabel}): ${next.sb.label || '物体'}（ドラッグで相対位置調整 / F で解除）`
+        );
       } else if (prev) {
         this.showToast('カメラ追従を解除しました');
       }
+    }
+  }
+
+  setFollowMode(mode, notify = true) {
+    const next = mode === 'smooth' ? 'smooth' : 'exact';
+    this.followMode = next;
+    try {
+      localStorage.setItem(FOLLOW_MODE_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage errors
+    }
+    this._syncFollowPill();
+    if (this.selectedBodies.size > 0) this._renderInspector();
+    if (this.settingsModalOpen && this.activeSettingsTab === 'sim') this._renderSettingsModal();
+    if (notify) {
+      this.showToast(
+        next === 'exact'
+          ? 'カメラ追従方式: ぴったり追従（遅延なし）'
+          : 'カメラ追従方式: 滑らか追従（緩急イージング）'
+      );
+    }
+  }
+
+  resetFollowOffset(notify = true) {
+    this.followOffset = { x: 0, y: 0 };
+    if (this.followBody && !this.followBody.sb?._removed) {
+      this.renderer.camera.x = this.followBody.position.x;
+      this.renderer.camera.y = this.followBody.position.y;
+    }
+    this._syncFollowPill();
+    if (this.settingsModalOpen && this.activeSettingsTab === 'sim') this._renderSettingsModal();
+    if (notify) {
+      this.showToast('追従カメラの相対オフセットを中央に戻しました');
     }
   }
 
@@ -5702,6 +6171,8 @@ class KineticLabApp {
   _syncFollowPill() {
     const pill = document.getElementById('follow-pill');
     const lbl = document.getElementById('follow-pill-label');
+    const modeBtn = document.getElementById('btn-follow-mode');
+    const centerBtn = document.getElementById('btn-follow-center');
     if (!pill || !lbl) return;
     if (this.followBody && !this.followBody.sb?._removed) {
       const topBar = document.querySelector('.top-bar');
@@ -5709,6 +6180,14 @@ class KineticLabApp {
         pill.style.top = `${Math.round(topBar.getBoundingClientRect().bottom + 10)}px`;
       }
       lbl.textContent = `追従中: ${this.followBody.sb.label || '物体'}`;
+      if (modeBtn) {
+        modeBtn.textContent = this.followMode === 'exact' ? 'ぴったり' : '滑らか';
+        modeBtn.classList.toggle('exact', this.followMode === 'exact');
+      }
+      if (centerBtn) {
+        const hasOffset = Math.hypot(this.followOffset.x, this.followOffset.y) > 4;
+        centerBtn.classList.toggle('hidden', !hasOffset);
+      }
       pill.classList.remove('hidden');
     } else {
       pill.classList.add('hidden');
@@ -5724,24 +6203,665 @@ class KineticLabApp {
     btn.classList.toggle('active', fx !== 'normal');
   }
 
-  cycleVfxLevel() {
-    const order = ['normal', 'low', 'minimal'];
-    const next = order[(order.indexOf(this.vfx.fxLevel) + 1) % order.length];
-    this.vfx.setFxLevel(next);
+  setTimeScale(val, toast = false) {
+    const clamped = Math.round(Math.min(2.0, Math.max(0.05, Number(val) || 1.0)) * 20) / 20;
+    this.timeScale = clamped;
+    const speedSlider = document.getElementById('speed-slider');
+    const speedBadge = document.getElementById('btn-speed-reset');
+    if (speedSlider) speedSlider.value = clamped.toFixed(2);
+    if (speedBadge) speedBadge.textContent = `${clamped.toFixed(2)}x`;
+    if (toast) this.showToast(`再生速度: ${clamped.toFixed(2)}x（120Hz固定ステップ）`);
+  }
+
+  setVfxLevel(level, toast = true) {
+    const valid = ['normal', 'low', 'minimal'].includes(level) ? level : 'normal';
+    this.vfx.setFxLevel(valid);
     try {
-      localStorage.setItem('kinetic_lab_vfx_level_v1', next);
+      localStorage.setItem('kinetic_lab_vfx_level_v1', valid);
     } catch {
       // Ignore storage errors
     }
     this._syncVfxButton();
+    if (toast) {
+      const desc =
+        valid === 'minimal'
+          ? '演出: 最小（構造・回路の見やすさ最優先）'
+          : valid === 'low'
+          ? '演出: 控えめ（パーティクル・光を軽減）'
+          : '演出: 標準';
+      this.showToast(desc);
+    }
+  }
+
+  cycleVfxLevel() {
+    const order = ['normal', 'low', 'minimal'];
+    const next = order[(order.indexOf(this.vfx.fxLevel) + 1) % order.length];
     this.sound.playClick();
-    const desc =
-      next === 'minimal'
-        ? '演出: 最小（構造・回路の見やすさ最優先）'
-        : next === 'low'
-        ? '演出: 控えめ（パーティクル・光を軽減）'
-        : '演出: 標準';
-    this.showToast(desc);
+    this.setVfxLevel(next, true);
+  }
+
+  setFluidCap(limit, notify = true) {
+    const isUnlimited = limit === Infinity || limit === 'unlimited' || Number(limit) <= 0;
+    const applied = isUnlimited
+      ? this.water.setMaxParticles(Infinity)
+      : this.water.setMaxParticles(Math.max(500, Math.min(200000, Math.round(Number(limit) || 12000))));
+    try {
+      localStorage.setItem(FLUID_CAP_STORAGE_KEY, applied === Infinity ? 'unlimited' : String(applied));
+    } catch {
+      // Ignore storage errors
+    }
+    if (this.settingsModalOpen) this._renderSettingsModal();
+    if (notify) {
+      this.showToast(
+        applied === Infinity
+          ? '液体粒子上限: 上限なしモード（大量放出時の負荷にご注意ください）'
+          : `液体粒子上限: ${applied.toLocaleString()}粒`
+      );
+    }
+    return applied;
+  }
+
+  openSettingsModal(tab = null) {
+    this.closeGravityPopover();
+    this.closeWindPopover();
+    this.closeSnapPopover();
+    this.closeBoundsPopover();
+    this.closeThemePopover();
+    this.closeVizPopover();
+    if (tab && ['env', 'sim', 'view', 'project'].includes(tab)) {
+      this.activeSettingsTab = tab;
+    }
+    this.settingsModalOpen = true;
+    const modal = document.getElementById('settings-modal');
+    const btn = document.getElementById('btn-settings');
+    if (modal) modal.classList.remove('hidden');
+    if (btn) btn.classList.add('active');
+    this._renderSettingsModal();
+  }
+
+  closeSettingsModal() {
+    if (!this.settingsModalOpen) return;
+    this.settingsModalOpen = false;
+    const modal = document.getElementById('settings-modal');
+    const btn = document.getElementById('btn-settings');
+    if (modal) modal.classList.add('hidden');
+    if (btn) btn.classList.remove('active');
+  }
+
+  openUnlimitedFluidModal() {
+    this.unlimitedModalOpen = true;
+    const modal = document.getElementById('unlimited-fluid-modal');
+    if (modal) modal.classList.remove('hidden');
+  }
+
+  closeUnlimitedFluidModal() {
+    if (!this.unlimitedModalOpen) return;
+    this.unlimitedModalOpen = false;
+    const modal = document.getElementById('unlimited-fluid-modal');
+    if (modal) modal.classList.add('hidden');
+  }
+
+  _syncSettingsFluidBadge() {
+    const badge = document.getElementById('settings-fluid-badge');
+    if (!badge) return;
+    const cur = this.water.count;
+    const max = this.water.maxParticles;
+    const unlimited = !Number.isFinite(max);
+    badge.className = `settings-cap-badge${unlimited ? ' unlimited' : ''}`;
+    badge.textContent = unlimited
+      ? `現在 ${cur.toLocaleString()}粒 / 上限なし`
+      : `現在 ${cur.toLocaleString()}粒 / 上限 ${max.toLocaleString()}粒`;
+  }
+
+  _renderSettingsModal() {
+    const body = document.getElementById('settings-body');
+    if (!body) return;
+    document.querySelectorAll('.settings-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.stab === this.activeSettingsTab);
+    });
+    body.innerHTML = '';
+
+    const makeCard = (title, noteText = '', badgeEl = null) => {
+      const card = document.createElement('section');
+      card.className = 'settings-card';
+      const head = document.createElement('div');
+      head.className = 'settings-card-head';
+      const t = document.createElement('span');
+      t.className = 'settings-card-title';
+      t.textContent = title;
+      head.appendChild(t);
+      if (badgeEl) {
+        head.appendChild(badgeEl);
+      } else if (noteText) {
+        const n = document.createElement('span');
+        n.className = 'settings-card-note';
+        n.textContent = noteText;
+        head.appendChild(n);
+      }
+      card.appendChild(head);
+      body.appendChild(card);
+      return card;
+    };
+
+    const makeChip = (label, active, onClick, extraClass = '') => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `sub-chip${active ? ' active' : ''}${extraClass ? ` ${extraClass}` : ''}`;
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        onClick();
+      });
+      return b;
+    };
+
+    const makeToggleRow = (parent, label, isOn, onClick) => {
+      const row = document.createElement('div');
+      row.className = 'insp-row-inline';
+      row.innerHTML = `<span class="insp-label">${label}</span>`;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `insp-toggle${isOn ? ' on' : ''}`;
+      b.textContent = isOn ? 'ON' : 'OFF';
+      b.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        onClick();
+      });
+      row.appendChild(b);
+      parent.appendChild(row);
+    };
+
+    const makeSliderRow = (parent, label, min, max, step, value, unit, onInput) => {
+      const row = document.createElement('div');
+      row.className = 'insp-row';
+      const head = document.createElement('div');
+      head.className = 'insp-label';
+      const lblEl = document.createElement('span');
+      lblEl.textContent = label;
+      const valEl = document.createElement('span');
+      valEl.className = 'settings-card-note';
+      valEl.textContent = `${value}${unit}`;
+      head.appendChild(lblEl);
+      head.appendChild(valEl);
+      const sl = document.createElement('input');
+      sl.type = 'range';
+      sl.className = 'insp-range';
+      sl.min = String(min);
+      sl.max = String(max);
+      sl.step = String(step);
+      sl.value = String(value);
+      sl.addEventListener('input', () => {
+        const v = parseFloat(sl.value);
+        valEl.textContent = onInput(v);
+      });
+      row.appendChild(head);
+      row.appendChild(sl);
+      parent.appendChild(row);
+    };
+
+    if (this.activeSettingsTab === 'env') {
+      // 1. Gravity
+      const gx = this.engine.gravity.x;
+      const gy = this.engine.gravity.y;
+      const gCard = makeCard('重力設定', `X ${gx.toFixed(2)}G / Y ${gy.toFixed(2)}G`);
+      const gRow = document.createElement('div');
+      gRow.className = 'settings-chip-row';
+      for (const p of GRAVITY_PRESETS) {
+        const active = Math.abs(gx - p.x) < 0.02 && Math.abs(gy - p.y) < 0.02;
+        gRow.appendChild(
+          makeChip(`${p.label} (${p.sub})`, active, () => {
+            this.pushUndoCheckpoint();
+            this.setGravity(p.x, p.y);
+            this._renderSettingsModal();
+          })
+        );
+      }
+      gCard.appendChild(gRow);
+      makeSliderRow(gCard, '上下重力 (Y)', -2.5, 3.0, 0.05, gy.toFixed(2), 'G', (v) => {
+        this.setGravity(this.engine.gravity.x, v);
+        return `${v.toFixed(2)}G`;
+      });
+      makeSliderRow(gCard, '横重力 (X)', -2.0, 2.0, 0.05, gx.toFixed(2), 'G', (v) => {
+        this.setGravity(v, this.engine.gravity.y);
+        return `${v.toFixed(2)}G`;
+      });
+
+      // 2. Wind & Air Drag
+      const w = this.wind;
+      const wCard = makeCard('風・空気抵抗', `風速 ${Math.round(w.speed)} · ${Math.round(w.angleDeg)}°`);
+      const wRow = document.createElement('div');
+      wRow.className = 'settings-chip-row';
+      for (const wp of WIND_PRESETS) {
+        const active =
+          Math.abs(w.speed - wp.speed) < 5 && (wp.speed === 0 || Math.abs(w.angleDeg - wp.angleDeg) < 5);
+        wRow.appendChild(
+          makeChip(wp.label, active, () => {
+            this.pushUndoCheckpoint();
+            w.speed = wp.speed;
+            w.angleDeg = wp.angleDeg;
+            w.turbulence = wp.turbulence ?? w.turbulence;
+            this._syncWindUI();
+            this._renderSettingsModal();
+          })
+        );
+      }
+      wCard.appendChild(wRow);
+      makeSliderRow(wCard, '風速', 0, 1200, 20, Math.round(w.speed), '', (v) => {
+        w.speed = v;
+        this._syncWindUI();
+        return `${Math.round(v)}`;
+      });
+      makeSliderRow(wCard, '風向', -180, 180, 15, Math.round(w.angleDeg), '°', (v) => {
+        w.angleDeg = v;
+        this._syncWindUI();
+        return `${Math.round(v)}°`;
+      });
+      makeToggleRow(wCard, '空気抵抗 (空力・揚力)', w.airDragEnabled, () => {
+        w.airDragEnabled = !w.airDragEnabled;
+        this._syncWindUI();
+        this._renderSettingsModal();
+      });
+      makeToggleRow(wCard, '風線パーティクル表示', w.showWindLines, () => {
+        w.showWindLines = !w.showWindLines;
+        this._syncWindUI();
+        this._renderSettingsModal();
+      });
+
+      // 3. World Bounds
+      const wb = this.sim.worldBounds || computeWorldBoundsState(ARENA_W, ARENA_H, DEFAULT_WORLD_BOUNDS);
+      const bCard = makeCard('空間枠 (地面・壁・天井)');
+      const bRow = document.createElement('div');
+      bRow.className = 'settings-chip-row';
+      for (const bp of BOUNDS_PRESETS) {
+        const active =
+          bp.cfg.floor === wb.floor &&
+          bp.cfg.ceiling === wb.ceiling &&
+          bp.cfg.leftWall === wb.leftWall &&
+          bp.cfg.rightWall === wb.rightWall;
+        bRow.appendChild(
+          makeChip(bp.label, active, () => {
+            this.applyWorldBounds(bp.cfg, true);
+            this._renderSettingsModal();
+          })
+        );
+      }
+      bCard.appendChild(bRow);
+      makeToggleRow(bCard, '無限地面 (床)', wb.floor, () => {
+        this.applyWorldBounds({ floor: !wb.floor }, true);
+        this._renderSettingsModal();
+      });
+      makeToggleRow(bCard, '天井', wb.ceiling, () => {
+        this.applyWorldBounds({ ceiling: !wb.ceiling }, true);
+        this._renderSettingsModal();
+      });
+      makeToggleRow(bCard, '左の壁', wb.leftWall, () => {
+        this.applyWorldBounds({ leftWall: !wb.leftWall }, true);
+        this._renderSettingsModal();
+      });
+      makeToggleRow(bCard, '右の壁', wb.rightWall, () => {
+        this.applyWorldBounds({ rightWall: !wb.rightWall }, true);
+        this._renderSettingsModal();
+      });
+
+      // 4. World Theme
+      const tCard = makeCard('背景・地面テーマ');
+      const tRow = document.createElement('div');
+      tRow.className = 'settings-chip-row';
+      for (const th of WORLD_THEME_LIST) {
+        tRow.appendChild(
+          makeChip(th.name, this.worldTheme.preset === th.id, () => {
+            this.setWorldTheme({ preset: th.id, groundStyle: 'auto', customBg: '', customGround: '' });
+            this._renderSettingsModal();
+          })
+        );
+      }
+      tCard.appendChild(tRow);
+      makeToggleRow(tCard, '背景グリッド表示', this.worldTheme.showGrid, () => {
+        this.setWorldTheme({ showGrid: !this.worldTheme.showGrid });
+        this._renderSettingsModal();
+      });
+      return;
+    }
+
+    if (this.activeSettingsTab === 'sim') {
+      // 1. Playback & Speed
+      const sCard = makeCard('再生・シミュレーション速度', '120Hz 固定物理ステップ');
+      const sBtns = document.createElement('div');
+      sBtns.className = 'settings-chip-row';
+      sBtns.appendChild(
+        makeChip(this.paused ? '再生を再開 (Space)' : '一時停止する (Space)', !this.paused, () => {
+          this.togglePause();
+          this._renderSettingsModal();
+        })
+      );
+      sBtns.appendChild(
+        makeChip('1ステップ進める (.)', false, () => {
+          this.stepOnce();
+        })
+      );
+      sBtns.appendChild(
+        makeChip('1.00x 標準速度に戻す', Math.abs(this.timeScale - 1.0) < 0.01, () => {
+          this.setTimeScale(1.0, true);
+          this._renderSettingsModal();
+        })
+      );
+      sCard.appendChild(sBtns);
+      makeSliderRow(sCard, '再生速度', 0.05, 2.0, 0.05, this.timeScale.toFixed(2), 'x', (v) => {
+        this.setTimeScale(v, false);
+        return `${this.timeScale.toFixed(2)}x`;
+      });
+
+      // 2. Fluid Particle Cap (Presets + Custom + Unlimited with Warning Dialog!)
+      const badge = document.createElement('span');
+      badge.id = 'settings-fluid-badge';
+      const fCard = makeCard('液体粒子の上限量 (水・油・マグマ・酸・溶融金属)', '', badge);
+      this._syncSettingsFluidBadge();
+
+      const isUnlimited = !Number.isFinite(this.water.maxParticles);
+      const capRow = document.createElement('div');
+      capRow.className = 'settings-chip-row';
+      for (const capVal of FLUID_CAP_PRESETS) {
+        const label = capVal === 12000 ? '12,000粒 (標準)' : `${capVal.toLocaleString()}粒`;
+        capRow.appendChild(
+          makeChip(label, !isUnlimited && this.water.maxParticles === capVal, () => {
+            this.setFluidCap(capVal, true);
+          })
+        );
+      }
+      const unlimBtn = document.createElement('button');
+      unlimBtn.id = 'btn-settings-unlimited';
+      unlimBtn.type = 'button';
+      unlimBtn.className = `ctrl-btn danger${isUnlimited ? ' active' : ''}`;
+      unlimBtn.textContent = isUnlimited ? '上限なし (有効中)' : '上限なし (警告あり)';
+      unlimBtn.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        if (isUnlimited) {
+          this.showToast('現在「上限なしモード」が有効です（上の数値で上限を戻せます）');
+        } else {
+          this.openUnlimitedFluidModal();
+        }
+      });
+      capRow.appendChild(unlimBtn);
+      fCard.appendChild(capRow);
+
+      const customRow = document.createElement('div');
+      customRow.className = 'insp-row-inline';
+      customRow.innerHTML = '<span class="insp-label">カスタム上限数 (500〜200,000)</span>';
+      const customGrp = document.createElement('div');
+      customGrp.style.display = 'flex';
+      customGrp.style.alignItems = 'center';
+      customGrp.style.gap = '6px';
+      const capInput = document.createElement('input');
+      capInput.id = 'settings-fluid-cap-input';
+      capInput.type = 'number';
+      capInput.className = 'range-num-input';
+      capInput.style.width = '84px';
+      capInput.min = '500';
+      capInput.max = '200000';
+      capInput.step = '500';
+      capInput.value = isUnlimited ? '12000' : String(this.water.maxParticles);
+      const applyCapBtn = document.createElement('button');
+      applyCapBtn.type = 'button';
+      applyCapBtn.className = 'sub-chip';
+      applyCapBtn.textContent = '適用';
+      applyCapBtn.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        const v = parseInt(capInput.value, 10);
+        if (Number.isFinite(v) && v >= 500) {
+          this.setFluidCap(v, true);
+        } else {
+          this.showToast('500以上の数値を入力してください');
+        }
+      });
+      customGrp.appendChild(capInput);
+      customGrp.appendChild(applyCapBtn);
+      customRow.appendChild(customGrp);
+      fCard.appendChild(customRow);
+
+      // 3. Camera Follow Mode & Relative Offset
+      const followNote = this.followBody
+        ? `追従中: ${this.followBody.sb?.label || '物体'} (相対 ${Math.round(this.followOffset.x)}, ${Math.round(this.followOffset.y)})`
+        : '追従なし（物体を選択して F で追従）';
+      const cCard = makeCard('カメラ追従設定', followNote);
+      const cRow = document.createElement('div');
+      cRow.className = 'settings-chip-row';
+      cRow.appendChild(
+        makeChip('ぴったり追従（遅延なし）', this.followMode === 'exact', () => {
+          this.setFollowMode('exact', true);
+        })
+      );
+      cRow.appendChild(
+        makeChip('滑らか追従（緩急あり）', this.followMode === 'smooth', () => {
+          this.setFollowMode('smooth', true);
+        })
+      );
+      if (this.followBody) {
+        cRow.appendChild(
+          makeChip('相対位置を中央戻し', false, () => {
+            this.resetFollowOffset(true);
+          })
+        );
+        cRow.appendChild(
+          makeChip('追従を解除 (F)', false, () => {
+            this.setFollowBody(null, true);
+          })
+        );
+      }
+      cCard.appendChild(cRow);
+      return;
+    }
+
+    if (this.activeSettingsTab === 'view') {
+      // 1. Multi-Visualization Overlays
+      const vCard = makeCard('可視化オーバーレイ (重ね表示可)');
+      makeToggleRow(vCard, '温度・サーモグラフィ (T)', this.viz.thermal, () => {
+        this.viz.thermal = !this.viz.thermal;
+        this._syncVizUI();
+        this._renderSettingsModal();
+      });
+      makeToggleRow(vCard, '風場ベクトル表示', this.viz.wind, () => {
+        this.viz.wind = !this.viz.wind;
+        this._syncVizUI();
+        this._renderSettingsModal();
+      });
+      makeToggleRow(vCard, '電圧・回路マップ', this.viz.voltage, () => {
+        this.viz.voltage = !this.viz.voltage;
+        this._syncVizUI();
+        this._renderSettingsModal();
+      });
+      const vOffRow = document.createElement('div');
+      vOffRow.className = 'settings-chip-row';
+      vOffRow.appendChild(
+        makeChip('可視化をすべて OFF', !this.viz.thermal && !this.viz.wind && !this.viz.voltage, () => {
+          this.viz.thermal = false;
+          this.viz.wind = false;
+          this.viz.voltage = false;
+          this._syncVizUI();
+          this._renderSettingsModal();
+        })
+      );
+      vCard.appendChild(vOffRow);
+
+      // 2. Grid Snap
+      const snCard = makeCard('グリッドスナップ', `${this.gridStep}px`);
+      makeToggleRow(snCard, 'スナップ有効 (G)', this.snapEnabled, () => {
+        this.toggleSnap();
+        this._renderSettingsModal();
+      });
+      const snRow = document.createElement('div');
+      snRow.className = 'settings-chip-row';
+      for (const px of SNAP_PRESETS) {
+        snRow.appendChild(
+          makeChip(`${px}px`, this.gridStep === px, () => {
+            this.setGridStep(px, true);
+            this._renderSettingsModal();
+          })
+        );
+      }
+      snCard.appendChild(snRow);
+
+      // 3. VFX & Sound
+      const fxCard = makeCard('演出・サウンド');
+      const fxRow = document.createElement('div');
+      fxRow.className = 'settings-chip-row';
+      for (const [lvl, lbl] of [
+        ['normal', '演出: 標準'],
+        ['low', '演出: 控えめ'],
+        ['minimal', '演出: 最小'],
+      ]) {
+        fxRow.appendChild(
+          makeChip(lbl, this.vfx.fxLevel === lvl, () => {
+            this.setVfxLevel(lvl, true);
+            this._renderSettingsModal();
+          })
+        );
+      }
+      fxCard.appendChild(fxRow);
+      makeToggleRow(fxCard, '効果音 (Web Audio)', !this.sound.muted, () => {
+        const nextMuted = !this.sound.muted;
+        this.sound.setMuted(nextMuted);
+        const btnMute = document.getElementById('btn-mute');
+        if (btnMute) btnMute.innerHTML = nextMuted ? ICONS.soundOff : ICONS.soundOn;
+        this._renderSettingsModal();
+      });
+      return;
+    }
+
+    // 'project' tab
+    const pCard = makeCard('シーン / プリセット');
+    const pRow = document.createElement('div');
+    pRow.style.display = 'flex';
+    pRow.style.gap = '8px';
+    pRow.style.flexWrap = 'wrap';
+    const sel = document.createElement('select');
+    sel.className = 'preset-select';
+    sel.style.flex = '1';
+    sel.style.minWidth = '180px';
+    for (const pr of PRESETS) {
+      const opt = document.createElement('option');
+      opt.value = pr.id;
+      opt.textContent = pr.name;
+      sel.appendChild(opt);
+    }
+    sel.value = this.currentPreset;
+    sel.addEventListener('change', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      const topSel = document.getElementById('preset-select');
+      if (topSel) topSel.value = sel.value;
+      this.loadStage(sel.value, true);
+      this.closeSettingsModal();
+    });
+    const reloadBtn = document.createElement('button');
+    reloadBtn.type = 'button';
+    reloadBtn.className = 'ctrl-btn';
+    reloadBtn.textContent = '初期状態からやり直す (R)';
+    reloadBtn.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playClick();
+      this.reloadCurrentScene();
+      this.closeSettingsModal();
+    });
+    pRow.appendChild(sel);
+    pRow.appendChild(reloadBtn);
+    pCard.appendChild(pRow);
+
+    const ioCard = makeCard('保存・読込 / 履歴');
+    const ioGrid = document.createElement('div');
+    ioGrid.className = 'settings-btn-grid';
+    const makeActionBtn = (label, onClick, extraClass = '', disabled = false) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `ctrl-btn${extraClass ? ` ${extraClass}` : ''}`;
+      b.textContent = label;
+      b.disabled = disabled;
+      b.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playClick();
+        onClick();
+      });
+      return b;
+    };
+    ioGrid.appendChild(
+      makeActionBtn('JSON 保存 (Ctrl+S)', () => {
+        this.exportSceneJSON();
+      })
+    );
+    ioGrid.appendChild(
+      makeActionBtn('JSON 読込 (Ctrl+O)', () => {
+        const fi = document.getElementById('file-load-json');
+        if (fi) {
+          fi.value = '';
+          fi.click();
+        }
+        this.closeSettingsModal();
+      })
+    );
+    ioGrid.appendChild(
+      makeActionBtn(
+        '元に戻す (Ctrl+Z)',
+        () => {
+          this.performUndo();
+          this._renderSettingsModal();
+        },
+        '',
+        !this.history.canUndo
+      )
+    );
+    ioGrid.appendChild(
+      makeActionBtn(
+        'やり直す (Ctrl+Y)',
+        () => {
+          this.performRedo();
+          this._renderSettingsModal();
+        },
+        '',
+        !this.history.canRedo
+      )
+    );
+    ioCard.appendChild(ioGrid);
+
+    const clCard = makeCard('整理・リセット');
+    const clGrid = document.createElement('div');
+    clGrid.className = 'settings-btn-grid';
+    clGrid.appendChild(
+      makeActionBtn(`液体を全消去 (${this.water.count.toLocaleString()}粒)`, () => {
+        const removed = this.water.count;
+        if (removed > 0) {
+          this.pushUndoCheckpoint();
+          this.water.clear();
+          if (this.selectedFluids.size > 0) {
+            this.selectedFluids.clear();
+            this._renderInspector();
+          }
+        }
+        this.showToast(removed > 0 ? `液体粒子を全消去しました（${removed}粒）` : '消去する液体はありません');
+        this._renderSettingsModal();
+      })
+    );
+    clGrid.appendChild(
+      makeActionBtn('視点を中央に戻す', () => {
+        this.resetCamera();
+        this.closeSettingsModal();
+      })
+    );
+    clGrid.appendChild(
+      makeActionBtn(
+        'キャンバス全消去',
+        () => {
+          this.loadStage('empty', true);
+          const topSel = document.getElementById('preset-select');
+          if (topSel) topSel.value = 'empty';
+          this.closeSettingsModal();
+        },
+        'danger'
+      )
+    );
+    clCard.appendChild(clGrid);
   }
 
   _findGeneratorSnapTarget(pt) {
@@ -5902,9 +7022,11 @@ class KineticLabApp {
     this._releaseGrab();
     this.selectedConstraint = null;
     this.selectedWire = null;
+    this.selectedFluids.clear();
     this.selectedBodies.clear();
     this.selectedBody = null;
     this.followBody = null;
+    this.followOffset = { x: 0, y: 0 };
     this.accumulator = 0;
     this.vfx.clear();
 
@@ -6310,11 +7432,24 @@ class KineticLabApp {
           this.sound.playClick();
           return;
         }
-        if (this.selectedWire || this.selectedConstraint || this.selectedBodies.size > 0) {
+        if (
+          this.selectedWire ||
+          this.selectedConstraint ||
+          this.selectedBodies.size > 0 ||
+          this.selectedFluids.size > 0
+        ) {
           e.preventDefault();
           this.deleteSelected();
         }
       } else if (e.key === 'Escape') {
+        if (this.unlimitedModalOpen) {
+          this.closeUnlimitedFluidModal();
+          return;
+        }
+        if (this.settingsModalOpen) {
+          this.closeSettingsModal();
+          return;
+        }
         if (this.polyDraftPoints.length > 0) {
           this.polyDraftPoints = [];
           this.sound.playClick();
@@ -6370,8 +7505,15 @@ class KineticLabApp {
         this.renderer.camera.zoom = Math.min(2.8, Math.max(0.18, this.renderer.camera.zoom * factor));
 
         const after = this.renderer.screenToWorld(sx, sy);
-        this.renderer.camera.x += before.x - after.x;
-        this.renderer.camera.y += before.y - after.y;
+        const zDx = before.x - after.x;
+        const zDy = before.y - after.y;
+        this.renderer.camera.x += zDx;
+        this.renderer.camera.y += zDy;
+        if (this.followBody && !this.followBody.sb?._removed) {
+          this.followOffset.x += zDx;
+          this.followOffset.y += zDy;
+          this._syncFollowPill();
+        }
       },
       { passive: false }
     );
@@ -6467,6 +7609,20 @@ class KineticLabApp {
         }
         const target = this._queryBodyAt(worldPt, true);
         if (!target) {
+          const fluidHitR = 15 / Math.max(0.4, this.renderer.camera.zoom);
+          const hitFluid = this.water.queryParticleAt(worldPt.x, worldPt.y, fluidHitR);
+          if (hitFluid) {
+            if (!this.selectedFluids.has(hitFluid)) {
+              this.selectFluids([hitFluid]);
+            }
+            this.fluidDragActive = true;
+            this.fluidDragLastWorld = { x: worldPt.x, y: worldPt.y };
+            this.fluidDragSnapshot = this._captureSnapshot();
+            this.fluidDragMoved = false;
+            this.canvas.style.cursor = 'grabbing';
+            this.sound.playClick();
+            return;
+          }
           this._startPan(sx, sy, true);
           return;
         }
@@ -6494,6 +7650,7 @@ class KineticLabApp {
           this.isRightErasing ||
           this.boxSelectStart ||
           this.rotatingSelection ||
+          this.fluidDragActive ||
           this.grabConstraint ||
           this.pausedGrabBody ||
           this.pausedGrabGroup
@@ -6532,11 +7689,31 @@ class KineticLabApp {
         }
         this._renderInspector();
       }
+      if (this.fluidDragActive) {
+        const moved = this.fluidDragMoved;
+        this.fluidDragActive = false;
+        this.fluidDragLastWorld = null;
+        this.fluidDragSnapshot = null;
+        this.fluidDragMoved = false;
+        this.canvas.style.cursor = this.activeTool === 'grab' ? 'default' : 'crosshair';
+        if (moved && this.selectedFluids.size > 0) {
+          this._renderInspector();
+        }
+      }
       if (this.boxSelectStart) {
-        const inside = this._queryBodiesInRect(this.boxSelectStart, this.boxSelectEnd || this.mouseWorld);
-        this.selectBodies(inside);
+        const endPt = this.boxSelectEnd || this.mouseWorld;
+        const inside = this._queryBodiesInRect(this.boxSelectStart, endPt);
         if (inside.length > 0) {
+          this.selectBodies(inside);
           this.showToast(`${inside.length}個の物体を範囲選択（Deleteで一括削除 / Dで複製）`);
+        } else {
+          const insideFluids = this.water.queryParticlesInRect(this.boxSelectStart, endPt);
+          if (insideFluids.length > 0) {
+            this.selectFluids(insideFluids);
+            this.showToast(`${insideFluids.length}粒の液体を範囲選択（ドラッグ移動 / 物質変換 / Deleteで削除）`);
+          } else {
+            this.selectBody(null);
+          }
         }
         this.boxSelectStart = null;
         this.boxSelectEnd = null;
@@ -6659,10 +7836,50 @@ class KineticLabApp {
         return;
       }
 
+      if (this.fluidDragActive && this.fluidDragLastWorld) {
+        const dx = worldPt.x - this.fluidDragLastWorld.x;
+        const dy = worldPt.y - this.fluidDragLastWorld.y;
+        this.fluidDragLastWorld = { x: worldPt.x, y: worldPt.y };
+        if (Math.hypot(dx, dy) > 0.01 && this.selectedFluids.size > 0) {
+          if (!this.fluidDragMoved) {
+            this.fluidDragMoved = true;
+            if (this.fluidDragSnapshot) {
+              this.history.push(this.fluidDragSnapshot);
+              this.fluidDragSnapshot = null;
+              if (this.paused) this.editedWhilePaused = true;
+              this._syncHistoryButtons();
+            }
+          }
+          const vx = this.paused ? 0 : Math.max(-700, Math.min(700, dx * 60));
+          const vy = this.paused ? 0 : Math.max(-700, Math.min(700, dy * 60));
+          for (const p of this.selectedFluids) {
+            p.x += dx;
+            p.y += dy;
+            if (this.paused) {
+              p.px += dx;
+              p.py += dy;
+              p.vx = 0;
+              p.vy = 0;
+            } else {
+              p.vx = vx;
+              p.vy = vy;
+              p.px = p.x - vx / 60;
+              p.py = p.y - vy / 60;
+            }
+          }
+        }
+        return;
+      }
+
       if (this.boxSelectStart) {
         this.boxSelectEnd = { x: worldPt.x, y: worldPt.y };
         const inside = this._queryBodiesInRect(this.boxSelectStart, this.boxSelectEnd);
-        this.selectBodies(inside);
+        if (inside.length > 0) {
+          this.selectBodies(inside);
+        } else {
+          const insideFluids = this.water.queryParticlesInRect(this.boxSelectStart, this.boxSelectEnd);
+          this.selectFluids(insideFluids);
+        }
         return;
       }
 
@@ -6678,16 +7895,20 @@ class KineticLabApp {
         if (Math.hypot(rawDx, rawDy) > threshold) {
           this.panMoved = true;
           this.canvas.style.cursor = 'grabbing';
-          if (this.followBody) {
-            this.setFollowBody(null, false);
-            this.showToast('手動操作によりカメラ追従を解除しました');
-          }
         }
         if (this.panMoved || !this.panClickTool) {
           const dx = rawDx / this.renderer.camera.zoom;
           const dy = rawDy / this.renderer.camera.zoom;
-          this.renderer.camera.x = this.panStartCam.x - dx;
-          this.renderer.camera.y = this.panStartCam.y - dy;
+          if (this.followBody && !this.followBody.sb?._removed) {
+            this.followOffset.x = this.panStartFollowOffset.x - dx;
+            this.followOffset.y = this.panStartFollowOffset.y - dy;
+            this.renderer.camera.x = this.followBody.position.x + this.followOffset.x;
+            this.renderer.camera.y = this.followBody.position.y + this.followOffset.y;
+            this._syncFollowPill();
+          } else {
+            this.renderer.camera.x = this.panStartCam.x - dx;
+            this.renderer.camera.y = this.panStartCam.y - dy;
+          }
         }
         return;
       }
@@ -6806,6 +8027,7 @@ class KineticLabApp {
     this.panMoved = false;
     this.panStartScreen = { x: sx, y: sy };
     this.panStartCam = { x: this.renderer.camera.x, y: this.renderer.camera.y };
+    this.panStartFollowOffset = { x: this.followOffset.x, y: this.followOffset.y };
     if (!fromBlank && !clickTool) {
       this.canvas.style.cursor = 'grabbing';
     }
@@ -8265,17 +9487,25 @@ class KineticLabApp {
       this.sim.computeLaserPreview();
     }
 
-    // Smooth Camera Follow tracking (auto-disengages cleanly if target is destroyed/removed!)
+    // Camera Follow tracking (exact lock or smooth easing + user relative drag offset!)
     if (this.followBody) {
       if (this.followBody.sb?._removed || !Composite.get(this.engine.world, this.followBody.id, 'body')) {
         this.followBody = null;
+        this.followOffset = { x: 0, y: 0 };
         this._syncFollowPill();
         if (this.selectedBodies.size > 0) this._renderInspector();
         this.showToast('追従対象が消滅したためカメラ追従を解除しました');
       } else {
-        const followAlpha = 1 - Math.exp(-14 * rawDt);
-        this.renderer.camera.x += (this.followBody.position.x - this.renderer.camera.x) * followAlpha;
-        this.renderer.camera.y += (this.followBody.position.y - this.renderer.camera.y) * followAlpha;
+        const targetX = this.followBody.position.x + this.followOffset.x;
+        const targetY = this.followBody.position.y + this.followOffset.y;
+        if (this.followMode === 'exact' || this.isPanning) {
+          this.renderer.camera.x = targetX;
+          this.renderer.camera.y = targetY;
+        } else {
+          const followAlpha = 1 - Math.exp(-14 * rawDt);
+          this.renderer.camera.x += (targetX - this.renderer.camera.x) * followAlpha;
+          this.renderer.camera.y += (targetY - this.renderer.camera.y) * followAlpha;
+        }
       }
     }
 
@@ -8375,6 +9605,7 @@ class KineticLabApp {
       hoveredBody: this.hoveredBody,
       selectedBody: this.selectedBody,
       selectedBodies: this.selectedBodies,
+      selectedFluids: this.selectedFluids,
       selectedConstraint: this.selectedConstraint,
       selectedWire: this.selectedWire,
       boomMode: this.toolOpts.boomMode,
@@ -8390,7 +9621,7 @@ class KineticLabApp {
         ? {
             start: this.boxSelectStart,
             end: this.boxSelectEnd || this.mouseWorld,
-            count: this.selectedBodies.size,
+            count: this.selectedBodies.size || this.selectedFluids.size,
           }
         : null,
       shiftConstrained: constrainedRes.constrained,
@@ -8525,6 +9756,9 @@ class KineticLabApp {
     document.getElementById('hud-fps').textContent = this.currentFps;
     document.getElementById('hud-bodies').textContent = this.sim.getDynamicBodyCount();
     this._renderControlsHUD();
+    if (this.settingsModalOpen && this.activeSettingsTab === 'sim') {
+      this._syncSettingsFluidBadge();
+    }
   }
 }
 

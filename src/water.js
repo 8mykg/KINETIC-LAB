@@ -199,6 +199,69 @@ export class WaterSystem {
     return this.particles.length;
   }
 
+  setMaxParticles(limit) {
+    if (limit === Infinity || limit === 'unlimited' || limit <= 0) {
+      this.maxParticles = Infinity;
+    } else {
+      this.maxParticles = Math.max(500, Math.round(Number(limit) || HARD_SAFETY_CAP));
+    }
+    return this.maxParticles;
+  }
+
+  _ensureHashCapacity(needed) {
+    if (needed <= this.hashNext.length) return;
+    let nextCap = Math.max(HARD_SAFETY_CAP, this.hashNext.length);
+    while (nextCap < needed) nextCap *= 2;
+    this.hashNext = new Int32Array(nextCap);
+  }
+
+  queryParticleAt(x, y, hitRadius = 15) {
+    const rSq = hitRadius * hitRadius;
+    let best = null;
+    let bestDSq = rSq;
+    const pts = this.particles;
+    for (let i = pts.length - 1; i >= 0; i--) {
+      const p = pts[i];
+      const dx = p.x - x;
+      const dy = p.y - y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq <= bestDSq) {
+        bestDSq = dSq;
+        best = p;
+      }
+    }
+    return best;
+  }
+
+  queryParticlesInRect(p1, p2) {
+    const minX = Math.min(p1.x, p2.x);
+    const maxX = Math.max(p1.x, p2.x);
+    const minY = Math.min(p1.y, p2.y);
+    const maxY = Math.max(p1.y, p2.y);
+    const res = [];
+    const pts = this.particles;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (p.x + p.r >= minX && p.x - p.r <= maxX && p.y + p.r >= minY && p.y - p.r <= maxY) {
+        res.push(p);
+      }
+    }
+    return res;
+  }
+
+  removeParticles(targetSet) {
+    if (!targetSet || targetSet.size === 0) return 0;
+    let removed = 0;
+    const pts = this.particles;
+    for (let i = pts.length - 1; i >= 0; i--) {
+      if (targetSet.has(pts[i])) {
+        pts.splice(i, 1);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
   spawnDrop(x, y, vx = 0, vy = 0, radius = 6, opts = {}) {
     // Never delete or recycle already-existing fluid!
     if (this.particles.length >= this.maxParticles) {
@@ -359,7 +422,8 @@ export class WaterSystem {
       }
     }
 
-    // 2. Build zero-allocation Int32Array spatial hash
+    // 2. Build zero-allocation Int32Array spatial hash (auto-grows ONLY if particle count exceeds previous high-water mark)
+    this._ensureHashCapacity(n);
     const hashHead = this.hashHead;
     const hashNext = this.hashNext;
     hashHead.fill(-1);
@@ -1275,8 +1339,8 @@ export class WaterSystem {
   }
 
   // Viewport-culled 5-fluid renderer supporting Water, Oil (with live fire!), Magma, Acid, Molten Metal,
-  // plus Thermography and Voltage Map overlays!
-  draw(ctx, viewBounds = null, thermography = false, voltageView = false) {
+  // plus Thermography, Voltage Map overlays, and Selected Fluid highlight rings!
+  draw(ctx, viewBounds = null, thermography = false, voltageView = false, selectedFluids = null) {
     const particles = this.particles;
     const n = particles.length;
     if (n === 0) return;
@@ -1285,6 +1349,24 @@ export class WaterSystem {
     const maxX = viewBounds ? viewBounds.right + 30 : Infinity;
     const minY = viewBounds ? viewBounds.top - 30 : -Infinity;
     const maxY = viewBounds ? viewBounds.bottom + 30 : Infinity;
+
+    const drawSelectedRings = () => {
+      if (!selectedFluids || selectedFluids.size === 0) return;
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      for (const p of selectedFluids) {
+        if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+        const rad = (p.r || 6) + 3.2;
+        ctx.moveTo(p.x + rad, p.y);
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    };
 
     ctx.save();
 
@@ -1302,6 +1384,7 @@ export class WaterSystem {
         ctx.arc(p.x, p.y, p.r * 1.15, 0, Math.PI * 2);
         ctx.fill();
       }
+      drawSelectedRings();
       ctx.restore();
       return;
     }
@@ -1319,6 +1402,7 @@ export class WaterSystem {
         ctx.arc(p.x, p.y, p.r * 1.15, 0, Math.PI * 2);
         ctx.fill();
       }
+      drawSelectedRings();
       ctx.restore();
       return;
     }
@@ -1583,6 +1667,7 @@ export class WaterSystem {
     }
     if (hasElecFluid) ctx.fill();
 
+    drawSelectedRings();
     ctx.restore();
   }
 }
